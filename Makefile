@@ -1,15 +1,21 @@
 # collab-editor developer commands. Run `make setup` once after cloning.
 #
 #   make setup   install Go and (when frontend/ exists) npm dependencies
-#   make testdb  start the throwaway PostgreSQL 16 cluster in .pgtest/ (port 54330)
+#   make testdb  start the throwaway PostgreSQL 16 cluster in .pgtest/ (port PGTEST_PORT)
 #   make test    run the backend tests with the race detector against it, then the frontend tests
 #   make dev     run the backend on PORT (default 8080) and the Vite dev server
 #   make testdb-stop / testdb-reset  stop or wipe the local cluster
+#   make test-scripts  test the scripts above (uses its own cluster on port 54339)
+#
+# PGTEST_PORT (default 54330) moves the local cluster; the scripts and the test
+# database URL follow it.
 
 SHELL := /bin/bash
-TEST_DATABASE_URL ?= postgres://test@localhost:54330/collab?sslmode=disable
+PGTEST_PORT ?= 54330
+export PGTEST_PORT
+TEST_DATABASE_URL ?= postgres://test@localhost:$(PGTEST_PORT)/collab?sslmode=disable
 
-.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend dev
+.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts dev
 
 setup:
 	cd backend && go mod download
@@ -34,6 +40,9 @@ test-backend: testdb
 # CI=true keeps Vitest out of watch mode whatever the npm script says.
 test-frontend:
 	@if [ -f frontend/package.json ]; then cd frontend && CI=true npm test; fi
+
+test-scripts:
+	scripts/test-scripts.sh
 
 dev:
 	scripts/dev.sh

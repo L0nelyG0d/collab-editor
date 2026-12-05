@@ -23,6 +23,8 @@ scripts/testdb.sh start
 export PORT="${PORT:-8080}"
 export DATABASE_URL="${DATABASE_URL:-postgres://test@localhost:${PGTEST_PORT:-54330}/collab_dev?sslmode=disable}"
 export APP_ENV="${APP_ENV:-development}"
+# The Vite dev server proxies /api to this backend (frontend/vite.proxy.ts).
+export API_PROXY_TARGET="${API_PROXY_TARGET:-http://localhost:$PORT}"
 if [ -z "${JWT_SECRET:-}" ]; then
 	JWT_SECRET="$(openssl rand -hex 32)"
 	export JWT_SECRET

@@ -7,6 +7,8 @@
 #   collab_dev  used by `make dev` (DATABASE_URL)
 # The role "test" has no password and the cluster trusts local connections, so
 # nothing secret is involved. It never touches any other PostgreSQL server.
+# It listens on TCP only: a Unix socket inside a deep checkout would pass the
+# 103-byte socket path limit of macOS.
 #
 # Usage: scripts/testdb.sh start|stop|status|reset|url
 set -euo pipefail
@@ -44,7 +46,7 @@ start() {
 	if ! running; then
 		echo "testdb: starting on port $PORT"
 		pg_ctl -D "$DATA" -l "$DIR/server.log" -w \
-			-o "-p $PORT -k '$DIR' -c listen_addresses=localhost -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
+			-o "-p $PORT -c unix_socket_directories='' -c listen_addresses=localhost -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
 			start >/dev/null
 	fi
 	for _ in $(seq 1 50); do
