@@ -4,6 +4,8 @@
 |---|---|---|---|
 | Q1 | Hosting for the live URL | Render free web service (Docker) + Neon Postgres, single instance | open, needed before task 11 applies anything |
 | Q2 | Visual style | `DESIGN.md`, from the frontend design skill (user decision 2026-12-05) | answered |
+| Q3 | Cursor identity: a member can pose as another in awareness data. A full fix means the server reads or stamps awareness, which changes the protocol | Server keeps relaying unread; the client validates colours and never lets remote data overwrite your own entry | open |
+| Q4 | The server never decodes Yjs, so an editor can store a malformed update or a bad compaction and break a document for everyone | Keep the plan's design; editors are trusted | open |
 
 ## Implementation choices made by the team (no answer needed)
 - A write with a body that is not JSON gets 415.
