@@ -42,6 +42,9 @@ const (
 	syncMaxQueued = 64 << 20
 )
 
+// errRoleChanged: the caller's role changed between handshake and join.
+var errRoleChanged = errors.New("role changed")
+
 // hub owns one room per document with connected clients.
 type hub struct {
 	db *pgxpool.Pool
@@ -125,6 +128,20 @@ func (rm *room) post(f func()) { rm.inbox <- f }
 // closeDoc closes every connection to docID with code (for example when the
 // document is deleted).
 func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
+	h.closeConns(docID, func(*syncConn) bool { return true }, code, reason)
+}
+
+// closeUser closes userID's connections to docID with 4403 after a role
+// change or removal; the client refetches the document and reconnects or
+// leaves.
+func (h *hub) closeUser(docID string, userID int64, reason string) {
+	h.closeConns(docID, func(c *syncConn) bool { return c.userID == userID }, closeForbidden, reason)
+}
+
+// closeConns closes the joined connections to docID that match. A
+// connection still waiting to join re-reads its role when it joins, so a
+// change committed before this call cannot be missed.
+func (h *hub) closeConns(docID string, match func(*syncConn) bool, code websocket.StatusCode, reason string) {
 	rm := h.acquire(docID, false)
 	if rm == nil {
 		return
@@ -133,7 +150,12 @@ func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
 		if code == closeNotFound {
 			rm.gone = true
 		}
-		rm.closeAll(code, reason)
+		for c := range rm.conns {
+			if match(c) {
+				c.closeWith(code, reason)
+				delete(rm.conns, c)
+			}
+		}
 	})
 	h.release(rm)
 }
@@ -161,7 +183,9 @@ func (rm *room) closeAll(code websocket.StatusCode, reason string) {
 }
 
 // join sends c the stored state (snapshot, then the log) and SYNC_DONE, then
-// adds it to the broadcast set. Room goroutine only.
+// adds it to the broadcast set. It re-reads the caller's role in the same
+// transaction: a role that changed since the handshake closes with 4403.
+// Room goroutine only.
 func (rm *room) join(c *syncConn) {
 	if rm.gone {
 		c.closeWith(closeNotFound, "document deleted")
@@ -173,13 +197,20 @@ func (rm *room) join(c *syncConn) {
 		func(tx pgx.Tx) error {
 			var snapshot []byte
 			var snapshotSeq, lastSeq int64
-			err := tx.QueryRow(ctx, "SELECT snapshot, snapshot_seq, last_seq FROM documents WHERE id = $1::uuid", rm.id).
-				Scan(&snapshot, &snapshotSeq, &lastSeq)
+			var role *string
+			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq,
+					CASE WHEN d.owner_id = $2 THEN 'owner' ELSE m.role END
+				FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
+				WHERE d.id = $1::uuid`, rm.id, c.userID).
+				Scan(&snapshot, &snapshotSeq, &lastSeq, &role)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound
 			}
 			if err != nil {
 				return err
+			}
+			if role == nil || *role != c.role {
+				return errRoleChanged
 			}
 			if snapshot != nil {
 				c.sendBulk(seqFrame(msgState, uint64(snapshotSeq), snapshot))
@@ -205,6 +236,8 @@ func (rm *room) join(c *syncConn) {
 	case errors.Is(err, errNotFound):
 		rm.gone = true
 		c.closeWith(closeNotFound, "document deleted")
+	case errors.Is(err, errRoleChanged):
+		c.closeWith(closeForbidden, "access changed")
 	case err != nil:
 		log.Printf("sync %s: load: %v", rm.id, err)
 		c.closeWith(websocket.StatusInternalError, "internal error")
@@ -291,6 +324,7 @@ type closeInfo struct {
 type syncConn struct {
 	ws       *websocket.Conn
 	userID   int64
+	role     string // at the handshake; join checks it is still current
 	canWrite bool
 
 	mu      sync.Mutex
@@ -301,8 +335,8 @@ type syncConn struct {
 	wake    chan struct{} // capacity 1
 }
 
-func newSyncConn(ws *websocket.Conn, userID int64, canWrite bool) *syncConn {
-	return &syncConn{ws: ws, userID: userID, canWrite: canWrite, wake: make(chan struct{}, 1)}
+func newSyncConn(ws *websocket.Conn, userID int64, role string) *syncConn {
+	return &syncConn{ws: ws, userID: userID, role: role, canWrite: role != roleViewer, wake: make(chan struct{}, 1)}
 }
 
 func (c *syncConn) signal() {
@@ -415,7 +449,7 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 		return // Accept has answered
 	}
 	ws.SetReadLimit(maxCompactFrame)
-	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role != roleViewer)
+	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role)
 
 	writerDone := make(chan struct{})
 	go func() {

@@ -48,7 +48,8 @@ type roleRequest struct {
 }
 
 // setMember handles PUT /api/documents/{id}/members/{username}: the owner
-// adds a member or changes their role.
+// adds a member or changes their role. A changed role closes that user's
+// sync connections with 4403.
 func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.loadDocument(w, r)
 	if !ok {
@@ -80,9 +81,13 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	_, err = s.DB.Exec(r.Context(), `
+	// prev sees the row as it was before this statement: NULL for a new member.
+	var prev *string
+	err = s.DB.QueryRow(r.Context(), `
+		WITH prev AS (SELECT role FROM doc_members WHERE doc_id = $1::uuid AND user_id = $2)
 		INSERT INTO doc_members (doc_id, user_id, role) VALUES ($1::uuid, $2, $3)
-		ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role`, d.ID, userID, req.Role)
+		ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role
+		RETURNING (SELECT role FROM prev)`, d.ID, userID, req.Role).Scan(&prev)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23503" { // document deleted meanwhile
 		writeError(w, http.StatusNotFound, "document not found")
@@ -92,11 +97,15 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
+	if prev != nil && *prev != req.Role {
+		s.hub.closeUser(d.ID, userID, "role changed")
+	}
 	writeJSON(w, http.StatusOK, memberJSON{Username: target, Role: req.Role})
 }
 
 // removeMember handles DELETE /api/documents/{id}/members/{username}: the
-// owner removes anyone but themself; a member may remove themself.
+// owner removes anyone but themself; a member may remove themself. The
+// removed user's sync connections close with 4403.
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.loadDocument(w, r)
 	if !ok {
@@ -111,16 +120,19 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "the owner cannot be removed")
 		return
 	}
-	tag, err := s.DB.Exec(r.Context(), `
+	var userID int64
+	err := s.DB.QueryRow(r.Context(), `
 		DELETE FROM doc_members m USING users u
-		WHERE m.doc_id = $1::uuid AND m.user_id = u.id AND u.username = $2`, d.ID, target)
+		WHERE m.doc_id = $1::uuid AND m.user_id = u.id AND u.username = $2
+		RETURNING m.user_id`, d.ID, target).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	if tag.RowsAffected() == 0 {
-		writeError(w, http.StatusNotFound, "member not found")
-		return
-	}
+	s.hub.closeUser(d.ID, userID, "access removed")
 	w.WriteHeader(http.StatusNoContent)
 }

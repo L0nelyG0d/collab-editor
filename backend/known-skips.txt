@@ -42,3 +42,5 @@ TestListMembers
 TestListMembersVisibleToMembers
 TestSetMember
 TestRemoveMember
+TestRoleChangeClosesThatUsersSockets
+TestJoinRechecksRole

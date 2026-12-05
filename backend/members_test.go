@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -186,5 +187,87 @@ func TestRemoveMember(t *testing.T) {
 	}
 	if got, want := membersOf(t, s.owner, s.id), fmt.Sprint([]string{s.ownerUser.Username + ":owner"}); got != want {
 		t.Fatalf("members = %s, want %s", got, want)
+	}
+}
+
+func TestRoleChangeClosesThatUsersSockets(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	tests := []struct {
+		name    string
+		act     func(s sharedDoc, viewerName string) response
+		closeIt bool
+	}{
+		{"promote viewer", func(s sharedDoc, v string) response {
+			return s.owner.do("PUT", "/api/documents/"+s.id+"/members/"+v, map[string]string{"role": "editor"})
+		}, true},
+		{"remove viewer", func(s sharedDoc, v string) response {
+			return s.owner.do("DELETE", "/api/documents/"+s.id+"/members/"+v, nil)
+		}, true},
+		{"viewer leaves", func(s sharedDoc, v string) response {
+			return s.viewer.do("DELETE", "/api/documents/"+s.id+"/members/"+v, nil)
+		}, true},
+		{"same role again", func(s sharedDoc, v string) response {
+			return s.owner.do("PUT", "/api/documents/"+s.id+"/members/"+v, map[string]string{"role": "viewer"})
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env.clock.Advance(limitWindow) // stay clear of the register rate limit
+			s := env.sharedDoc()
+			viewerName := s.viewer.do("GET", "/api/me", nil).Body["username"].(string)
+			owner, _, _ := env.join(s.owner, s.id)
+			editor, _, _ := env.join(s.editor, s.id)
+			viewer1, _, _ := env.join(s.viewer, s.id)
+			viewer2, _, _ := env.join(s.viewer, s.id) // a second tab
+
+			if r := tt.act(s, viewerName); r.Code/100 != 2 {
+				t.Fatalf("action = %d %s", r.Code, r.Raw)
+			}
+			if tt.closeIt {
+				viewer1.expectClose(closeForbidden)
+				viewer2.expectClose(closeForbidden)
+			}
+			// Everyone else stays connected and in order.
+			owner.send(updateFrame(1, "after"))
+			owner.expectAck(1)
+			editor.expectUpdate(1, "after")
+			if !tt.closeIt {
+				viewer1.expectUpdate(1, "after")
+				viewer2.expectUpdate(1, "after")
+			}
+		})
+	}
+}
+
+// A role change committed while a connection is between handshake and join
+// must still close it: join re-reads the role.
+func TestJoinRechecksRole(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	s := env.sharedDoc()
+
+	// Hold the room goroutine so the next join waits.
+	rm := env.srv.hub.acquire(s.id, true)
+	release := make(chan struct{})
+	rm.post(func() { <-release })
+
+	w, res, err := env.dial(s.viewer, s.id) // handshake done as viewer
+	if err != nil {
+		close(release)
+		env.srv.hub.release(rm)
+		t.Fatalf("dial: %v %v", err, res)
+	}
+	vu := s.viewer.do("GET", "/api/me", nil).Body["username"].(string)
+	if _, err := env.srv.DB.Exec(context.Background(),
+		"UPDATE doc_members SET role = 'editor' WHERE doc_id = $1::uuid AND user_id = (SELECT id FROM users WHERE username = $2)",
+		s.id, vu); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	env.srv.hub.release(rm)
+	w.expectClose(closeForbidden)
+	if n, _ := storedUpdates(t, s.id); n != 0 {
+		t.Fatalf("stored %d rows", n)
 	}
 }
