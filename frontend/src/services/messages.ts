@@ -22,7 +22,9 @@ export function describeError(err: unknown, action: Action): string {
     case 404:
       return 'That document no longer exists, or it was not shared with you.'
     case 409:
-      return 'That username is taken. Pick another one.'
+      return action === 'register'
+        ? 'That username is taken. Pick another one.'
+        : 'Someone else changed this at the same time. Reload and try again.'
     case 413:
       return 'That is too large to save.'
     case 429:

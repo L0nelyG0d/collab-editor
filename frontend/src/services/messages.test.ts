@@ -11,7 +11,8 @@ describe('describeError', () => {
     ['401 elsewhere', new ApiError(401, 'x'), 'list', 'Your session has ended. Log in again to continue.'],
     ['403', new ApiError(403, 'x'), 'rename', "You don't have permission to do that on this document. Ask its owner for access."],
     ['404', new ApiError(404, 'x'), 'open', 'That document no longer exists, or it was not shared with you.'],
-    ['409', new ApiError(409, 'x'), 'register', 'That username is taken. Pick another one.'],
+    ['409 on register', new ApiError(409, 'x'), 'register', 'That username is taken. Pick another one.'],
+    ['409 elsewhere is not about usernames', new ApiError(409, 'x'), 'rename', 'Someone else changed this at the same time. Reload and try again.'],
     ['429', new ApiError(429, 'x'), 'login', 'Too many attempts. Wait a minute, then try again.'],
     ['5xx', new ApiError(503, 'x'), 'list', 'The server ran into a problem. Try again in a moment.'],
   ])('%s', (_name, err, action, expected) => {
