@@ -1,0 +1,45 @@
+-- collab-editor schema. Idempotent: applied at every server start.
+
+CREATE TABLE IF NOT EXISTS users (
+    id            bigserial   PRIMARY KEY,
+    username      text        NOT NULL UNIQUE,
+    password_hash text        NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+    id           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id     bigint      NOT NULL REFERENCES users (id),
+    title        text        NOT NULL,
+    snapshot     bytea,
+    snapshot_seq bigint      NOT NULL DEFAULT 0,
+    last_seq     bigint      NOT NULL DEFAULT 0,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS documents_owner_id_idx ON documents (owner_id);
+
+CREATE TABLE IF NOT EXISTS doc_updates (
+    doc_id uuid   NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    seq    bigint NOT NULL,
+    data   bytea  NOT NULL,
+    PRIMARY KEY (doc_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS doc_members (
+    doc_id  uuid   NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    user_id bigint NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    role    text   NOT NULL CHECK (role IN ('editor', 'viewer')),
+    PRIMARY KEY (doc_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS doc_members_user_id_idx ON doc_members (user_id);
+
+CREATE TABLE IF NOT EXISTS doc_versions (
+    id         bigserial   PRIMARY KEY,
+    doc_id     uuid        NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    name       text        NOT NULL,
+    state      bytea       NOT NULL,
+    author_id  bigint      NOT NULL REFERENCES users (id),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS doc_versions_doc_id_idx ON doc_versions (doc_id, created_at DESC);

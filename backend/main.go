@@ -57,6 +57,13 @@ func run() error {
 	}
 	defer pool.Close()
 
+	schemaCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err = applySchema(schemaCtx, pool)
+	cancel()
+	if err != nil {
+		return err
+	}
+
 	srv := &Server{DB: pool}
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),

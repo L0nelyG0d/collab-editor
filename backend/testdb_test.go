@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// testDB returns a pool on the throwaway test database.
+// testDB returns a pool on the throwaway test database with the schema applied.
 func testDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
@@ -44,7 +44,7 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	sharedPoolOnce.Do(func() {
 		sharedPool, sharedPoolErr = pgxpool.New(context.Background(), url)
 		if sharedPoolErr == nil {
-			sharedPoolErr = sharedPool.Ping(context.Background())
+			sharedPoolErr = applySchema(context.Background(), sharedPool)
 		}
 	})
 	if sharedPoolErr != nil {
