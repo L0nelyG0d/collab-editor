@@ -1,14 +1,14 @@
 Commands
 
-- `<install dependencies>`
-- `<run the whole test suite>`
-- `<run one test or package>`
-- `<run the app locally>`
+- `make setup` - install dependencies
+- `make test` - backend (`go test -race ./...`) and frontend tests; `make testdb` starts the throwaway Postgres first
+- `cd backend && go test -run TestName ./...`
+- `make dev` - backend on :8080 and Vite on :5173; `make e2e` - Playwright
 
 Rules
 
-- Dependencies are tracked in `<manifest files>`
-- Pre-approved packages: <list>. Everything else needs the user's approval
+- Dependencies are tracked in `backend/go.mod`, `frontend/package.json`, `e2e/package.json`
+- Pre-approved packages: Go `github.com/jackc/pgx/v5`, `golang.org/x/crypto`, `github.com/golang-jwt/jwt/v5`, `github.com/coder/websocket`; npm `react`, `react-dom`, `react-router-dom`, `@tiptap/*` (free packages only), `yjs`, `y-protocols`, `y-indexeddb`, `lib0`, `vite`, `@vitejs/plugin-react`, `typescript`, `vite-plugin-pwa`, `vitest`, `jsdom`, `@testing-library/*`, `@playwright/test`, and their type packages. Everything else needs the user's approval
 - Never commit tokens, passwords, or connection strings, and never paste a secret into a doc, an issue, or a commit message. Keep secrets in environment variables or a git-ignored `.env`
 - For design questions, consult the user before changing anything: give several options and show how they would look
 
@@ -25,4 +25,6 @@ Documents - look these up when relevant, don't load them all up front
 - `_docs/plan.md` - what the app does: features, endpoints, tables, rules
 - `_docs/tasks.md` - the backlog, one task per GitHub issue
 - `_docs/testing-guidelines.md` - read before writing tests
-- `<design doc>` - read before anything touching the UI
+- `_docs/DESIGN.md` - read before anything touching the UI
+
+Test database: throwaway local Postgres 16 on port 54330, `TEST_DATABASE_URL=postgres://test@localhost:54330/collab?sslmode=disable` (`make testdb`; pg_ctl at `/opt/homebrew/opt/postgresql@16/bin`, data in the git-ignored `.pgtest/`).

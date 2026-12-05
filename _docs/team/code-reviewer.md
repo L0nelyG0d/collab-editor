@@ -13,8 +13,8 @@ Your output is a verdict: APPROVE or CHANGES REQUESTED. Post it as a comment on 
 
 ## Review: CHANGES REQUESTED
 
-- `<path/to/file>:66` - owner check happens after the body is read; move it before
-- Tests: `<test command>` green on the branch
+- `backend/documents.go:66` - owner check happens after the body is read; move it before
+- Tests: `make test` green on the branch
 
 Definition of done:
 

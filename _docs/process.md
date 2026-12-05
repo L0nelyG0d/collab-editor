@@ -1,6 +1,6 @@
 # Process
 
-Tasks are GitHub issues in `<owner>/<repo>`. `_docs/tasks.md` is the backlog and the source of truth: issue numbers match task numbers (task 4 = issue #4). If the two disagree, tell the user and update the issue with `gh issue edit`.
+Tasks are GitHub issues in `L0nelyG0d/collab-editor`. `_docs/tasks.md` is the backlog and the source of truth: issue numbers match task numbers (task 4 = issue #4). If the two disagree, tell the user and update the issue with `gh issue edit`.
 
 ## Roles
 
@@ -77,3 +77,8 @@ QA turns every finding into a new GitHub issue (use `_docs/task_template.md`, ad
 
 - UI issues: the PM and engineer audit the affected screens before fixing them, using the project's UI skills if it has any, and QA re-audits the result
 - The project's design doc stays the visual source of truth, and the AGENTS.md rule for design questions applies: show the user several options before changing the look
+
+## User decisions (2026-12-05)
+
+- No dated schedule: work the backlog in order and take new tasks as they come.
+- Implementation choices are delegated to the team. Architectural decisions (stack, data model, endpoint set, hosting) go to the user.

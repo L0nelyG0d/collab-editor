@@ -13,14 +13,20 @@ What you do:
 ## Structure map
 
 ```
-<top-level dir>/      <what lives there>
+backend/              Go API and WebSocket sync server (net/http), schema in db/schema.sql
+frontend/             React + Vite SPA; src/services (API), src/collab (Yjs provider)
+e2e/                  Playwright end-to-end tests
+scripts/              test database and smoke scripts
+deploy/               hosting config
+.github/workflows/    CI, E2E, deploy
+_docs/                process, plan, tasks, questions, openapi.yaml, team/
 ```
 
-Data flow in one line: <client -> server -> store -> monitoring>
+Data flow in one line: browser (TipTap + Yjs) -> REST `/api/*` and WebSocket -> Go server -> PostgreSQL
 
 Layering rules:
 
-- <which layer may do what>
+- Handlers parse and authorise; the store holds all SQL; the sync room never interprets Yjs bytes; the frontend reaches the backend only through `src/services` and `src/collab`
 - Contract changes update the API spec and the contract tests together
 - Deploy and ops config stays in its own directories; no secrets in any of them
 

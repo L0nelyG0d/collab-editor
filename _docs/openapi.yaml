@@ -1,0 +1,700 @@
+"openapi": "3.0.3"
+"info":
+  "title": "collab-editor API"
+  "version": "1.0.0"
+  "license":
+    "name": "MIT"
+    "url": "https://opensource.org/license/mit"
+"servers":
+  -
+    "url": "http://localhost:8080"
+"security":
+  -
+    "session": []
+"paths":
+  "/healthz":
+    "get":
+      "operationId": "health"
+      "summary": "Service is healthy"
+      "responses":
+        "200":
+          "description": "Service is healthy"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "status"
+                "properties":
+                  "status":
+                    "type": "string"
+        "503":
+          "description": "Database down"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "security": []
+  "/api/register":
+    "post":
+      "operationId": "register"
+      "summary": "Account created"
+      "responses":
+        "201":
+          "description": "Account created"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/User"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "409":
+          "description": "Already exists"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "429":
+          "description": "Rate limited"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "security": []
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "username"
+                - "password"
+              "properties":
+                "username":
+                  "type": "string"
+                "password":
+                  "type": "string"
+  "/api/login":
+    "post":
+      "operationId": "login"
+      "summary": "Logged in"
+      "responses":
+        "200":
+          "description": "Logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/User"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "429":
+          "description": "Rate limited"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "security": []
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "username"
+                - "password"
+              "properties":
+                "username":
+                  "type": "string"
+                "password":
+                  "type": "string"
+  "/api/logout":
+    "post":
+      "operationId": "logout"
+      "summary": "Logged out"
+      "responses":
+        "204":
+          "description": "Logged out"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "security": []
+  "/api/me":
+    "get":
+      "operationId": "me"
+      "summary": "Current user"
+      "responses":
+        "200":
+          "description": "Current user"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/User"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents":
+    "get":
+      "operationId": "listDocuments"
+      "summary": "Documents"
+      "responses":
+        "200":
+          "description": "Documents"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "documents"
+                "properties":
+                  "documents":
+                    "type": "array"
+                    "items":
+                      "$ref": "#/components/schemas/Document"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+    "post":
+      "operationId": "createDocument"
+      "summary": "Created"
+      "responses":
+        "201":
+          "description": "Created"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Document"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "title"
+              "properties":
+                "title":
+                  "type": "string"
+  "/api/documents/{id}":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "get":
+      "operationId": "getDocument"
+      "summary": "Document"
+      "responses":
+        "200":
+          "description": "Document"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Document"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+    "patch":
+      "operationId": "renameDocument"
+      "summary": "Renamed"
+      "responses":
+        "200":
+          "description": "Renamed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Document"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "title"
+              "properties":
+                "title":
+                  "type": "string"
+    "delete":
+      "operationId": "deleteDocument"
+      "summary": "Deleted"
+      "responses":
+        "204":
+          "description": "Deleted"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/members":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "get":
+      "operationId": "listMembers"
+      "summary": "Members"
+      "responses":
+        "200":
+          "description": "Members"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "members"
+                "properties":
+                  "members":
+                    "type": "array"
+                    "items":
+                      "$ref": "#/components/schemas/Member"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/members/{username}":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+      -
+        "name": "username"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "put":
+      "operationId": "setMember"
+      "summary": "Member saved"
+      "responses":
+        "200":
+          "description": "Member saved"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Member"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "role"
+              "properties":
+                "role":
+                  "type": "string"
+                  "enum":
+                    - "editor"
+                    - "viewer"
+    "delete":
+      "operationId": "removeMember"
+      "summary": "Removed"
+      "responses":
+        "204":
+          "description": "Removed"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/versions":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "get":
+      "operationId": "listVersions"
+      "summary": "Versions"
+      "responses":
+        "200":
+          "description": "Versions"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "versions"
+                "properties":
+                  "versions":
+                    "type": "array"
+                    "items":
+                      "$ref": "#/components/schemas/Version"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+    "post":
+      "operationId": "saveVersion"
+      "summary": "Saved"
+      "responses":
+        "201":
+          "description": "Saved"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Version"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "413":
+          "description": "Too large"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "name"
+                - "state"
+              "properties":
+                "name":
+                  "type": "string"
+                "state":
+                  "type": "string"
+                  "format": "byte"
+  "/api/documents/{id}/versions/{versionId}":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+      -
+        "name": "versionId"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "integer"
+    "get":
+      "operationId": "getVersion"
+      "summary": "Version with state"
+      "responses":
+        "200":
+          "description": "Version with state"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/VersionState"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/ws":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "get":
+      "operationId": "sync"
+      "summary": "WebSocket sync, protocol in plan.md"
+      "responses":
+        "101":
+          "description": "WebSocket sync, protocol in plan.md"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+"components":
+  "securitySchemes":
+    "session":
+      "type": "apiKey"
+      "in": "cookie"
+      "name": "session"
+  "schemas":
+    "Error":
+      "type": "object"
+      "required":
+        - "error"
+      "properties":
+        "error":
+          "type": "string"
+    "User":
+      "type": "object"
+      "required":
+        - "id"
+        - "username"
+      "properties":
+        "id":
+          "type": "integer"
+        "username":
+          "type": "string"
+    "Document":
+      "type": "object"
+      "required":
+        - "id"
+        - "title"
+        - "owner"
+        - "role"
+        - "createdAt"
+        - "updatedAt"
+      "properties":
+        "id":
+          "type": "string"
+          "format": "uuid"
+        "title":
+          "type": "string"
+        "owner":
+          "type": "string"
+        "role":
+          "type": "string"
+          "enum":
+            - "owner"
+            - "editor"
+            - "viewer"
+        "createdAt":
+          "type": "string"
+          "format": "date-time"
+        "updatedAt":
+          "type": "string"
+          "format": "date-time"
+    "Member":
+      "type": "object"
+      "required":
+        - "username"
+        - "role"
+      "properties":
+        "username":
+          "type": "string"
+        "role":
+          "type": "string"
+          "enum":
+            - "owner"
+            - "editor"
+            - "viewer"
+    "Version":
+      "type": "object"
+      "required":
+        - "id"
+        - "name"
+        - "author"
+        - "createdAt"
+      "properties":
+        "id":
+          "type": "integer"
+        "name":
+          "type": "string"
+        "author":
+          "type": "string"
+        "createdAt":
+          "type": "string"
+          "format": "date-time"
+    "VersionState":
+      "type": "object"
+      "required":
+        - "id"
+        - "name"
+        - "author"
+        - "createdAt"
+        - "state"
+      "properties":
+        "id":
+          "type": "integer"
+        "name":
+          "type": "string"
+        "author":
+          "type": "string"
+        "createdAt":
+          "type": "string"
+          "format": "date-time"
+        "state":
+          "type": "string"
+          "format": "byte"

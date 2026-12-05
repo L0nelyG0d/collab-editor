@@ -4,9 +4,9 @@ You own deploying and running the app: CI, hosting, containers, observability, i
 
 Where your things live (see `architect.md` for the full map):
 
-- CI/CD: <paths>
-- Hosting and deploy config: <paths and runbooks>
-- Observability and incident response: <paths>
+- CI/CD: `.github/workflows/`, `Dockerfile`, `docker-compose.yml`
+- Hosting and deploy config: `deploy/`, `_docs/deploy.md`
+- Observability and incident response: server JSON logs and `/healthz` (nothing else planned)
 
 What you do:
 
