@@ -1,0 +1,71 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// knownSkipsFile lists, one per line, the top-level tests that may skip when
+// TEST_DATABASE_URL is not set. A database test that is not listed fails
+// instead of skipping, so a missing database never hides a test silently.
+const knownSkipsFile = "known-skips.txt"
+
+var (
+	sharedPoolOnce sync.Once
+	sharedPool     *pgxpool.Pool
+	sharedPoolErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedPool != nil {
+		sharedPool.Close()
+	}
+	os.Exit(code)
+}
+
+// testDB returns a pool on the throwaway test database.
+func testDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		top, _, _ := strings.Cut(t.Name(), "/")
+		if knownSkip(t, top) {
+			t.Skipf("TEST_DATABASE_URL is not set; database test %s skipped (listed in %s)", top, knownSkipsFile)
+		}
+		t.Fatalf("TEST_DATABASE_URL is not set and %s is not listed in %s", top, knownSkipsFile)
+	}
+	sharedPoolOnce.Do(func() {
+		sharedPool, sharedPoolErr = pgxpool.New(context.Background(), url)
+		if sharedPoolErr == nil {
+			sharedPoolErr = sharedPool.Ping(context.Background())
+		}
+	})
+	if sharedPoolErr != nil {
+		t.Fatalf("test database: %v", sharedPoolErr)
+	}
+	return sharedPool
+}
+
+func knownSkip(t *testing.T, name string) bool {
+	t.Helper()
+	f, err := os.Open(knownSkipsFile)
+	if err != nil {
+		t.Fatalf("open %s: %v", knownSkipsFile, err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line != "" && !strings.HasPrefix(line, "#") && line == name {
+			return true
+		}
+	}
+	return false
+}

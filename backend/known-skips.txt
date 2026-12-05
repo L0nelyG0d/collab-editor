@@ -1,0 +1,4 @@
+# Tests that need TEST_DATABASE_URL and skip without it (one top-level test
+# name per line). A database test missing from this list fails when the
+# variable is unset. `make test` always provides the database.
+TestHealthzOK
