@@ -1,0 +1,225 @@
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard {
+  flex: 1;
+  padding: 40px 24px 64px;
+}
+
+/* The dashboard is one page on the desk; it carries the only shadow. */
+.dashboard__sheet {
+  max-width: 960px;
+  margin: 0 auto;
+  background: var(--page);
+  border-radius: var(--radius-page);
+  box-shadow: var(--page-shadow);
+  padding: 40px 48px 48px;
+}
+
+.dashboard__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.dashboard__head h1 {
+  font-size: 30px;
+}
+
+.dashboard__head h1:focus {
+  outline: none;
+}
+
+.dashboard__head h1:focus-visible {
+  outline: 2px solid var(--blue);
+}
+
+.dashboard__quiet {
+  color: var(--ink-soft);
+}
+
+.dashboard__error-text {
+  margin: 0 0 10px;
+}
+
+.dashboard__empty {
+  padding: 24px 0 8px;
+  max-width: 52ch;
+}
+
+.dashboard__empty p {
+  margin: 0 0 16px;
+  font-family: var(--font-doc);
+  font-size: 18px;
+  line-height: 1.65;
+}
+
+.new-doc {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px 0 24px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.new-doc__field {
+  flex: 1 1 280px;
+}
+
+.new-doc__actions {
+  display: flex;
+  gap: 8px;
+  /* Align with the input, below its label. */
+  padding-top: 27px;
+}
+
+/* Document table */
+.doc-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.doc-table th {
+  text-align: left;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.doc-row td {
+  padding: 14px 12px 14px 0;
+  border-bottom: 1px solid #e6eaef;
+  vertical-align: top;
+}
+
+.doc-row__title {
+  width: 48%;
+}
+
+.doc-row__link {
+  font-family: var(--font-doc);
+  font-size: 18px;
+  line-height: 1.4;
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.doc-row__link:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.doc-row__meta {
+  font-size: 14px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  padding-top: 17px !important;
+}
+
+.doc-row__actions {
+  text-align: right;
+  white-space: nowrap;
+  padding-right: 0 !important;
+}
+
+.doc-row__delete {
+  color: var(--danger);
+}
+
+.doc-row__rename {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.doc-row__rename .input {
+  flex: 1 1 220px;
+  min-height: 40px;
+  font-family: var(--font-doc);
+}
+
+.doc-row__confirm {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--danger);
+  background: #fbeff0;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.doc-row__confirm p {
+  margin: 0 0 10px;
+}
+
+.doc-row__confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.doc-row__error {
+  margin-top: 8px;
+}
+
+@media (max-width: 720px) {
+  .dashboard {
+    padding: 16px 8px 40px;
+  }
+  .dashboard__sheet {
+    padding: 24px 16px 28px;
+  }
+  .dashboard__head h1 {
+    font-size: 26px;
+  }
+  .new-doc__actions {
+    padding-top: 0;
+  }
+
+  /* Stack each row: title first, then labelled details. */
+  .doc-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .doc-table,
+  .doc-table tbody,
+  .doc-row,
+  .doc-row td {
+    display: block;
+    width: auto;
+  }
+  .doc-row {
+    padding: 14px 0;
+    border-bottom: 1px solid #e6eaef;
+  }
+  .doc-row td {
+    border: 0;
+    padding: 0 !important;
+  }
+  .doc-row__title {
+    margin-bottom: 4px;
+  }
+  .doc-row__meta {
+    display: inline-block !important;
+    margin-right: 14px;
+  }
+  .doc-row__meta::before {
+    content: attr(data-label) ': ';
+  }
+  .doc-row__actions {
+    text-align: left;
+    margin-top: 6px;
+    margin-left: -8px;
+  }
+}

@@ -87,10 +87,128 @@ textarea {
   border: 0;
 }
 
-.shell {
-  max-width: 68ch;
-  margin: 0 auto;
-  padding: 48px 24px;
+/* Form controls */
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.field label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.field__hint {
+  margin: -2px 0 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.field__error {
+  margin: 0;
+  font-size: 14px;
+  color: var(--danger);
+}
+
+.input,
+.field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid #8592a3;
+  border-radius: var(--radius-control);
+  background: var(--page);
+}
+
+.input:hover,
+.field input:hover {
+  border-color: var(--ink-soft);
+}
+
+.input:focus-visible,
+.field input:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 0;
+  border-color: var(--blue);
+}
+
+.field input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid #b4bfcc;
+  border-radius: var(--radius-control);
+  background: var(--page);
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.button:hover {
+  border-color: var(--ink-soft);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.button--primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.button--primary:hover {
+  background: #1a36a6;
+  border-color: #1a36a6;
+}
+
+.button--danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.button--danger:hover {
+  background: #951c27;
+  border-color: #951c27;
+}
+
+/* Text-like buttons for row actions */
+.button--quiet {
+  min-height: 32px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--blue);
+}
+
+.button--quiet:hover {
+  border-color: transparent;
+  text-decoration: underline;
+}
+
+.notice {
+  margin: 0 0 20px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--blue);
+  background: #eef2fb;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.notice--error {
+  border-left-color: var(--danger);
+  background: #fbeff0;
+  color: #7c1720;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -102,4 +220,10 @@ textarea {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+.app-loading {
+  margin: 0;
+  padding: 48px 24px;
+  color: var(--ink-soft);
 }

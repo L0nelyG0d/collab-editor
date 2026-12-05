@@ -1,0 +1,98 @@
+.ink-sheet {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 0;
+}
+
+.ink-sheet__page {
+  position: relative;
+  width: min(100%, 460px);
+  min-height: 420px;
+  background: var(--page);
+  border-radius: var(--radius-page);
+  box-shadow: var(--page-shadow);
+  padding: 56px 40px 40px 56px;
+  font-family: var(--font-doc);
+  font-size: 18px;
+  line-height: 1.65;
+  color: var(--ink);
+  transform: rotate(-1.2deg);
+}
+
+.ink-sheet__heading {
+  margin: 0 0 20px;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.ink-sheet__body {
+  margin: 0 0 6px;
+}
+
+.ink-sheet__line {
+  position: relative;
+  margin: 0 0 6px;
+  /* Reserve the full line so the layout does not reflow while writing. */
+  white-space: pre-wrap;
+}
+
+.ink-sheet__text {
+  color: var(--line-ink);
+}
+
+/* Not-yet-written text keeps its place but stays invisible. */
+.ink-sheet__rest {
+  visibility: hidden;
+}
+
+/* The margin tick: the signature, in each writer's ink. */
+.ink-sheet__tick {
+  position: absolute;
+  left: -30px;
+  top: 0.35em;
+  width: 3px;
+  height: 1.05em;
+  border-radius: 2px;
+  background: var(--line-ink);
+}
+
+.ink-sheet__caret {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 1.2em;
+  vertical-align: text-bottom;
+  border-left: 2px solid var(--line-ink);
+  margin-right: -2px;
+}
+
+.ink-sheet__name {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  padding: 0 5px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--line-ink);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  .ink-sheet {
+    padding: 8px 0 32px;
+  }
+  .ink-sheet__page {
+    min-height: 0;
+    padding: 40px 24px 32px 44px;
+    font-size: 16px;
+    transform: none;
+  }
+  .ink-sheet__tick {
+    left: -22px;
+  }
+}

@@ -1,0 +1,173 @@
+import type { ApiService } from '../services/api'
+import { ApiError } from '../services/http'
+import type { Services } from '../services/ServicesContext'
+import type { Credentials, DocumentInfo, Role, User } from '../services/types'
+
+interface StoredDoc {
+  id: string
+  title: string
+  owner: string
+  members: Map<string, Exclude<Role, 'owner'>>
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * A small in-memory backend that follows the REST rules in _docs/plan.md,
+ * for page tests. `failNext` makes the next call to a method fail.
+ */
+export class FakeApi implements ApiService {
+  users = new Map<string, { id: number; password: string }>()
+  docs = new Map<string, StoredDoc>()
+  session: string | null = null
+  private nextUserId = 1
+  private nextDocId = 1
+  private clock = Date.parse('2026-12-01T10:00:00Z')
+  private failures = new Map<keyof ApiService, ApiError>()
+  private expiredListeners = new Set<() => void>()
+  /** Calls in order, for asserting what the UI sent. */
+  calls: { method: keyof ApiService; args: unknown[] }[] = []
+
+  failNext(method: keyof ApiService, status: number, message = 'failed') {
+    this.failures.set(method, new ApiError(status, message))
+  }
+
+  /** Seeds a user and optionally signs them in. */
+  addUser(username: string, password = 'password123', signIn = false): User {
+    const id = this.nextUserId++
+    this.users.set(username, { id, password })
+    if (signIn) this.session = username
+    return { id, username }
+  }
+
+  addDoc(title: string, owner: string, members: Record<string, 'editor' | 'viewer'> = {}, updatedAt?: string): string {
+    const id = `doc-${this.nextDocId++}`
+    const ts = updatedAt ?? this.tick()
+    this.docs.set(id, { id, title, owner, members: new Map(Object.entries(members)), createdAt: ts, updatedAt: ts })
+    return id
+  }
+
+  /** Simulates the server dropping the session; the next authenticated call gets 401. */
+  expireSession() {
+    this.session = null
+  }
+
+  services(): Services {
+    return {
+      api: this,
+      onSessionExpired: (l) => {
+        this.expiredListeners.add(l)
+        return () => this.expiredListeners.delete(l)
+      },
+    }
+  }
+
+  private tick(): string {
+    this.clock += 60_000
+    return new Date(this.clock).toISOString()
+  }
+
+  private begin(method: keyof ApiService, args: unknown[]) {
+    this.calls.push({ method, args })
+    const failure = this.failures.get(method)
+    if (failure) {
+      this.failures.delete(method)
+      throw failure
+    }
+  }
+
+  private requireUser(): string {
+    if (!this.session) {
+      this.expiredListeners.forEach((l) => l())
+      throw new ApiError(401, 'unauthorized')
+    }
+    return this.session
+  }
+
+  private roleOf(doc: StoredDoc, username: string): Role | null {
+    if (doc.owner === username) return 'owner'
+    return doc.members.get(username) ?? null
+  }
+
+  private view(doc: StoredDoc, username: string): DocumentInfo {
+    const role = this.roleOf(doc, username)!
+    const { id, title, owner, createdAt, updatedAt } = doc
+    return { id, title, owner, role, createdAt, updatedAt }
+  }
+
+  private find(id: string): { doc: StoredDoc; user: string; role: Role } {
+    const user = this.requireUser()
+    const doc = this.docs.get(id)
+    const role = doc && this.roleOf(doc, user)
+    if (!doc || !role) throw new ApiError(404, 'not found')
+    return { doc, user, role }
+  }
+
+  async register(c: Credentials): Promise<User> {
+    this.begin('register', [c])
+    if (!/^[a-z0-9_-]{3,32}$/.test(c.username)) throw new ApiError(400, 'invalid username')
+    if (c.password.length < 8) throw new ApiError(400, 'password too short')
+    if (this.users.has(c.username)) throw new ApiError(409, 'username taken')
+    return this.addUser(c.username, c.password, true)
+  }
+
+  async login(c: Credentials): Promise<User> {
+    this.begin('login', [c])
+    const u = this.users.get(c.username)
+    if (!u || u.password !== c.password) throw new ApiError(401, 'invalid credentials')
+    this.session = c.username
+    return { id: u.id, username: c.username }
+  }
+
+  async logout(): Promise<void> {
+    this.begin('logout', [])
+    this.session = null
+  }
+
+  async me(): Promise<User | null> {
+    this.begin('me', [])
+    if (!this.session) return null
+    return { id: this.users.get(this.session)!.id, username: this.session }
+  }
+
+  async listDocuments(): Promise<DocumentInfo[]> {
+    this.begin('listDocuments', [])
+    const user = this.requireUser()
+    return [...this.docs.values()]
+      .filter((d) => this.roleOf(d, user))
+      .map((d) => this.view(d, user))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  }
+
+  async createDocument(title: string): Promise<DocumentInfo> {
+    this.begin('createDocument', [title])
+    const user = this.requireUser()
+    const t = title.trim()
+    if (!t || t.length > 200) throw new ApiError(400, 'invalid title')
+    return this.view(this.docs.get(this.addDoc(t, user))!, user)
+  }
+
+  async getDocument(id: string): Promise<DocumentInfo> {
+    this.begin('getDocument', [id])
+    const { doc, user } = this.find(id)
+    return this.view(doc, user)
+  }
+
+  async renameDocument(id: string, title: string): Promise<DocumentInfo> {
+    this.begin('renameDocument', [id, title])
+    const { doc, user, role } = this.find(id)
+    const t = title.trim()
+    if (!t || t.length > 200) throw new ApiError(400, 'invalid title')
+    if (role === 'viewer') throw new ApiError(403, 'forbidden')
+    doc.title = t
+    doc.updatedAt = this.tick()
+    return this.view(doc, user)
+  }
+
+  async deleteDocument(id: string): Promise<void> {
+    this.begin('deleteDocument', [id])
+    const { doc, role } = this.find(id)
+    if (role !== 'owner') throw new ApiError(403, 'forbidden')
+    this.docs.delete(doc.id)
+  }
+}
