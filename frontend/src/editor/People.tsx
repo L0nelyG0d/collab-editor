@@ -1,3 +1,4 @@
+import { inkFor } from '../collab/inks'
 import type { Peer } from '../collab/useCollab'
 
 function initials(name: string): string {
@@ -12,7 +13,7 @@ export function People({ peers }: { peers: Peer[] }) {
   return (
     <ul className="people" aria-label="People in this document">
       {peers.map((p) => (
-        <li key={p.id} className="people__person" style={{ ['--person-ink' as string]: p.color }} title={p.isSelf ? `${p.name} (you)` : p.name}>
+        <li key={p.id} className="people__person" style={{ ['--person-ink' as string]: inkFor(p.id) }} title={p.isSelf ? `${p.name} (you)` : p.name}>
           <span className="people__badge" aria-hidden="true">
             {initials(p.name)}
           </span>

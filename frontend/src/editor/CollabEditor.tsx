@@ -5,6 +5,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { useEffect, useRef } from 'react'
 import type { CollabSession } from '../collab/useCollab'
 import type { AwarenessUser } from '../collab/inks'
+import { renderCaret, renderSelection } from './carets'
 import { Margin } from './Margin'
 import './CollabEditor.css'
 
@@ -16,27 +17,6 @@ interface Props {
   user: AwarenessUser
   editable: boolean
   title: string
-}
-
-/** A caret in the collaborator's ink with their name; data attributes feed the margin. */
-function renderCaret(user: Record<string, unknown>): HTMLElement {
-  const color = typeof user.color === 'string' ? user.color : '#536072'
-  const caret = document.createElement('span')
-  caret.className = 'collaboration-carets__caret'
-  caret.style.setProperty('--caret-ink', color)
-  caret.dataset.ink = color
-  if (typeof user.id === 'number') caret.dataset.userId = String(user.id)
-  const label = document.createElement('span')
-  label.className = 'collaboration-carets__label'
-  label.textContent = typeof user.name === 'string' ? user.name : 'Someone'
-  caret.append(label)
-  return caret
-}
-
-function renderSelection(user: Record<string, unknown>) {
-  const color = typeof user.color === 'string' && /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : null
-  // A light wash of the ink (20% alpha) keeps text above 4.5:1.
-  return color ? { style: `background-color: ${color}33`, class: 'collaboration-carets__selection' } : {}
 }
 
 export function CollabEditor({ session, user, editable, title }: Props) {

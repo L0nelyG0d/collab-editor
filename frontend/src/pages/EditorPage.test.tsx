@@ -108,6 +108,24 @@ describe('editor page', () => {
     expect(caret.style.getPropertyValue('--caret-ink')).toBe(inkFor(tomas.id))
   })
 
+  it('never uses a collaborator’s published colour as CSS', async () => {
+    const { server, tomas } = setup('owner', 'Hello')
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    const remote = remoteClient(server, { id: tomas.id, name: tomas.username })
+    await waitFor(() => expect(remote.provider.status).toBe('saved'))
+    act(() => {
+      remote.provider.awareness.setLocalStateField('user', { id: tomas.id, name: 'tomas', color: 'url(http://attacker.example/leak)' })
+      const pos = Y.createRelativePositionFromTypeIndex(remote.doc.getXmlFragment(BODY_FIELD), 0)
+      remote.provider.awareness.setLocalStateField('cursor', { anchor: Y.relativePositionToJSON(pos), head: Y.relativePositionToJSON(pos) })
+    })
+    const box = await editorBox()
+    await waitFor(() => expect(box.querySelector('.collaboration-carets__caret')).not.toBeNull())
+    const person = within(screen.getByRole('list', { name: 'People in this document' })).getByText('tomas').closest('li')!
+    expect(person.style.getPropertyValue('--person-ink')).toBe(inkFor(tomas.id))
+    const styled = [...document.querySelectorAll<HTMLElement>('[style]')].map((el) => el.getAttribute('style'))
+    expect(styled.join(' ')).not.toMatch(/url\(/)
+  })
+
   it('is read-only for a viewer and never sends edits', async () => {
     const { sockets } = setup('viewer', 'Read me')
     const box = await editorBox()

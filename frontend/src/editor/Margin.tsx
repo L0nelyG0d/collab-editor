@@ -1,6 +1,7 @@
 import type { Editor } from '@tiptap/core'
 import { useEffect, useState, type RefObject } from 'react'
-import type { AwarenessUser } from '../collab/inks'
+import { inkFor, type AwarenessUser } from '../collab/inks'
+import { caretMarks, type Mark } from './carets'
 
 export interface Tick {
   key: string
@@ -9,13 +10,6 @@ export interface Tick {
   height: number
   /** Position in a row of ticks that share one line. */
   slot: number
-}
-
-interface Mark {
-  key: string
-  ink: string
-  top: number
-  height: number
 }
 
 /**
@@ -69,24 +63,17 @@ export function Margin({
       const container = containerRef.current
       if (!container || editor.isDestroyed) return
       const origin = container.getBoundingClientRect().top
-      const marks: Mark[] = []
-      const seen = new Set<string>()
-
-      editor.view.dom.querySelectorAll<HTMLElement>('.collaboration-carets__caret').forEach((caret) => {
-        const userId = caret.dataset.userId ?? caret.dataset.ink ?? ''
-        // One tick per person: the same user in two tabs is one ink.
-        if (userId === String(self.id) || seen.has(userId)) return
-        seen.add(userId)
-        const r = caret.getBoundingClientRect()
-        if (r.height === 0) return
-        marks.push({ key: `u${userId}`, ink: caret.dataset.ink ?? '#536072', top: r.top - origin, height: r.height })
-      })
+      const marks: Mark[] = caretMarks(
+        editor.view.dom.querySelectorAll<HTMLElement>('.collaboration-carets__caret'),
+        self.id,
+        origin,
+      )
 
       // Like remote carets, the own tick shows only while this editor has focus.
       if (editor.view.hasFocus()) {
         try {
           const c = editor.view.coordsAtPos(editor.state.selection.head)
-          if (c.bottom > c.top) marks.push({ key: 'self', ink: self.color, top: c.top - origin, height: c.bottom - c.top })
+          if (c.bottom > c.top) marks.push({ key: 'self', ink: inkFor(self.id), top: c.top - origin, height: c.bottom - c.top })
         } catch {
           // No layout yet.
         }
@@ -114,7 +101,7 @@ export function Margin({
       window.removeEventListener('resize', schedule)
       ro?.disconnect()
     }
-  }, [editor, containerRef, self.id, self.color])
+  }, [editor, containerRef, self.id])
 
   return (
     <div className="margin" aria-hidden="true">

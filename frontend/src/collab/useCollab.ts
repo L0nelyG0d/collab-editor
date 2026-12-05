@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { isAwarenessUser, type AwarenessUser } from './inks'
+import { isAwarenessUser } from './inks'
 import { CollabProvider, documentSocketUrl, type StopReason, type SyncStatus, type WebSocketFactory } from './provider'
 
 export interface CollabSession {
@@ -74,7 +74,10 @@ export function useProviderState(provider: CollabProvider | null): ProviderSnaps
   return { ...snapshot, everSynced }
 }
 
-export interface Peer extends AwarenessUser {
+/** Someone in the document. No colour: the ink is always derived from `id`. */
+export interface Peer {
+  id: number
+  name: string
   isSelf: boolean
 }
 
@@ -102,7 +105,7 @@ function peersKey(awareness: Awareness): string {
     const user: unknown = state?.user
     if (!isAwarenessUser(user)) return
     const existing = byUser.get(user.id)
-    byUser.set(user.id, { id: user.id, name: user.name, color: user.color, isSelf: existing?.isSelf || clientId === self })
+    byUser.set(user.id, { id: user.id, name: user.name, isSelf: existing?.isSelf || clientId === self })
   })
   const peers = [...byUser.values()].sort((a, b) => Number(b.isSelf) - Number(a.isSelf) || a.name.localeCompare(b.name))
   return JSON.stringify(peers)
