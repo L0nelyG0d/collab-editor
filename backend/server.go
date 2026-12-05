@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -17,19 +18,26 @@ import (
 // maxJSONBody caps request bodies of the JSON endpoints.
 const maxJSONBody = 64 << 10
 
+// defaultBodyReadTimeout bounds how long reading one request body may take.
+// It is set per request that has a body, never as http.Server.ReadTimeout,
+// which would also cut off long-lived WebSocket connections.
+const defaultBodyReadTimeout = 60 * time.Second
+
 // Server holds the dependencies shared by all handlers.
 type Server struct {
 	DB           *pgxpool.Pool
 	JWTSecret    []byte
 	CookieSecure bool             // Secure attribute on the session cookie
 	Now          func() time.Time // injectable clock
+	// BodyReadTimeout bounds reading a request body (408 when exceeded).
+	BodyReadTimeout time.Duration
 
 	limiter *limiter
 }
 
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
-	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now}
+	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout}
 	s.limiter = newLimiter(func() time.Time { return s.Now() })
 	return s
 }
@@ -45,14 +53,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
-	return guardWrites(mux)
+	return s.guardWrites(mux)
 }
 
 // guardWrites rejects state-changing requests from a foreign Origin (403) and
 // state-changing requests whose body is not JSON (415). Together with the
-// SameSite=Lax cookie this is the CSRF defence.
-func guardWrites(next http.Handler) http.Handler {
+// SameSite=Lax cookie this is the CSRF defence. It also puts a read deadline
+// of BodyReadTimeout on every request that has a body.
+func (s *Server) guardWrites(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 && s.BodyReadTimeout > 0 {
+			// Not supported by every ResponseWriter (tests); then no deadline.
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.BodyReadTimeout))
+		}
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 		default:
@@ -96,6 +109,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			writeError(w, http.StatusRequestTimeout, "request body took too long")
 			return false
 		}
 		writeError(w, http.StatusBadRequest, "invalid JSON body")

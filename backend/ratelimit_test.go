@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -188,5 +190,26 @@ func TestKnownDeviceCookieChecks(t *testing.T) {
 	clock.Advance(knownDeviceTTL + time.Second)
 	if s.isKnownDevice(req(valid), "alice") {
 		t.Fatal("expired cookie accepted")
+	}
+}
+
+func TestSlowRequestBodyTimesOut(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.BodyReadTimeout = 200 * time.Millisecond
+	conn, err := net.Dial("tcp", env.ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Promise 100 bytes, send a few, then stall.
+	fmt.Fprint(conn, "POST /api/login HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"user")
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no answer to a stalled body (the server kept waiting): %v", err)
+	}
+	if res.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("stalled body = %d, want 408", res.StatusCode)
 	}
 }

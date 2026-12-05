@@ -17,3 +17,4 @@ TestSessionExpiresAfterSevenDays
 TestSecureCookie
 TestLoginLimitPerIPv6Prefix
 TestLoginLimitPerUsernameAcrossAddresses
+TestSlowRequestBodyTimesOut
