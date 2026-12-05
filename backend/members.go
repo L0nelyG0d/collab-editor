@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type memberJSON struct {
@@ -88,8 +87,7 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		INSERT INTO doc_members (doc_id, user_id, role) VALUES ($1::uuid, $2, $3)
 		ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role
 		RETURNING (SELECT role FROM prev)`, d.ID, userID, req.Role).Scan(&prev)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" { // document deleted meanwhile
+	if isForeignKeyViolation(err) { // document deleted meanwhile
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}

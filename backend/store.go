@@ -41,9 +41,13 @@ func applySchema(ctx context.Context, db *pgxpool.Pool) error {
 	return tx.Commit(ctx)
 }
 
-func isUniqueViolation(err error) bool {
+func isUniqueViolation(err error) bool { return hasSQLState(err, "23505") }
+
+func isForeignKeyViolation(err error) bool { return hasSQLState(err, "23503") }
+
+func hasSQLState(err error, code string) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
 // createUser inserts a user; errConflict when the username is taken.
