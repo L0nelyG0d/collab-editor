@@ -15,3 +15,5 @@ TestLogout
 TestMeRejectsBadSessions
 TestSessionExpiresAfterSevenDays
 TestSecureCookie
+TestLoginLimitPerIPv6Prefix
+TestLoginLimitPerUsernameAcrossAddresses

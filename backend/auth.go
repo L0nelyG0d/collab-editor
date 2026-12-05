@@ -164,6 +164,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
+	s.setKnownDeviceCookie(w, req.Username)
 	s.startSession(w, http.StatusCreated, userJSON{ID: id, Username: req.Username})
 }
 
@@ -183,8 +184,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	keys := loginKeys(clientIP(r), req.Username)
-	if wait := s.limiter.take(keys, loginLimits); wait > 0 {
+	knownDevice := s.isKnownDevice(r, req.Username)
+	keys, limits := loginKeys(clientIP(r), req.Username, knownDevice)
+	if wait := s.limiter.take(keys, limits); wait > 0 {
 		tooMany(w, wait)
 		return
 	}
@@ -202,10 +204,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}
-	// Success: the IP gets this attempt back and the user's failures from
-	// this IP are forgotten.
-	s.limiter.giveBack(keys[1])
+	// Success: the IP and the username get this attempt back, and the
+	// user's failures from this IP are forgotten.
+	s.limiter.giveBack(keys[1:]...)
 	s.limiter.forget(keys[0])
+	s.setKnownDeviceCookie(w, req.Username)
 	s.startSession(w, http.StatusOK, userJSON{ID: id, Username: req.Username})
 }
 

@@ -23,7 +23,7 @@ func TestRegister(t *testing.T) {
 	if r.Code != http.StatusCreated || r.Body["username"] != name || r.Body["id"] == nil {
 		t.Fatalf("register = %d %s", r.Code, r.Raw)
 	}
-	setCookie := r.Header.Get("Set-Cookie")
+	setCookie := setCookieLine(r.Header, sessionCookie)
 	for _, want := range []string{"session=", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=604800"} {
 		if !strings.Contains(setCookie, want) {
 			t.Errorf("Set-Cookie %q lacks %q", setCookie, want)
@@ -149,8 +149,8 @@ func TestLogin(t *testing.T) {
 			if r.Body["username"] != u.Username || int64(r.Body["id"].(float64)) != u.ID {
 				t.Fatalf("login body %s, want %+v", r.Raw, u)
 			}
-			if !strings.Contains(r.Header.Get("Set-Cookie"), "HttpOnly") {
-				t.Fatalf("login cookie not HttpOnly: %q", r.Header.Get("Set-Cookie"))
+			if sc := setCookieLine(r.Header, sessionCookie); !strings.Contains(sc, "HttpOnly") {
+				t.Fatalf("login cookie not HttpOnly: %q", sc)
 			}
 			if me := c.do("GET", "/api/me", nil); me.Code != 200 || me.Body["username"] != u.Username {
 				t.Fatalf("me after login = %d %s", me.Code, me.Raw)
@@ -247,7 +247,7 @@ func TestLogout(t *testing.T) {
 	if r.Code != http.StatusNoContent {
 		t.Fatalf("logout = %d %s, want 204", r.Code, r.Raw)
 	}
-	if sc := r.Header.Get("Set-Cookie"); !strings.Contains(sc, "session=;") || !strings.Contains(sc, "Max-Age=0") {
+	if sc := setCookieLine(r.Header, sessionCookie); !strings.Contains(sc, "session=;") || !strings.Contains(sc, "Max-Age=0") {
 		t.Fatalf("logout Set-Cookie = %q, want the session cleared", sc)
 	}
 	if me := c.do("GET", "/api/me", nil); me.Code != http.StatusUnauthorized {
@@ -326,7 +326,9 @@ func TestSecureCookie(t *testing.T) {
 	name := uniqueName(t)
 	cleanupUser(t, name)
 	r := env.client().do("POST", "/api/register", map[string]string{"username": name, "password": "password123"})
-	if r.Code != 201 || !strings.Contains(r.Header.Get("Set-Cookie"), "Secure") {
-		t.Fatalf("register = %d, Set-Cookie %q, want Secure", r.Code, r.Header.Get("Set-Cookie"))
+	for _, name := range []string{sessionCookie, knownDeviceCookie} {
+		if sc := setCookieLine(r.Header, name); r.Code != 201 || !strings.Contains(sc, "; Secure") {
+			t.Fatalf("register = %d, Set-Cookie %q, want Secure", r.Code, sc)
+		}
 	}
 }

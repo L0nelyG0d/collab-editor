@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -179,4 +180,14 @@ func (e *testEnv) registered() (*client, userJSON) {
 		e.t.Fatalf("register %s = %d %s", name, r.Code, r.Raw)
 	}
 	return c, userJSON{ID: int64(r.Body["id"].(float64)), Username: name}
+}
+
+// setCookieLine returns the Set-Cookie header line for cookie name, or "".
+func setCookieLine(h http.Header, name string) string {
+	for _, line := range h.Values("Set-Cookie") {
+		if strings.HasPrefix(line, name+"=") {
+			return line
+		}
+	}
+	return ""
 }

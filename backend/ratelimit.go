@@ -1,43 +1,63 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Rate limits for login and register. Every attempt is counted before any
 // password work, so a burst of concurrent requests cannot slip past the check;
-// a successful login gives its attempts back.
+// a successful login gives its attempts back. "IP" is the client address, an
+// IPv6 address reduced to its /64 (one subscriber usually holds a whole /64).
 const (
 	limitWindow = 15 * time.Minute
 	// loginPerUserIP: login attempts per (IP, username) and window.
 	loginPerUserIP = 5
 	// loginPerIP: login attempts per IP across all usernames and window.
 	loginPerIP = 30
+	// loginPerUser: login attempts per username across all addresses and
+	// window, against guessing spread over many addresses. Requests with a
+	// valid known-device cookie for that username skip this limit, so an
+	// attacker can block an account only for new devices, not for the
+	// devices its owner already logged in from.
+	loginPerUser = 10
 	// registerPerIP: register attempts per IP and window (each costs a hash).
 	registerPerIP = 10
-	// limiterMaxKeys bounds memory; expired keys are swept when it is reached.
-	limiterMaxKeys = 10_000
+	// limiterMaxKeys bounds memory. When it is reached, expired entries go
+	// first, then entries that are not blocking; an entry that is blocking is
+	// never evicted (a new key is refused instead, failing closed).
+	limiterMaxKeys = 100_000
+
+	knownDeviceCookie = "known_device"
+	knownDeviceTTL    = 30 * 24 * time.Hour
+	knownDeviceLabel  = "known-device-v1"
 )
 
 type limitBucket struct {
 	count int
+	limit int       // count >= limit means the key is blocking
 	reset time.Time // the fixed window ends here
 }
 
 // limiter keeps fixed-window counters in memory. Safe for concurrent use.
 type limiter struct {
-	now func() time.Time
+	now     func() time.Time
+	maxKeys int
 
 	mu      sync.Mutex
 	buckets map[string]*limitBucket
 }
 
 func newLimiter(now func() time.Time) *limiter {
-	return &limiter{now: now, buckets: map[string]*limitBucket{}}
+	return &limiter{now: now, maxKeys: limiterMaxKeys, buckets: map[string]*limitBucket{}}
 }
 
 // take counts one attempt for every key, all or nothing. It returns 0 when
@@ -48,26 +68,60 @@ func (l *limiter) take(keys []string, limits []int) time.Duration {
 	defer l.mu.Unlock()
 	now := l.now()
 	var wait time.Duration
+	missing := 0
 	for i, k := range keys {
-		if b := l.live(k, now); b != nil && b.count >= limits[i] {
+		b := l.live(k, now)
+		if b == nil {
+			missing++
+		} else if b.count >= limits[i] {
 			wait = max(wait, b.reset.Sub(now))
 		}
 	}
 	if wait > 0 {
 		return wait
 	}
-	for _, k := range keys {
+	if missing > 0 && len(l.buckets)+missing > l.maxKeys {
+		if wait := l.makeRoom(now, missing); wait > 0 {
+			return wait
+		}
+	}
+	for i, k := range keys {
 		b := l.live(k, now)
 		if b == nil {
-			if len(l.buckets) >= limiterMaxKeys {
-				l.sweep(now)
-			}
 			b = &limitBucket{reset: now.Add(limitWindow)}
 			l.buckets[k] = b
 		}
+		b.limit = limits[i]
 		b.count++
 	}
 	return 0
+}
+
+// makeRoom frees n slots: expired entries first, then entries that are not
+// blocking. Blocking entries are never evicted; if there is still no room it
+// returns how long until the first of them expires. l.mu is held.
+func (l *limiter) makeRoom(now time.Time, n int) time.Duration {
+	for k, b := range l.buckets {
+		if !now.Before(b.reset) {
+			delete(l.buckets, k)
+		}
+	}
+	for k, b := range l.buckets {
+		if len(l.buckets)+n <= l.maxKeys {
+			break
+		}
+		if b.count < b.limit {
+			delete(l.buckets, k)
+		}
+	}
+	if len(l.buckets)+n <= l.maxKeys {
+		return 0
+	}
+	soonest := limitWindow
+	for _, b := range l.buckets {
+		soonest = min(soonest, b.reset.Sub(now))
+	}
+	return max(soonest, time.Second)
 }
 
 // giveBack returns one counted attempt for each key.
@@ -102,35 +156,41 @@ func (l *limiter) live(k string, now time.Time) *limitBucket {
 	return b
 }
 
-// sweep drops expired buckets and, if still full, arbitrary ones. l.mu is held.
-func (l *limiter) sweep(now time.Time) {
-	for k, b := range l.buckets {
-		if !now.Before(b.reset) {
-			delete(l.buckets, k)
-		}
+// loginKeys returns the limiter keys and limits of a login attempt: per
+// (IP, username), per IP, and per username unless the request comes from a
+// known device of that username.
+func loginKeys(ip, username string, knownDevice bool) ([]string, []int) {
+	keys := []string{"login\x00" + ip + "\x00" + username, "login-ip\x00" + ip}
+	limits := []int{loginPerUserIP, loginPerIP}
+	if !knownDevice {
+		keys = append(keys, "login-user\x00"+username)
+		limits = append(limits, loginPerUser)
 	}
-	for k := range l.buckets {
-		if len(l.buckets) < limiterMaxKeys {
-			break
-		}
-		delete(l.buckets, k)
-	}
+	return keys, limits
 }
 
-func loginKeys(ip, username string) []string {
-	return []string{"login\x00" + ip + "\x00" + username, "login-ip\x00" + ip}
-}
-
-var loginLimits = []int{loginPerUserIP, loginPerIP}
-
-// clientIP is the host part of RemoteAddr. Forwarding headers are ignored on
-// purpose: a client could pick a fresh value for every request.
+// clientIP is the client address of RemoteAddr: an IPv4 address as is, an
+// IPv6 address as its /64 prefix. Forwarding headers are ignored on purpose:
+// a client could pick a fresh value for every request (trusting a reverse
+// proxy is decided with the deployment, #11).
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	return host
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, err := addr.WithZone("").Prefix(64)
+	if err != nil {
+		return host
+	}
+	return prefix.String()
 }
 
 // tooMany writes 429 with Retry-After in whole seconds (at least 1).
@@ -138,4 +198,61 @@ func tooMany(w http.ResponseWriter, wait time.Duration) {
 	secs := int((wait + time.Second - 1) / time.Second)
 	w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 	writeError(w, http.StatusTooManyRequests, "too many attempts, try again later")
+}
+
+// knownDeviceKey derives the cookie signing key from JWT_SECRET, so the raw
+// secret is never used for two purposes.
+func (s *Server) knownDeviceKey() []byte {
+	m := hmac.New(sha256.New, s.JWTSecret)
+	m.Write([]byte(knownDeviceLabel))
+	return m.Sum(nil)
+}
+
+func (s *Server) signKnownDevice(payload string) []byte {
+	m := hmac.New(sha256.New, s.knownDeviceKey())
+	m.Write([]byte(payload))
+	return m.Sum(nil)
+}
+
+// knownDeviceValue is "<base64 username|issued>.<base64 HMAC>".
+func (s *Server) knownDeviceValue(username string) string {
+	payload := username + "|" + strconv.FormatInt(s.Now().Unix(), 10)
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." +
+		base64.RawURLEncoding.EncodeToString(s.signKnownDevice(payload))
+}
+
+// isKnownDevice reports whether r carries a genuine, unexpired known-device
+// cookie issued to username (set at a successful login or register).
+func (s *Server) isKnownDevice(r *http.Request, username string) bool {
+	c, err := r.Cookie(knownDeviceCookie)
+	if err != nil {
+		return false
+	}
+	p, sig, ok := strings.Cut(c.Value, ".")
+	if !ok {
+		return false
+	}
+	payload, err1 := base64.RawURLEncoding.DecodeString(p)
+	got, err2 := base64.RawURLEncoding.DecodeString(sig)
+	if err1 != nil || err2 != nil || !hmac.Equal(got, s.signKnownDevice(string(payload))) {
+		return false
+	}
+	name, ts, ok := strings.Cut(string(payload), "|")
+	if !ok || name != username {
+		return false
+	}
+	issued, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return false
+	}
+	now := s.Now()
+	t := time.Unix(issued, 0)
+	return !t.After(now) && now.Before(t.Add(knownDeviceTTL))
+}
+
+func (s *Server) setKnownDeviceCookie(w http.ResponseWriter, username string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: knownDeviceCookie, Value: s.knownDeviceValue(username), Path: "/api/login",
+		MaxAge: int(knownDeviceTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.CookieSecure,
+	})
 }
