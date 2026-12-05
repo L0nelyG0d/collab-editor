@@ -1,0 +1,473 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"log"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Sync protocol message types (plan.md, "Sync protocol"). Integers are
+// big-endian; the server never decodes Yjs data.
+const (
+	msgState          byte = 0 // server: seq u64, update
+	msgSyncDone       byte = 1 // server: last seq u64
+	msgUpdate         byte = 2 // client: message id u32, update; server: seq u64, update
+	msgAck            byte = 3 // server: message id u32, seq u64
+	msgAwareness      byte = 4 // both: relayed, never stored
+	msgCompactRequest byte = 5 // server: seq u64 (compaction, a later task)
+	msgCompact        byte = 6 // client: seq u64, full state update
+)
+
+const (
+	maxFrame        = 1 << 20 // any frame but COMPACT
+	maxCompactFrame = 8 << 20
+
+	closeForbidden websocket.StatusCode = 4403 // write by a viewer, lost access
+	closeNotFound  websocket.StatusCode = 4404 // document deleted
+
+	syncWriteTimeout = 10 * time.Second
+	syncPingInterval = 30 * time.Second
+	syncDBTimeout    = 10 * time.Second
+	// syncMaxQueued bounds the bytes waiting to be written to one client; a
+	// client that falls further behind is dropped and resyncs on reconnect.
+	syncMaxQueued = 64 << 20
+)
+
+// hub owns one room per document with connected clients.
+type hub struct {
+	db *pgxpool.Pool
+	// ctx bounds the rooms' database work; cancelled by shutdown.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// onRoomClosed, if set, is called after a room stops (tests use it).
+	onRoomClosed func(docID string)
+
+	mu    sync.Mutex
+	rooms map[string]*room
+}
+
+func newHub(db *pgxpool.Pool) *hub {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &hub{db: db, ctx: ctx, cancel: cancel, rooms: map[string]*room{}}
+}
+
+// room serialises everything that happens to one document: joins, updates,
+// awareness and closes run one at a time on the room's goroutine, so every
+// client sees the committed rows exactly once and in seq order.
+type room struct {
+	id   string
+	hub  *hub
+	refs int // guarded by hub.mu; the room lives while refs > 0
+
+	inbox chan func()
+	done  chan struct{}
+
+	// Owned by the room goroutine.
+	conns map[*syncConn]struct{}
+	gone  bool // the document was deleted
+}
+
+// acquire returns the room of docID with one more reference, creating it
+// when create is set; nil if there is no room and create is false.
+func (h *hub) acquire(docID string, create bool) *room {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rm := h.rooms[docID]
+	if rm == nil {
+		if !create {
+			return nil
+		}
+		rm = &room{id: docID, hub: h, inbox: make(chan func()), done: make(chan struct{}), conns: map[*syncConn]struct{}{}}
+		h.rooms[docID] = rm
+		go rm.run()
+	}
+	rm.refs++
+	return rm
+}
+
+// release drops a reference; the last one stops the room.
+func (h *hub) release(rm *room) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if rm.refs--; rm.refs == 0 {
+		delete(h.rooms, rm.id)
+		close(rm.done)
+	}
+}
+
+func (rm *room) run() {
+	for {
+		select {
+		case f := <-rm.inbox:
+			f()
+		case <-rm.done:
+			if rm.hub.onRoomClosed != nil {
+				rm.hub.onRoomClosed(rm.id)
+			}
+			return
+		}
+	}
+}
+
+// post runs f on the room goroutine and waits until it has started. The
+// caller must hold a reference.
+func (rm *room) post(f func()) { rm.inbox <- f }
+
+// closeDoc closes every connection to docID with code (for example when the
+// document is deleted).
+func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
+	rm := h.acquire(docID, false)
+	if rm == nil {
+		return
+	}
+	rm.post(func() {
+		if code == closeNotFound {
+			rm.gone = true
+		}
+		rm.closeAll(code, reason)
+	})
+	h.release(rm)
+}
+
+// shutdown closes every connection with 1001 and stops database work.
+func (h *hub) shutdown() {
+	h.mu.Lock()
+	ids := make([]string, 0, len(h.rooms))
+	for id := range h.rooms {
+		ids = append(ids, id)
+	}
+	h.mu.Unlock()
+	for _, id := range ids {
+		h.closeDoc(id, websocket.StatusGoingAway, "server shutting down")
+	}
+	h.cancel()
+}
+
+// closeAll closes and forgets every connection. Room goroutine only.
+func (rm *room) closeAll(code websocket.StatusCode, reason string) {
+	for c := range rm.conns {
+		c.closeWith(code, reason)
+		delete(rm.conns, c)
+	}
+}
+
+// join sends c the stored state (snapshot, then the log) and SYNC_DONE, then
+// adds it to the broadcast set. Room goroutine only.
+func (rm *room) join(c *syncConn) {
+	if rm.gone {
+		c.closeWith(closeNotFound, "document deleted")
+		return
+	}
+	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
+	defer cancel()
+	err := pgx.BeginTxFunc(ctx, rm.hub.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(tx pgx.Tx) error {
+			var snapshot []byte
+			var snapshotSeq, lastSeq int64
+			err := tx.QueryRow(ctx, "SELECT snapshot, snapshot_seq, last_seq FROM documents WHERE id = $1::uuid", rm.id).
+				Scan(&snapshot, &snapshotSeq, &lastSeq)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if snapshot != nil {
+				c.send(seqFrame(msgState, uint64(snapshotSeq), snapshot))
+			}
+			rows, err := tx.Query(ctx,
+				"SELECT seq, data FROM doc_updates WHERE doc_id = $1::uuid AND seq > $2 ORDER BY seq", rm.id, snapshotSeq)
+			if err != nil {
+				return err
+			}
+			var seq int64
+			var data []byte
+			_, err = pgx.ForEachRow(rows, []any{&seq, &data}, func() error {
+				c.send(seqFrame(msgState, uint64(seq), data))
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			c.send(seqFrame(msgSyncDone, uint64(lastSeq), nil))
+			return nil
+		})
+	switch {
+	case errors.Is(err, errNotFound):
+		rm.gone = true
+		c.closeWith(closeNotFound, "document deleted")
+	case err != nil:
+		log.Printf("sync %s: load: %v", rm.id, err)
+		c.closeWith(websocket.StatusInternalError, "internal error")
+	default:
+		rm.conns[c] = struct{}{}
+	}
+}
+
+// update commits one client update, then acks it to the sender and
+// broadcasts it to everyone else. Room goroutine only.
+func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
+	if _, ok := rm.conns[c]; !ok {
+		return // never joined, or already closed
+	}
+	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
+	defer cancel()
+	var seq int64
+	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx,
+			"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid RETURNING last_seq",
+			rm.id).Scan(&seq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, $2, $3)", rm.id, seq, data)
+		return err
+	})
+	switch {
+	case errors.Is(err, errNotFound):
+		rm.gone = true
+		rm.closeAll(closeNotFound, "document deleted")
+		return
+	case err != nil:
+		// Not acked: the client keeps the update and sends it again after
+		// reconnecting.
+		log.Printf("sync %s: store update: %v", rm.id, err)
+		c.closeWith(websocket.StatusInternalError, "internal error")
+		delete(rm.conns, c)
+		return
+	}
+	c.send(ackFrame(msgID, uint64(seq)))
+	rm.broadcast(c, seqFrame(msgUpdate, uint64(seq), data))
+}
+
+// broadcast sends frame to every joined connection except from. Room
+// goroutine only.
+func (rm *room) broadcast(from *syncConn, frame []byte) {
+	for c := range rm.conns {
+		if c != from {
+			c.send(frame)
+		}
+	}
+}
+
+// leave forgets c. Room goroutine only.
+func (rm *room) leave(c *syncConn) { delete(rm.conns, c) }
+
+func seqFrame(typ byte, seq uint64, data []byte) []byte {
+	b := make([]byte, 9+len(data))
+	b[0] = typ
+	binary.BigEndian.PutUint64(b[1:9], seq)
+	copy(b[9:], data)
+	return b
+}
+
+func ackFrame(msgID uint32, seq uint64) []byte {
+	b := make([]byte, 13)
+	b[0] = msgAck
+	binary.BigEndian.PutUint32(b[1:5], msgID)
+	binary.BigEndian.PutUint64(b[5:13], seq)
+	return b
+}
+
+type closeInfo struct {
+	code   websocket.StatusCode
+	reason string
+}
+
+// syncConn is one client connection. The room queues frames with send and
+// never blocks; a writer goroutine drains the queue in order.
+type syncConn struct {
+	ws       *websocket.Conn
+	userID   int64
+	canWrite bool
+
+	mu      sync.Mutex
+	queue   [][]byte
+	queued  int
+	closing *closeInfo
+	dead    bool
+	wake    chan struct{} // capacity 1
+}
+
+func newSyncConn(ws *websocket.Conn, userID int64, canWrite bool) *syncConn {
+	return &syncConn{ws: ws, userID: userID, canWrite: canWrite, wake: make(chan struct{}, 1)}
+}
+
+func (c *syncConn) signal() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// send queues a frame. A client too far behind is dropped.
+func (c *syncConn) send(frame []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing != nil || c.dead {
+		return
+	}
+	if c.queued+len(frame) > syncMaxQueued {
+		c.dead = true
+		c.ws.CloseNow() //nolint:errcheck // dropping a stuck client
+		return
+	}
+	c.queue = append(c.queue, frame)
+	c.queued += len(frame)
+	c.signal()
+}
+
+// closeWith closes the connection with code after the queued frames are
+// written. The first call wins.
+func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing == nil {
+		c.closing = &closeInfo{code, reason}
+	}
+	c.signal()
+}
+
+// writeLoop writes queued frames until the connection is closed.
+func (c *syncConn) writeLoop() {
+	for range c.wake {
+		c.mu.Lock()
+		frames, closing, dead := c.queue, c.closing, c.dead
+		c.queue, c.queued = nil, 0
+		c.mu.Unlock()
+		if dead {
+			return
+		}
+		for _, f := range frames {
+			ctx, cancel := context.WithTimeout(context.Background(), syncWriteTimeout)
+			err := c.ws.Write(ctx, websocket.MessageBinary, f)
+			cancel()
+			if err != nil {
+				c.ws.CloseNow() //nolint:errcheck // the connection is broken
+				return
+			}
+		}
+		if closing != nil {
+			c.ws.Close(closing.code, closing.reason) //nolint:errcheck // best effort
+			return
+		}
+	}
+}
+
+// pingLoop detects dead peers until ctx ends.
+func (c *syncConn) pingLoop(ctx context.Context) {
+	t := time.NewTicker(syncPingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			pctx, cancel := context.WithTimeout(ctx, syncWriteTimeout)
+			err := c.ws.Ping(pctx)
+			cancel()
+			if err != nil {
+				c.ws.CloseNow() //nolint:errcheck // the peer is gone
+				return
+			}
+		}
+	}
+}
+
+// syncSocket handles GET /api/documents/{id}/ws (behind requireAuth).
+func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		writeError(w, http.StatusForbidden, "foreign origin")
+		return
+	}
+	d, ok := s.loadDocument(w, r)
+	if !ok {
+		return
+	}
+	// The origin was checked above with the same rule as every other write.
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return // Accept has answered
+	}
+	ws.SetReadLimit(maxCompactFrame)
+	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role != roleViewer)
+
+	writerDone := make(chan struct{})
+	go func() {
+		c.writeLoop()
+		close(writerDone)
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.pingLoop(ctx)
+
+	rm := s.hub.acquire(d.ID, true)
+	rm.post(func() { rm.join(c) })
+	code, reason := c.readLoop(ctx, rm)
+	rm.post(func() { rm.leave(c) })
+	s.hub.release(rm)
+
+	c.closeWith(code, reason)
+	<-writerDone
+	ws.CloseNow() //nolint:errcheck // make sure the socket is released
+}
+
+// readLoop handles client frames until the connection fails or the client
+// breaks the protocol; it returns the close code to send.
+func (c *syncConn) readLoop(ctx context.Context, rm *room) (websocket.StatusCode, string) {
+	for {
+		typ, data, err := c.ws.Read(ctx)
+		if err != nil {
+			return websocket.StatusNormalClosure, ""
+		}
+		if typ != websocket.MessageBinary || len(data) == 0 {
+			return websocket.StatusProtocolError, "expected a binary frame"
+		}
+		if data[0] != msgCompact && len(data) > maxFrame {
+			return websocket.StatusMessageTooBig, "frame too large"
+		}
+		switch data[0] {
+		case msgUpdate:
+			if !c.canWrite {
+				return closeForbidden, "viewers cannot edit"
+			}
+			if len(data) < 6 {
+				return websocket.StatusProtocolError, "malformed UPDATE"
+			}
+			msgID := binary.BigEndian.Uint32(data[1:5])
+			update := data[5:]
+			rm.post(func() { rm.update(c, msgID, update) })
+		case msgAwareness:
+			if len(data) < 2 {
+				return websocket.StatusProtocolError, "malformed AWARENESS"
+			}
+			rm.post(func() {
+				if _, ok := rm.conns[c]; ok {
+					rm.broadcast(c, data)
+				}
+			})
+		case msgCompact:
+			if !c.canWrite {
+				return closeForbidden, "viewers cannot edit"
+			}
+			if len(data) < 10 {
+				return websocket.StatusProtocolError, "malformed COMPACT"
+			}
+			// The server has not requested compaction (a later task), and it
+			// accepts COMPACT only for a seq it asked for: ignore it.
+		default:
+			return websocket.StatusProtocolError, "unknown message type"
+		}
+	}
+}
