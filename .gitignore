@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+node_modules/
+dist/
+bin/
+.pgtest/
+.claude/
+.playwright-mcp/
+test-results/
+playwright-report/

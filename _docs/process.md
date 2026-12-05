@@ -1,0 +1,79 @@
+# Process
+
+Tasks are GitHub issues in `<owner>/<repo>`. `_docs/tasks.md` is the backlog and the source of truth: issue numbers match task numbers (task 4 = issue #4). If the two disagree, tell the user and update the issue with `gh issue edit`.
+
+## Roles
+
+The main session is the orchestrator. It launches the roles below as subagents and does not groom, implement, or test itself.
+
+- System analyst - reviews the backlog against `plan.md`, writes API contracts, resolves contradictions, follows `_docs/team/system-analyst.md`. Used once up front and then on demand
+- PM - grooms a task, follows `_docs/team/pm.md`
+- Engineer - implements one groomed task, follows `_docs/team/software-engineer.md`
+- QA - checks the result against the acceptance criteria, follows `_docs/team/qa-engineer.md`
+- Code reviewer - reviews the code after QA PASS, then merges into `main` and pushes, follows `_docs/team/code-reviewer.md`
+- DevOps engineer - deploys and runs the app (CI, hosting, observability, incident response, security checks); prepares and dry-runs but does not apply cloud changes without approval, follows `_docs/team/devops.md`
+- Architect - tracks the project structure, reviews changes for structural fit, records decisions, follows `_docs/team/architect.md`
+
+## Models
+
+The orchestrator rates each issue when handing it out and picks the model from this table. At most 5 subagents at once.
+
+- **Simple:** one file or a few, clear pattern to follow (copy, docs, config values, renames)
+- **Normal:** a typical feature or bug fix with clear acceptance criteria
+- **Hard:** crosses layers, or involves security, auth, concurrency, data migration, architecture, or a bug with an unknown cause
+
+| Role | Simple | Normal | Hard |
+| --- | --- | --- | --- |
+| PM | `haiku` | `sonnet` | `opus` |
+| System analyst | `sonnet` | `opus` | `opus` |
+| Architect | `sonnet` | `opus` | `fable` |
+| Engineer | `haiku` | `sonnet` | `opus` |
+| QA | `haiku` | `sonnet` | `opus` |
+| Code reviewer | `sonnet` | `opus` | `fable` |
+| DevOps engineer | `haiku` | `sonnet` | `opus` |
+
+- If unsure between two levels, take the higher one
+- After two QA FAILs or CHANGES REQUESTED rounds on one issue, move the engineer up one model; if already on `opus`, use `fable`
+- QA and the code reviewer never run on a weaker model than their row says, even if the engineer finished easily
+- `fable` is the most expensive: use it only where the table or the escalation rule says so
+- The orchestrator names the level and model in the issue comment when it assigns the work
+
+## Lifecycle
+
+1. Pick the next open issue from the backlog, in order (later tasks depend on earlier ones)
+2. PM grooms it
+3. Engineer creates the branch `issue-<N>-<slug>` from `main`, implements it there, commits on that branch only, and hands over to QA by commenting the branch name and head commit on the issue
+4. If the task contradicts itself or `plan.md`, work with the system analyst and the PM to find a suitable solution (architectural changes go to the user). If the solution was not found leave it at the mock stage comment on the issue and continue working
+5. QA checks out the issue's branch and verifies it against the acceptance criteria there (tests run on the branch, not on `main`)
+6. On FAIL, back to step 3 with the QA comment as input
+7. On QA PASS, the orchestrator hands the issue to the code reviewer (the QA comment names the branch and commit). The reviewer reviews the diff and posts APPROVE or CHANGES REQUESTED
+8. On CHANGES REQUESTED, back to step 3 with the review comment as input; because the code changed, QA re-checks (step 5) before the reviewer looks again
+9. On APPROVE, the reviewer merges the branch into `main` (`git merge --no-ff issue-<N>-<slug>`, message `Merge #<N>`), runs the suite once on `main`, deletes the branch, pushes `main`, and comments the merge commit on the issue. If the merge conflicts or the suite goes red on `main`, the merge is undone and the issue goes back to the engineer to rebase the branch on `main`; QA and the reviewer then check again
+10. QA confirms the merge on `main` and closes the issue (`mvp` and `user-test-bug` issues are closed by QA)
+11. Repeat until the backlog is empty
+
+
+## Controller role
+
+The orchestrator is a controller: it assigns issues to branches, launches engineers, QA and the code reviewer, and keeps `_docs/questions.md`. It does not write feature code, verify features, review code, merge or push itself; the code reviewer merges and pushes, QA closes. Independent issues may run in parallel, each on its own branch (at most 5 agents at once); issues that touch the same files or depend on each other run in order. The reviewer merges one branch at a time, and the waiting branches are updated from `main` before QA re-checks them.
+
+## Rules
+
+- Do not skip step 2. A dependent issue starts only after its dependency is merged and closed; independent issues may run in parallel on separate branches
+- The engineer does not close the issue and does not merge. QA does not fix code, it only outputs PASS or FAIL. The code reviewer does not fix code, it only outputs APPROVE or CHANGES REQUESTED
+- Only the code reviewer merges into `main` and pushes. The review starts only after a QA PASS comment, and any new commit on the branch needs a new QA PASS
+- Close an issue only after QA outputs PASS, the reviewer APPROVED and merged, and the tests are green: the full test suite for the parts the work touches
+- If an issue is unclear or conflicts with `_docs/plan.md`, ask the user before building
+- If a decision needs the user (architecture, data model, stack, endpoint set) and they are away, do not wait: append the question to `_docs/questions.md` with the default you used, take the simplest reversible default, comment on the issue, and keep going. The user reviews that file on return
+- When a user decision is pending and the user is present, ask and wait about one minute. No answer: stash the question as above and keep working. Never stop the pipeline to wait
+
+## CI and QA
+
+CI runs the repeatable mechanical gates (format, lint, tests, build, API spec lint, secret scan) on every push to `main` and every pull request. QA owns what CI cannot: acceptance criteria, exploratory and adversarial testing, browser and visual checks, and review of the tests. QA may rely on a green CI run plus its own targeted checks.
+
+## Testing-phase issues
+
+QA turns every finding into a new GitHub issue (use `_docs/task_template.md`, add the next number to `tasks.md`, label UI findings `ui`). These issues follow the normal lifecycle, plus:
+
+- UI issues: the PM and engineer audit the affected screens before fixing them, using the project's UI skills if it has any, and QA re-audits the result
+- The project's design doc stays the visual source of truth, and the AGENTS.md rule for design questions applies: show the user several options before changing the look

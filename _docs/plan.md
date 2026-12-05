@@ -1,0 +1,83 @@
+# collab-editor: plan
+
+## What it is
+A real-time collaborative document editor. Users register, create documents, share them and edit together with live cursors.
+React + Vite + TypeScript, TipTap + Yjs; Go (`net/http`, `pgx`, `github.com/coder/websocket`); PostgreSQL.
+
+Features: accounts; document CRUD; live co-editing with cursors; sharing with roles; offline editing; version history; comments.
+Out of scope: images and file uploads, folders, public links, email, password reset, more than one server instance.
+
+## Layout
+`backend/` (Go API and sync server, `db/schema.sql`), `frontend/` (React SPA; `src/services`, `src/collab`), `e2e/` (Playwright), `scripts/`, `deploy/`, `.github/workflows/`, `_docs/`.
+
+## Dependencies
+Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm: React, react-router-dom, free TipTap packages, yjs, y-protocols, y-indexeddb, lib0, Vite, TypeScript, vite-plugin-pwa, Vitest, Testing Library, Playwright.
+
+## Tables (`backend/db/schema.sql`, idempotent, applied at startup)
+| table | columns |
+|---|---|
+| users | id bigserial pk, username text unique, password_hash text, created_at |
+| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, created_at, updated_at |
+| doc_updates | doc_id fk documents on delete cascade, seq bigint, data bytea, pk (doc_id, seq) |
+| doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), pk (doc_id, user_id) |
+| doc_versions | id bigserial pk, doc_id fk cascade, name text, state bytea, author_id fk users, created_at |
+
+The owner is `documents.owner_id`; `doc_members` holds everyone else.
+
+## Rules
+- Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.
+- Session: JWT in cookie `session` (HttpOnly, SameSite=Lax, Secure in production), 7 days.
+- Writing requests with a body need `Content-Type: application/json`; a foreign `Origin` is rejected (403). Login and register are rate limited (429).
+- A user who is not a member gets 404 for a document, never 403. A member without enough rights gets 403.
+- Viewers read; editors read, edit, rename, save and restore versions, comment; the owner also shares and deletes.
+- Errors are `{"error":"<message>"}`.
+- Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.
+
+## REST API (full schemas in `openapi.yaml`)
+| method and path | success | errors |
+|---|---|---|
+| GET /healthz | 200 `{"status":"ok"}` | 503 database down |
+| POST /api/register `{username,password}` | 201 `{id,username}` + cookie | 400, 409, 429 |
+| POST /api/login `{username,password}` | 200 `{id,username}` + cookie | 400, 401, 429 |
+| POST /api/logout | 204 | 403 |
+| GET /api/me | 200 `{id,username}` | 401 |
+| GET /api/documents | 200 `{documents:[Document]}` newest `updatedAt` first | 401 |
+| POST /api/documents `{title}` | 201 Document | 400, 401 |
+| GET /api/documents/{id} | 200 Document | 401, 404 |
+| PATCH /api/documents/{id} `{title}` | 200 Document | 400, 401, 403, 404 |
+| DELETE /api/documents/{id} | 204 | 401, 403, 404 |
+| GET /api/documents/{id}/members | 200 `{members:[{username,role}]}` owner first | 401, 404 |
+| PUT /api/documents/{id}/members/{username} `{role}` | 200 `{username,role}` | 400, 401, 403, 404 |
+| DELETE /api/documents/{id}/members/{username} | 204 (a member may remove themself) | 401, 403, 404 |
+| GET /api/documents/{id}/versions | 200 `{versions:[Version]}` newest first | 401, 404 |
+| POST /api/documents/{id}/versions `{name,state}` (state base64) | 201 Version | 400, 401, 403, 404, 413 |
+| GET /api/documents/{id}/versions/{versionId} | 200 Version with `state` | 401, 404 |
+| GET /api/documents/{id}/ws | 101 WebSocket | 401, 403 (origin), 404 |
+
+Document = `{id,title,owner,role,createdAt,updatedAt}`; role is the caller's: owner, editor or viewer.
+Version = `{id,name,author,createdAt}`.
+
+## Sync protocol (binary WebSocket frames; integers big-endian)
+The first byte is the type. The server never decodes Yjs data.
+
+| type | name | direction | payload |
+|---|---|---|---|
+| 0 | STATE | server to client | seq u64, update (snapshot first if present, then the log) |
+| 1 | SYNC_DONE | server to client | last seq u64 |
+| 2 | UPDATE | client to server | message id u32, update |
+| 2 | UPDATE | server to other clients | seq u64, update |
+| 3 | ACK | server to client | message id u32, seq u64 |
+| 4 | AWARENESS | both | y-protocols awareness update, relayed, never stored |
+| 5 | COMPACT_REQUEST | server to one writer | seq u64 |
+| 6 | COMPACT | client to server | seq u64 (echoed), full state update |
+
+- After SYNC_DONE the client sends, as an UPDATE, whatever it has that the server data lacks (this covers offline edits).
+- An update is committed to the database, then acked and broadcast. Each room handles joins and updates in one order, so no client misses or reorders a row.
+- Compaction: when more than 200 rows follow the snapshot, one writer is asked; the server accepts COMPACT only for the seq it asked that connection for, then replaces the snapshot and deletes rows up to it in one transaction.
+- UPDATE or COMPACT from a viewer closes the socket with 4403. A role change or removal closes that user's sockets with 4403; the client refetches the document and reconnects or leaves. Deletion closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
+
+## Features in the UI
+- Style: white page on light grey, one blue accent (#2563eb), system font, 6px radius, light theme, visible focus, labelled controls.
+- Versions: save a named state; preview read-only; restore applies its content as a new edit.
+- Comments: a TipTap mark stores the thread id; threads live in a `Y.Map` named `comments`.
+- Offline: `y-indexeddb` per document and a PWA app shell; status shows offline, syncing or saved. Local data is cleared on logout and on lost access.
