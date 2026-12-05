@@ -18,3 +18,10 @@ TestSecureCookie
 TestLoginLimitPerIPv6Prefix
 TestLoginLimitPerUsernameAcrossAddresses
 TestSlowRequestBodyTimesOut
+TestDocumentsRequireAuth
+TestCreateDocument
+TestCreateDocumentValidation
+TestListDocuments
+TestGetDocumentPermissions
+TestRenameDocument
+TestDeleteDocument

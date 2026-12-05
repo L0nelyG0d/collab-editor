@@ -50,6 +50,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.requireAuth(s.me))
+	mux.HandleFunc("GET /api/documents", s.requireAuth(s.listDocuments))
+	mux.HandleFunc("POST /api/documents", s.requireAuth(s.createDocument))
+	mux.HandleFunc("GET /api/documents/{id}", s.requireAuth(s.getDocument))
+	mux.HandleFunc("PATCH /api/documents/{id}", s.requireAuth(s.renameDocument))
+	mux.HandleFunc("DELETE /api/documents/{id}", s.requireAuth(s.deleteDocument))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
