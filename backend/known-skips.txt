@@ -32,6 +32,7 @@ TestSyncAwarenessRelayedNotStored
 TestSyncViewerCannotWrite
 TestSyncProtocolViolations
 TestSyncLimitsAtTheBoundary
+TestSyncDeleteClosesWith4404
 TestSyncUpdatesSurviveRestart
 TestSyncConcurrentWritersSeeOneOrder
 TestSyncRoomStopsWhenEmpty

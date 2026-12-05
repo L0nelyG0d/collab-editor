@@ -212,5 +212,6 @@ func (s *Server) deleteDocument(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
+	s.hub.closeDoc(d.ID, closeNotFound, "document deleted")
 	w.WriteHeader(http.StatusNoContent)
 }

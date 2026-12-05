@@ -377,6 +377,22 @@ func TestSyncLimitsAtTheBoundary(t *testing.T) {
 	}
 }
 
+func TestSyncDeleteClosesWith4404(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	s := env.sharedDoc()
+	owner, _, _ := env.join(s.owner, s.id)
+	editor, _, _ := env.join(s.editor, s.id)
+	if r := s.owner.do("DELETE", "/api/documents/"+s.id, nil); r.Code != 204 {
+		t.Fatalf("delete = %d", r.Code)
+	}
+	owner.expectClose(closeNotFound)
+	editor.expectClose(closeNotFound)
+	if _, res, err := env.dial(s.owner, s.id); err == nil || res.StatusCode != 404 {
+		t.Fatalf("dial after delete: err %v, want 404", err)
+	}
+}
+
 func TestSyncUpdatesSurviveRestart(t *testing.T) {
 	t.Parallel()
 	env1 := newTestEnv(t)
