@@ -18,7 +18,7 @@ describe('auth pages', () => {
     await user.click(screen.getByRole('button', { name: 'Create account' }))
 
     expect(await screen.findByRole('heading', { name: 'Documents' })).toBeInTheDocument()
-    expect(screen.getByText(/No documents yet/)).toBeInTheDocument()
+    expect(await screen.findByText(/No documents yet/)).toBeInTheDocument()
     expect(screen.getByText('amara')).toBeInTheDocument()
   })
 
