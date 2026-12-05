@@ -78,3 +78,13 @@ func usernameByID(ctx context.Context, db *pgxpool.Pool, id int64) (string, erro
 	}
 	return name, err
 }
+
+// userIDByName returns the id of username, or errNotFound.
+func userIDByName(ctx context.Context, db *pgxpool.Pool, username string) (int64, error) {
+	var id int64
+	err := db.QueryRow(ctx, "SELECT id FROM users WHERE username = $1", username).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errNotFound
+	}
+	return id, err
+}

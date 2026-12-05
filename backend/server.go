@@ -62,6 +62,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/documents/{id}", s.requireAuth(s.renameDocument))
 	mux.HandleFunc("DELETE /api/documents/{id}", s.requireAuth(s.deleteDocument))
 	mux.HandleFunc("GET /api/documents/{id}/ws", s.requireAuth(s.syncSocket))
+	mux.HandleFunc("GET /api/documents/{id}/members", s.requireAuth(s.listMembers))
+	mux.HandleFunc("PUT /api/documents/{id}/members/{username}", s.requireAuth(s.setMember))
+	mux.HandleFunc("DELETE /api/documents/{id}/members/{username}", s.requireAuth(s.removeMember))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
