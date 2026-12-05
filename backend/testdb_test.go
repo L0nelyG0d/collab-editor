@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
 )
 
 // knownSkipsFile lists, one per line, the top-level tests that may skip when
@@ -23,6 +24,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	bcryptCost = bcrypt.MinCost // hashing speed is not under test
 	code := m.Run()
 	if sharedPool != nil {
 		sharedPool.Close()

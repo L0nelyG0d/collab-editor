@@ -3,26 +3,105 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// maxJSONBody caps request bodies of the JSON endpoints.
+const maxJSONBody = 64 << 10
+
 // Server holds the dependencies shared by all handlers.
 type Server struct {
-	DB *pgxpool.Pool
+	DB           *pgxpool.Pool
+	JWTSecret    []byte
+	CookieSecure bool             // Secure attribute on the session cookie
+	Now          func() time.Time // injectable clock
+
+	limiter *limiter
+}
+
+// NewServer returns a Server using the real clock.
+func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
+	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now}
+	s.limiter = newLimiter(func() time.Time { return s.Now() })
+	return s
 }
 
 // Handler returns the HTTP routes of the API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("POST /api/register", s.register)
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.logout)
+	mux.HandleFunc("GET /api/me", s.requireAuth(s.me))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
-	return mux
+	return guardWrites(mux)
+}
+
+// guardWrites rejects state-changing requests from a foreign Origin (403) and
+// state-changing requests whose body is not JSON (415). Together with the
+// SameSite=Lax cookie this is the CSRF defence.
+func guardWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if !sameOrigin(r) {
+				writeError(w, http.StatusForbidden, "foreign origin")
+				return
+			}
+			if r.ContentLength != 0 {
+				mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+				if mt != "application/json" {
+					writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// sameOrigin reports whether the request has no Origin header or one whose
+// host (with port) equals the Host the request was sent to. Browsers send
+// Origin on every cross-site write, so a missing header is not a browser
+// attack.
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false // includes the opaque origin "null"
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+// decodeJSON reads the request body into v. On failure it writes 400 (or
+// 413 for an oversized body) and returns false.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
 }
 
 // healthz answers 200 while the database answers a ping, else 503.

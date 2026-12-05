@@ -1,0 +1,227 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/crypto/bcrypt"
+)
+
+const (
+	sessionCookie = "session"
+	sessionTTL    = 7 * 24 * time.Hour // cookie Max-Age and JWT exp
+	minPassword   = 8
+	maxPassword   = 72 // bcrypt ignores bytes beyond 72
+)
+
+var usernameRE = regexp.MustCompile(`^[a-z0-9_-]{3,32}$`)
+
+// bcryptCost is the password hash work factor; only tests lower it.
+var bcryptCost = bcrypt.DefaultCost
+
+// dummyHash lets an unknown username cost the same bcrypt time as a wrong
+// password, so response times do not reveal which usernames exist.
+var dummyHash = sync.OnceValue(func() []byte {
+	h, _ := bcrypt.GenerateFromPassword([]byte("not a real password"), bcryptCost)
+	return h
+})
+
+type credentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type userJSON struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+}
+
+// User is the authenticated caller.
+type User struct {
+	ID       int64
+	Username string
+}
+
+type userCtxKey struct{}
+
+// userFrom returns the user requireAuth put in the request context.
+func userFrom(ctx context.Context) User {
+	u, _ := ctx.Value(userCtxKey{}).(User)
+	return u
+}
+
+// requireAuth runs h only for a valid session, else answers 401.
+func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, ok, err := s.authenticate(r)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		h(w, r.WithContext(context.WithValue(r.Context(), userCtxKey{}, u)))
+	}
+}
+
+// authenticate resolves the session cookie to an existing user. A missing,
+// invalid or expired token, or a deleted user, is (zero, false, nil); only
+// database failures are errors.
+func (s *Server) authenticate(r *http.Request) (User, bool, error) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return User{}, false, nil
+	}
+	var claims jwt.RegisteredClaims
+	_, err = jwt.ParseWithClaims(c.Value, &claims,
+		func(*jwt.Token) (any, error) { return s.JWTSecret, nil },
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithTimeFunc(s.Now),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil {
+		return User{}, false, nil
+	}
+	id, err := strconv.ParseInt(claims.Subject, 10, 64)
+	if err != nil {
+		return User{}, false, nil
+	}
+	name, err := usernameByID(r.Context(), s.DB, id)
+	if errors.Is(err, errNotFound) {
+		return User{}, false, nil
+	}
+	if err != nil {
+		return User{}, false, err
+	}
+	return User{ID: id, Username: name}, true, nil
+}
+
+func (s *Server) issueToken(userID int64) (string, error) {
+	now := s.Now()
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Subject:   strconv.FormatInt(userID, 10),
+		IssuedAt:  jwt.NewNumericDate(now),
+		ExpiresAt: jwt.NewNumericDate(now.Add(sessionTTL)),
+	}).SignedString(s.JWTSecret)
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.CookieSecure,
+	})
+}
+
+// startSession issues the session cookie and answers {id,username}.
+func (s *Server) startSession(w http.ResponseWriter, status int, u userJSON) {
+	token, err := s.issueToken(u.ID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	s.setSessionCookie(w, token, int(sessionTTL/time.Second))
+	writeJSON(w, status, u)
+}
+
+// register handles POST /api/register.
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	if wait := s.limiter.take([]string{"register\x00" + clientIP(r)}, []int{registerPerIP}); wait > 0 {
+		tooMany(w, wait)
+		return
+	}
+	var req credentials
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	switch {
+	case !usernameRE.MatchString(req.Username):
+		writeError(w, http.StatusBadRequest, "username must be 3 to 32 characters: a-z, 0-9, _ and -")
+		return
+	case len(req.Password) < minPassword || len(req.Password) > maxPassword:
+		writeError(w, http.StatusBadRequest, "password must be 8 to 72 bytes")
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptCost)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	id, err := createUser(r.Context(), s.DB, req.Username, string(hash))
+	if errors.Is(err, errConflict) {
+		writeError(w, http.StatusConflict, "username already taken")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	s.startSession(w, http.StatusCreated, userJSON{ID: id, Username: req.Username})
+}
+
+// login handles POST /api/login.
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var req credentials
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Username == "" || req.Password == "" {
+		writeError(w, http.StatusBadRequest, "username and password are required")
+		return
+	}
+	// No account can have such a name: answer like an unknown user without
+	// creating limiter keys for arbitrary strings.
+	if !usernameRE.MatchString(req.Username) {
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+	keys := loginKeys(clientIP(r), req.Username)
+	if wait := s.limiter.take(keys, loginLimits); wait > 0 {
+		tooMany(w, wait)
+		return
+	}
+	id, hash, err := userForLogin(r.Context(), s.DB, req.Username)
+	found := err == nil
+	if err != nil && !errors.Is(err, errNotFound) {
+		s.limiter.giveBack(keys...)
+		internalError(w, err)
+		return
+	}
+	if !found {
+		hash = string(dummyHash())
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil || !found {
+		writeError(w, http.StatusUnauthorized, "invalid username or password")
+		return
+	}
+	// Success: the IP gets this attempt back and the user's failures from
+	// this IP are forgotten.
+	s.limiter.giveBack(keys[1])
+	s.limiter.forget(keys[0])
+	s.startSession(w, http.StatusOK, userJSON{ID: id, Username: req.Username})
+}
+
+// logout handles POST /api/logout; it works with or without a session.
+func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
+	s.setSessionCookie(w, "", -1)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// me handles GET /api/me.
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r.Context())
+	writeJSON(w, http.StatusOK, userJSON{ID: u.ID, Username: u.Username})
+}
+
+func internalError(w http.ResponseWriter, err error) {
+	log.Printf("internal error: %v", err)
+	writeError(w, http.StatusInternalServerError, "internal error")
+}
