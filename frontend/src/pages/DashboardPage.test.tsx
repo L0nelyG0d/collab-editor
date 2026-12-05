@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { FakeApi } from '../test/fakeApi'
 import { renderApp } from '../test/renderApp'
+import { sortNewestFirst } from './DashboardPage'
 
 function signedIn() {
   const api = new FakeApi()
@@ -202,5 +203,18 @@ describe('dashboard', () => {
 
     expect(!!screen.queryByRole('button', { name: 'Rename “Shared”' })).toBe(rename)
     expect(!!screen.queryByRole('button', { name: 'Delete “Shared”' })).toBe(del)
+  })
+})
+
+describe('sortNewestFirst', () => {
+  const doc = (id: string, updatedAt: string) =>
+    ({ id, title: id, owner: 'a', role: 'owner', createdAt: updatedAt, updatedAt }) as const
+
+  it.each([
+    ['fraction digits differ', ['2026-12-05T10:00:00.5Z', '2026-12-05T10:00:00.51Z'], ['1', '0']],
+    ['offsets differ', ['2026-12-05T12:00:00+05:00', '2026-12-05T08:00:00Z'], ['1', '0']],
+  ])('orders by instant when %s', (_name, stamps, order) => {
+    const sorted = sortNewestFirst(stamps.map((s, i) => doc(String(i), s)))
+    expect(sorted.map((d) => d.id)).toEqual(order)
   })
 })

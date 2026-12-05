@@ -13,8 +13,9 @@ type ListState = { status: 'loading' } | { status: 'error'; message: string } | 
 
 const ROLE_LABEL: Record<Role, string> = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' }
 
-function sortNewestFirst(docs: DocumentInfo[]): DocumentInfo[] {
-  return [...docs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+/** Newest edit first. Compares instants, not strings: RFC 3339 allows varying fraction digits and offsets. */
+export function sortNewestFirst(docs: DocumentInfo[]): DocumentInfo[] {
+  return [...docs].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
 }
 
 export function DashboardPage() {
