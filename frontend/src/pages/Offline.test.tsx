@@ -1,0 +1,115 @@
+import type { Editor } from '@tiptap/react'
+import { act, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { BODY_FIELD } from '../editor/CollabEditor'
+import { editorBox, syncStatus } from '../test/editorSetup'
+import { FakeApi } from '../test/fakeApi'
+import { FakeSyncServer, FakeWebSocket } from '../test/fakeSync'
+import { MemoryDocStore } from '../test/memoryDocStore'
+import { renderApp } from '../test/renderApp'
+
+/**
+ * One "device" (the same local store) used across several page loads, a
+ * server that can go down, and an API that can be unreachable.
+ */
+function device() {
+  const api = new FakeApi()
+  const me = api.addUser('amara', 'password123', true)
+  api.addUser('tomas')
+  const docId = api.addDoc('Field notes', 'amara', { tomas: 'editor' })
+  const server = new FakeSyncServer({ autoFlush: true })
+  const store = new MemoryDocStore()
+  const net = { down: false }
+  const createSocket = (url: string) => {
+    const ws = new FakeWebSocket(url)
+    if (net.down || api.offline) queueMicrotask(() => ws.fail())
+    else server.accept(ws, 'owner')
+    return ws
+  }
+  const load = (path = `/d/${docId}`) => renderApp(api.services(createSocket, store), path)
+  const goOffline = () => {
+    net.down = true
+    api.offline = true
+    act(() => server.closeAll(1006))
+  }
+  const goOnline = () => {
+    net.down = false
+    api.offline = false
+    act(() => window.dispatchEvent(new Event('online')))
+  }
+  return { api, me, docId, server, store, load, goOffline, goOnline }
+}
+
+const editorOf = async (title = 'Field notes') => ((await editorBox(title)) as unknown as { editor: Editor }).editor
+
+describe('offline', () => {
+  it('reloads offline with the last state, keeps editing, and merges on reconnect', async () => {
+    const d = device()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    act(() => {
+      ed.commands.insertContent('Written online. ')
+    })
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    first.unmount()
+
+    // Reload with no network at all.
+    d.goOffline()
+    const second = d.load()
+    const box = await editorBox('Field notes')
+    await waitFor(() => expect(box).toHaveTextContent('Written online.'))
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Offline'))
+    expect(box).toHaveAttribute('contenteditable', 'true')
+    const ed2 = await editorOf()
+    act(() => {
+      ed2.commands.insertContent('Written offline.')
+    })
+    expect(syncStatus()).toHaveTextContent('Offline, changes not saved yet')
+    second.unmount()
+
+    // Another reload, still offline: the offline edit is still there.
+    const third = d.load()
+    await waitFor(async () => expect(await editorBox('Field notes')).toHaveTextContent('Written offline.'))
+
+    // Back online: the edit reaches the server.
+    d.goOnline()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    expect(d.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).toContain('Written offline.')
+    third.unmount()
+  })
+
+  it('clears local data and the offline profile on log out', async () => {
+    const d = device()
+    const { user } = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    act(() => {
+      ed.commands.insertContent('Private notes')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Private notes'))
+
+    await user.click(screen.getByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+    expect(d.store.data.size).toBe(0)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual([])
+  })
+
+  it('clears the document’s local data when access is lost', async () => {
+    const d = device()
+    // amara is a member (not owner) of tomas's document here.
+    const docId = d.api.addDoc('Shared notes', 'tomas', { amara: 'editor' })
+    d.load(`/d/${docId}`)
+    const ed = await editorOf('Shared notes')
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    act(() => {
+      ed.commands.insertContent('Draft')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, docId)).toContain('Draft'))
+
+    d.api.docs.get(docId)!.members.delete('amara')
+    act(() => d.server.closeAll(4403))
+    expect(await screen.findByText('You no longer have access to “Shared notes”.')).toBeInTheDocument()
+    expect(d.store.data.has(`${d.me.id}:${docId}`)).toBe(false)
+  })
+})

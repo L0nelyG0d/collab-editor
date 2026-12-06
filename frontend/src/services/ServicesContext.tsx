@@ -1,4 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react'
+import { lazyLocalStore } from '../collab/lazyStore'
+import type { LocalDocStore } from '../collab/localStore'
 import type { WebSocketFactory } from '../collab/provider'
 import { createHttpApi, type ApiService } from './api'
 
@@ -11,6 +13,8 @@ export interface Services {
   onSessionExpired(listener: Listener): () => void
   /** Opens a sync WebSocket (GET /api/documents/{id}/ws); see documentSocketUrl. */
   createSocket: WebSocketFactory
+  /** Local copies of documents, so editing and reloading work offline. */
+  localStore: LocalDocStore
 }
 
 export function createBrowserServices(): Services {
@@ -23,6 +27,7 @@ export function createBrowserServices(): Services {
       return () => listeners.delete(listener)
     },
     createSocket: (url) => new WebSocket(url),
+    localStore: lazyLocalStore(() => import('../collab/indexedDbStore').then((m) => m.createIndexedDbStore())),
   }
 }
 

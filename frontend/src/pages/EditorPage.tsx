@@ -16,6 +16,7 @@ import { BODY_FIELD } from '../editor/CollabEditor'
 import type { VersionWithState } from '../services/types'
 import '../editor/SidePanel.css'
 import { SyncStatusLine } from '../editor/SyncStatusLine'
+import { offlineProfile } from '../lib/offlineProfile'
 import { ApiError } from '../services/http'
 import { describeError } from '../services/messages'
 import { useServices } from '../services/ServicesContext'
@@ -29,7 +30,7 @@ export interface LeaveNotice {
 
 export function EditorPage() {
   const { id = '' } = useParams()
-  const { api, createSocket } = useServices()
+  const { api, createSocket, localStore } = useServices()
   const me = useUser()
   const navigate = useNavigate()
   const [doc, setDoc] = useState<DocumentInfo | null>(null)
@@ -46,22 +47,40 @@ export function EditorPage() {
     (notice: string) => navigate('/', { replace: true, state: { notice } satisfies LeaveNotice }),
     [navigate],
   )
+  /** Access is gone (deleted, removed, left): drop this device's copy, then go. */
+  const loseAccess = useCallback(
+    (notice: string) => {
+      offlineProfile.forgetDoc(me.id, id)
+      void localStore.clear(me.id, id)
+      leave(notice)
+    },
+    [id, me.id, localStore, leave],
+  )
 
   useEffect(() => {
     let cancelled = false
     setDoc(null)
     setLoadError(null)
     api.getDocument(id).then(
-      (d) => !cancelled && setDoc(d),
-      (err) => !cancelled && setLoadError(describeError(err, 'open')),
+      (d) => {
+        offlineProfile.saveDoc(me.id, d)
+        if (!cancelled) setDoc(d)
+      },
+      (err) => {
+        if (cancelled) return
+        // Offline: reopen from what this device remembers about the document.
+        const cached = err instanceof ApiError && err.isNetworkError ? offlineProfile.loadDoc(me.id, id) : null
+        if (cached) setDoc(cached)
+        else setLoadError(describeError(err, 'open'))
+      },
     )
     return () => {
       cancelled = true
     }
-  }, [api, id])
+  }, [api, id, me.id])
 
   const readOnly = doc?.role === 'viewer'
-  const session = useCollabSession(doc ? doc.id : null, createSocket, readOnly)
+  const { session, local } = useCollabSession(doc ? doc.id : null, me.id, createSocket, localStore, readOnly)
   const provider = session?.provider ?? null
   const state = useProviderState(provider)
   const user = useMemo<AwarenessUser>(() => ({ id: me.id, name: me.username, color: inkFor(me.id) }), [me.id, me.username])
@@ -79,12 +98,12 @@ export function EditorPage() {
         if (thenReconnect) provider?.reconnect()
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
-          leave(`You no longer have access to “${titleRef.current}”.`)
+          loseAccess(`You no longer have access to “${titleRef.current}”.`)
         }
         // 401 is handled globally (back to log in); network errors: the provider keeps retrying.
       }
     },
-    [api, id, provider, leave],
+    [api, id, provider, loseAccess],
   )
 
   useEffect(() => {
@@ -98,7 +117,7 @@ export function EditorPage() {
       // keeps refusing a role the API grants, stop instead of looping.
       if (reason === 'forbidden' && ++forbiddenInARow <= 2) void recheckAccess(true)
       else if (reason === 'forbidden') setAccessError(true)
-      if (reason === 'deleted') leave(`“${titleRef.current}” was deleted by its owner.`)
+      if (reason === 'deleted') loseAccess(`“${titleRef.current}” was deleted by its owner.`)
     }
     // The upgrade was refused or the server is down: find out which.
     const onConnectFailed = () => void recheckAccess(false)
@@ -110,7 +129,7 @@ export function EditorPage() {
       provider.off('stopped', onStopped)
       provider.off('connect-failed', onConnectFailed)
     }
-  }, [provider, recheckAccess, leave])
+  }, [provider, recheckAccess, loseAccess])
 
   const { sessionEnded, registerUnsavedGuard, confirmSessionEnded } = useAuth()
   useEffect(() => {
@@ -128,7 +147,10 @@ export function EditorPage() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [provider])
 
-  const editable = !readOnly && !incompatible && state.everSynced && state.stopReason === null
+  // Editable once synced, or offline when this device holds a copy (an empty
+  // copy waits for the server, so a first paragraph is not typed twice).
+  const editable =
+    !readOnly && !incompatible && (state.everSynced || (local.ready && local.hasContent)) && state.stopReason === null
 
   /** A newer app wrote content we cannot show: stop syncing before anything is written back. */
   const onIncompatible = useCallback(() => {
@@ -206,7 +228,7 @@ export function EditorPage() {
           doc={doc}
           me={me.username}
           onClose={() => setSharing(false)}
-          onLeft={() => leave(`You left “${doc.title}”.`)}
+          onLeft={() => loseAccess(`You left “${doc.title}”.`)}
         />
       )}
 
