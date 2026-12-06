@@ -378,7 +378,17 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
         return
       case MsgType.AWARENESS:
         try {
+          const known = new Set(this.awareness.getStates().keys())
           applyAwarenessUpdate(this.awareness, msg.update, this)
+          // The server never stores awareness, so a client that just arrived
+          // knows nothing about us until we say so. Introduce ourselves once
+          // per newcomer; they already know us after that, so no echo loop.
+          const arrived = [...this.awareness.getStates().keys()].some(
+            (id) => id !== this.doc.clientID && !known.has(id),
+          )
+          if (arrived && this.awareness.getLocalState() !== null) {
+            this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) })
+          }
         } catch {
           // Another client's garbage must not take our connection down.
         }

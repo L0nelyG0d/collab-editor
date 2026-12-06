@@ -388,6 +388,26 @@ describe('CollabProvider: awareness', () => {
     remote.destroy()
   })
 
+  it('introduces itself once to each newcomer, not on every update', () => {
+    const { sockets, provider } = setup()
+    const ws = sockets.last
+    sync(ws)
+    provider.awareness.setLocalStateField('user', { name: 'amara', color: '#C2255C' })
+    const count = () => ws.messages.filter((m) => m.type === MsgType.AWARENESS).length
+    const before = count()
+
+    const other = new Y.Doc()
+    const remote = new Awareness(other)
+    remote.setLocalStateField('user', { name: 'tomas', color: '#08775A' })
+    ws.receive({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(remote, [other.clientID]) })
+    expect(count()).toBe(before + 1)
+
+    remote.setLocalStateField('user', { name: 'tomas', color: '#08775A', typing: true })
+    ws.receive({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(remote, [other.clientID]) })
+    expect(count()).toBe(before + 1)
+    remote.destroy()
+  })
+
   it('restores its own state when a remote update overwrites its client id', () => {
     const { sockets, provider, doc } = setup()
     const ws = sockets.last
