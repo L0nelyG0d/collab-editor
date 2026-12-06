@@ -37,3 +37,10 @@ TestSyncUpdatesSurviveRestart
 TestSyncConcurrentWritersSeeOneOrder
 TestSyncRoomStopsWhenEmpty
 TestSyncSlowJoinerGetsALargeLog
+TestMembersRequireAuth
+TestListMembers
+TestListMembersVisibleToMembers
+TestSetMember
+TestRemoveMember
+TestRoleChangeClosesThatUsersSockets
+TestJoinRechecksRole
