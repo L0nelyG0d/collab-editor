@@ -94,10 +94,19 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	u := userFrom(r.Context())
 	v := versionJSON{Name: name, Author: u.Username}
+	// The role is checked inside the INSERT, so a caller demoted since the
+	// check above cannot still save.
 	err := s.DB.QueryRow(r.Context(), `
-		INSERT INTO doc_versions (doc_id, name, state, author_id) VALUES ($1::uuid, $2, $3, $4)
+		INSERT INTO doc_versions (doc_id, name, state, author_id)
+		SELECT d.id, $2, $3, $4 FROM documents d
+		WHERE d.id = $1::uuid AND (d.owner_id = $4 OR EXISTS (
+			SELECT 1 FROM doc_members WHERE doc_id = d.id AND user_id = $4 AND role = 'editor'))
 		RETURNING id, created_at`, d.ID, name, req.State, u.ID).Scan(&v.ID, &v.CreatedAt)
-	if isForeignKeyViolation(err) { // document deleted meanwhile
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := documentFor(r.Context(), s.DB, d.ID, u.ID); err == nil {
+			writeError(w, http.StatusForbidden, "viewers cannot save versions")
+			return
+		}
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
