@@ -2,7 +2,7 @@ import type { WebSocketFactory } from '../collab/provider'
 import type { ApiService } from '../services/api'
 import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
-import type { Credentials, DocumentInfo, Member, MemberRole, Role, User } from '../services/types'
+import type { Credentials, DocumentInfo, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
 import { FakeWebSocket } from './fakeSync'
 
 interface StoredDoc {
@@ -10,6 +10,7 @@ interface StoredDoc {
   title: string
   owner: string
   members: Map<string, Exclude<Role, 'owner'>>
+  versions: VersionWithState[]
   createdAt: string
   updatedAt: string
 }
@@ -24,6 +25,7 @@ export class FakeApi implements ApiService {
   session: string | null = null
   private nextUserId = 1
   private nextDocId = 1
+  private nextVersionId = 1
   private clock = Date.parse('2026-12-01T10:00:00Z')
   private failures = new Map<keyof ApiService, ApiError>()
   private expiredListeners = new Set<() => void>()
@@ -45,7 +47,7 @@ export class FakeApi implements ApiService {
   addDoc(title: string, owner: string, members: Record<string, 'editor' | 'viewer'> = {}, updatedAt?: string): string {
     const id = `doc-${this.nextDocId++}`
     const ts = updatedAt ?? this.tick()
-    this.docs.set(id, { id, title, owner, members: new Map(Object.entries(members)), createdAt: ts, updatedAt: ts })
+    this.docs.set(id, { id, title, owner, members: new Map(Object.entries(members)), versions: [], createdAt: ts, updatedAt: ts })
     return id
   }
 
@@ -206,5 +208,39 @@ export class FakeApi implements ApiService {
     if (role !== 'owner' && username !== user) throw new ApiError(403, 'only the owner can remove other members')
     if (username === doc.owner) throw new ApiError(403, 'the owner cannot be removed')
     if (!doc.members.delete(username)) throw new ApiError(404, 'member not found')
+  }
+
+  /** Seeds a saved version. */
+  addVersion(docId: string, name: string, author: string, state: Uint8Array): number {
+    const v = { id: this.nextVersionId++, name, author, createdAt: this.tick(), state }
+    this.docs.get(docId)!.versions.unshift(v)
+    return v.id
+  }
+
+  async listVersions(id: string): Promise<Version[]> {
+    this.begin('listVersions', [id])
+    const { doc } = this.find(id)
+    return doc.versions.map(({ id, name, author, createdAt }) => ({ id, name, author, createdAt }))
+  }
+
+  async saveVersion(id: string, name: string, state: Uint8Array): Promise<Version> {
+    this.begin('saveVersion', [id, name, state])
+    const { doc, user, role } = this.find(id)
+    if (role === 'viewer') throw new ApiError(403, 'viewers cannot save versions')
+    const n = name.trim()
+    if (!n || n.length > 200) throw new ApiError(400, 'name must be 1 to 200 characters')
+    if (state.length === 0) throw new ApiError(400, 'state is required')
+    if (state.length > 8 << 20) throw new ApiError(413, 'state too large')
+    const v = { id: this.nextVersionId++, name: n, author: user, createdAt: this.tick(), state }
+    doc.versions.unshift(v)
+    return { id: v.id, name: v.name, author: v.author, createdAt: v.createdAt }
+  }
+
+  async getVersion(id: string, versionId: number): Promise<VersionWithState> {
+    this.begin('getVersion', [id, versionId])
+    const { doc } = this.find(id)
+    const v = doc.versions.find((x) => x.id === versionId)
+    if (!v) throw new ApiError(404, 'version not found')
+    return { ...v }
   }
 }

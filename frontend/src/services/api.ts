@@ -1,5 +1,6 @@
+import { fromBase64, toBase64 } from 'lib0/buffer'
 import { ApiError, createHttpClient, type HttpClientOptions } from './http'
-import type { Credentials, DocumentInfo, Member, MemberRole, User } from './types'
+import type { Credentials, DocumentInfo, Member, MemberRole, User, Version, VersionWithState } from './types'
 
 /** Every REST call the app makes goes through this interface. */
 export interface ApiService {
@@ -21,6 +22,12 @@ export interface ApiService {
   setMember(id: string, username: string, role: MemberRole): Promise<Member>
   /** The owner removes anyone else; a member may remove themself (leave). */
   removeMember(id: string, username: string): Promise<void>
+
+  /** Newest first, without states. */
+  listVersions(id: string): Promise<Version[]>
+  /** Owner and editors: save `state` (a full Yjs update) under `name`. */
+  saveVersion(id: string, name: string, state: Uint8Array): Promise<Version>
+  getVersion(id: string, versionId: number): Promise<VersionWithState>
 }
 
 export function createHttpApi(options: HttpClientOptions = {}): ApiService {
@@ -56,5 +63,16 @@ export function createHttpApi(options: HttpClientOptions = {}): ApiService {
     setMember: (id, username, role) =>
       http.request<Member>('PUT', `${doc(id)}/members/${encodeURIComponent(username)}`, { role }),
     removeMember: (id, username) => http.request<void>('DELETE', `${doc(id)}/members/${encodeURIComponent(username)}`),
+
+    async listVersions(id) {
+      const res = await http.request<{ versions: Version[] }>('GET', `${doc(id)}/versions`)
+      return res.versions
+    },
+    // The API carries states as standard base64.
+    saveVersion: (id, name, state) => http.request<Version>('POST', `${doc(id)}/versions`, { name, state: toBase64(state) }),
+    async getVersion(id, versionId) {
+      const v = await http.request<Version & { state: string }>('GET', `${doc(id)}/versions/${encodeURIComponent(String(versionId))}`)
+      return { ...v, state: fromBase64(v.state) }
+    },
   }
 }

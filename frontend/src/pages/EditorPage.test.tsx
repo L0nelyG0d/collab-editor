@@ -1,69 +1,14 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { inkFor } from '../collab/inks'
 import { MsgType } from '../collab/protocol'
-import { CollabProvider } from '../collab/provider'
 import { BODY_FIELD } from '../editor/CollabEditor'
 import { FakeApi } from '../test/fakeApi'
-import { FakeSyncServer, FakeWebSocket } from '../test/fakeSync'
 import { renderApp } from '../test/renderApp'
+import { remoteClient, setupEditor } from '../test/editorSetup'
 
-const cleanups: (() => void)[] = []
-afterEach(() => {
-  cleanups.splice(0).forEach((f) => f())
-})
-
-/** A signed-in amara, one document, and a sync server for it. */
-function setup(role: 'owner' | 'editor' | 'viewer' = 'owner', initialText?: string) {
-  const api = new FakeApi()
-  const amara = api.addUser('amara', 'password123', true)
-  const tomas = api.addUser('tomas')
-  const docId = role === 'owner' ? api.addDoc('Launch plan', 'amara') : api.addDoc('Launch plan', 'tomas', { amara: role })
-  const server = new FakeSyncServer({ autoFlush: true })
-  if (initialText) {
-    const seed = new Y.Doc()
-    const p = new Y.XmlElement('paragraph')
-    p.insert(0, [new Y.XmlText(initialText)])
-    seed.getXmlFragment(BODY_FIELD).insert(0, [p])
-    server.log.push({ seq: 1, data: Y.encodeStateAsUpdate(seed) })
-    server.lastSeq = 1
-  }
-  const sockets: FakeWebSocket[] = []
-  /** While down, new connections fail as if the server were unreachable. */
-  const net = { down: false }
-  // The server decides the connection's role from the API's current membership.
-  const createSocket = (url: string) => {
-    const ws = new FakeWebSocket(url)
-    sockets.push(ws)
-    const doc = api.docs.get(docId)
-    const current = doc && (doc.owner === 'amara' ? 'owner' : doc.members.get('amara'))
-    if (net.down) queueMicrotask(() => ws.fail())
-    else if (current) server.accept(ws, current)
-    else queueMicrotask(() => ws.fail())
-    return ws
-  }
-  const utils = renderApp(api.services(createSocket), `/d/${docId}`)
-  return { api, amara, tomas, docId, server, sockets, net, ...utils }
-}
-
-/** A second person in the same room, driven directly through a provider. */
-function remoteClient(server: FakeSyncServer, user: { id: number; name: string }) {
-  const doc = new Y.Doc()
-  const provider = new CollabProvider({
-    url: 'ws://test',
-    doc,
-    windowTarget: null,
-    createSocket: (url) => {
-      const ws = new FakeWebSocket(url)
-      server.accept(ws, 'editor')
-      return ws
-    },
-  })
-  provider.awareness.setLocalStateField('user', { ...user, color: inkFor(user.id) })
-  cleanups.push(() => provider.destroy())
-  return { doc, provider }
-}
+const setup = setupEditor
 
 const editorBox = () => screen.findByRole('textbox', { name: 'Text of “Launch plan”' })
 const status = () => screen.getByTestId('sync-status')
