@@ -1,11 +1,12 @@
 import Collaboration from '@tiptap/extension-collaboration'
 import CollaborationCaret from '@tiptap/extension-collaboration-caret'
-import { EditorContent, useEditor } from '@tiptap/react'
+import { EditorContent, useEditor, type Editor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { useEffect, useRef } from 'react'
 import type { CollabSession } from '../collab/useCollab'
 import type { AwarenessUser } from '../collab/inks'
 import { renderCaret, renderSelection } from './carets'
+import { CommentMark } from './commentMark'
 import { Margin } from './Margin'
 import './CollabEditor.css'
 
@@ -17,9 +18,11 @@ interface Props {
   user: AwarenessUser
   editable: boolean
   title: string
+  /** Receives the TipTap editor once it exists (and null when it goes away). */
+  onEditor?: (editor: Editor | null) => void
 }
 
-export function CollabEditor({ session, user, editable, title }: Props) {
+export function CollabEditor({ session, user, editable, title, onEditor }: Props) {
   const { doc, provider } = session
   const pageRef = useRef<HTMLDivElement>(null)
 
@@ -28,6 +31,7 @@ export function CollabEditor({ session, user, editable, title }: Props) {
       extensions: [
         // Yjs brings its own history; StarterKit's would fight it.
         StarterKit.configure({ undoRedo: false }),
+        CommentMark,
         Collaboration.configure({ document: doc, field: BODY_FIELD }),
         CollaborationCaret.configure({
           provider,
@@ -49,6 +53,11 @@ export function CollabEditor({ session, user, editable, title }: Props) {
     },
     [doc, provider],
   )
+
+  useEffect(() => {
+    onEditor?.(editor)
+    return () => onEditor?.(null)
+  }, [editor, onEditor])
 
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable)

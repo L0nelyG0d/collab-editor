@@ -7,6 +7,7 @@ import { docFromState } from '../collab/versions'
 import { fullTime } from '../lib/time'
 import type { VersionWithState } from '../services/types'
 import { BODY_FIELD } from './CollabEditor'
+import { CommentMark } from './commentMark'
 
 function decode(state: Uint8Array): Y.Doc | null {
   try {
@@ -66,7 +67,7 @@ export function VersionPreview({
 function PreviewText({ doc, name }: { doc: Y.Doc; name: string }) {
   const editor = useEditor(
     {
-      extensions: [StarterKit.configure({ undoRedo: false }), Collaboration.configure({ document: doc, field: BODY_FIELD })],
+      extensions: [StarterKit.configure({ undoRedo: false }), CommentMark, Collaboration.configure({ document: doc, field: BODY_FIELD })],
       editable: false,
       shouldRerenderOnTransaction: false,
       editorProps: {

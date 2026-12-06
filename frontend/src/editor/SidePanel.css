@@ -115,3 +115,100 @@
     padding: 16px;
   }
 }
+
+.side-action {
+  margin-bottom: 12px;
+}
+
+.thread {
+  padding: 12px 0;
+  border-bottom: 1px solid #c9d1db80;
+}
+
+.thread__quote {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 3px solid var(--ink-3);
+  font-family: var(--font-doc);
+  font-size: 15px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.thread__comments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.thread__comment + .thread__comment {
+  margin-top: 8px;
+}
+
+.thread__author {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.thread__time {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.thread__text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thread__resolve {
+  margin-top: 4px;
+  margin-left: -8px;
+}
+
+.comment-form {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+
+.comment-form label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.comment-form__text {
+  min-height: 0;
+  resize: vertical;
+}
+
+.comment-form__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.comment-form--compact {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+.comment-form--compact .comment-form__actions {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.resolved {
+  margin-top: 14px;
+}
+
+.resolved summary {
+  cursor: pointer;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+/* Commented text in the document: a quiet wash under the words. */
+.doc-prose .comment-mark {
+  background: #a854001f;
+  border-bottom: 2px solid #a8540066;
+}

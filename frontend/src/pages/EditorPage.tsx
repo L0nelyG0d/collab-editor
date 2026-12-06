@@ -9,6 +9,8 @@ import { People } from '../editor/People'
 import { ShareDialog } from '../editor/ShareDialog'
 import { VersionPreview } from '../editor/VersionPreview'
 import { VersionsPanel } from '../editor/VersionsPanel'
+import { CommentsPanel } from '../editor/CommentsPanel'
+import type { Editor } from '@tiptap/react'
 import { docFromState, encodeDocState, restoreBody } from '../collab/versions'
 import { BODY_FIELD } from '../editor/CollabEditor'
 import type { VersionWithState } from '../services/types'
@@ -34,7 +36,8 @@ export function EditorPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [accessError, setAccessError] = useState(false)
   const [sharing, setSharing] = useState(false)
-  const [panel, setPanel] = useState<'versions' | null>(null)
+  const [panel, setPanel] = useState<'versions' | 'comments' | null>(null)
+  const [editor, setEditor] = useState<Editor | null>(null)
   const [preview, setPreview] = useState<VersionWithState | null>(null)
   const [pageNotice, setPageNotice] = useState<{ text: string; error: boolean } | null>(null)
 
@@ -167,6 +170,17 @@ export function EditorPage() {
           <button
             type="button"
             className="button editor-share"
+            aria-expanded={panel === 'comments'}
+            aria-controls="side-panel"
+            onClick={() => setPanel((p) => (p === 'comments' ? null : 'comments'))}
+          >
+            Comments
+          </button>
+        )}
+        {doc && (
+          <button
+            type="button"
+            className="button editor-share"
             aria-expanded={panel === 'versions'}
             aria-controls="side-panel"
             onClick={() => setPanel((p) => (p === 'versions' ? null : 'versions'))}
@@ -250,15 +264,24 @@ export function EditorPage() {
                 onRestore={() => void restore(preview)}
               />
             ) : (
-              <CollabEditor session={session} user={user} editable={editable} title={doc.title} />
+              <CollabEditor session={session} user={user} editable={editable} title={doc.title} onEditor={setEditor} />
             )
           ) : (
             !loadError && <p className="desk__loading">Opening document…</p>
           )}
           {panel && session && doc && (
-            <aside id="side-panel" className="side-panel" aria-label="Versions">
-              <h2>Versions</h2>
-              <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly} onPreview={setPreview} />
+            <aside id="side-panel" className="side-panel" aria-label={panel === 'versions' ? 'Versions' : 'Comments'}>
+              <h2>{panel === 'versions' ? 'Versions' : 'Comments'}</h2>
+              {panel === 'versions' ? (
+                <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly} onPreview={setPreview} />
+              ) : (
+                <CommentsPanel
+                  doc={session.doc}
+                  editor={preview ? null : editor}
+                  me={{ id: me.id, name: me.username }}
+                  canComment={!readOnly && editable}
+                />
+              )}
             </aside>
           )}
         </div>
