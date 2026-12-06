@@ -1,0 +1,52 @@
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 10vh 16px 16px;
+  background: rgb(22 32 46 / 0.32);
+}
+
+/* A second sheet laid over the desk: same paper, a rule instead of a second shadow. */
+.dialog {
+  width: min(100%, 520px);
+  max-height: 80vh;
+  overflow: auto;
+  background: var(--page);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-page);
+  padding: 24px 28px 28px;
+}
+
+.dialog:focus {
+  outline: none;
+}
+
+.dialog__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.dialog__head h2 {
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.dialog__close {
+  flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+  .dialog-backdrop {
+    padding: 8px;
+  }
+  .dialog {
+    padding: 18px 16px 20px;
+    max-height: calc(100vh - 16px);
+  }
+}

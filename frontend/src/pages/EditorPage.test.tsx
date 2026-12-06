@@ -30,18 +30,21 @@ function setup(role: 'owner' | 'editor' | 'viewer' = 'owner', initialText?: stri
     server.lastSeq = 1
   }
   const sockets: FakeWebSocket[] = []
+  /** While down, new connections fail as if the server were unreachable. */
+  const net = { down: false }
   // The server decides the connection's role from the API's current membership.
   const createSocket = (url: string) => {
     const ws = new FakeWebSocket(url)
     sockets.push(ws)
     const doc = api.docs.get(docId)
     const current = doc && (doc.owner === 'amara' ? 'owner' : doc.members.get('amara'))
-    if (current) server.accept(ws, current)
+    if (net.down) queueMicrotask(() => ws.fail())
+    else if (current) server.accept(ws, current)
     else queueMicrotask(() => ws.fail())
     return ws
   }
   const utils = renderApp(api.services(createSocket), `/d/${docId}`)
-  return { api, amara, tomas, docId, server, sockets, ...utils }
+  return { api, amara, tomas, docId, server, sockets, net, ...utils }
 }
 
 /** A second person in the same room, driven directly through a provider. */
@@ -150,11 +153,12 @@ describe('editor page', () => {
     expect(await screen.findByText('Back online.')).toBeInTheDocument()
   })
 
-  it('keeps the document when the session ends while edits are unsaved', async () => {
-    const { api, server, user } = setup('owner')
+  it('keeps the document when the session ends with unsaved edits and saves them after an inline log in', async () => {
+    const { api, server, user, net } = setup('owner')
     const box = await editorBox()
     await waitFor(() => expect(status()).toHaveTextContent('Saved'))
 
+    net.down = true
     act(() => server.closeAll(1006))
     await waitFor(() => expect(status()).toHaveTextContent('Offline'))
     await user.click(box)
@@ -164,12 +168,42 @@ describe('editor page', () => {
     await act(async () => {
       await api.listDocuments().catch(() => undefined)
     })
-    expect(await screen.findByText(/Your session has ended and some edits have not reached the server/)).toBeInTheDocument()
+    const banner = await screen.findByRole('form', { name: 'Log in again to save your changes' })
+    expect(banner).toHaveTextContent('Your session has ended')
     expect(await editorBox()).toHaveTextContent('typed offline')
 
-    await user.click(screen.getByRole('button', { name: 'Log in again' }))
-    expect(await screen.findByText(/session has ended/i)).toBeInTheDocument()
-    expect(screen.queryByRole('textbox', { name: 'Text of “Launch plan”' })).not.toBeInTheDocument()
+    net.down = false
+    await user.type(within(banner).getByLabelText('Password'), 'password123{Enter}')
+
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    expect(screen.queryByRole('form', { name: 'Log in again to save your changes' })).not.toBeInTheDocument()
+    expect(server.storedDoc().getXmlFragment(BODY_FIELD).toString()).toContain('typed offline')
+
+    // A 401 from a request sent before the new log in must not bring the banner back.
+    await act(async () => {
+      await api.staleUnauthorized()
+    })
+    expect(screen.queryByRole('form', { name: 'Log in again to save your changes' })).not.toBeInTheDocument()
+    expect(await editorBox()).toBeInTheDocument()
+  })
+
+  it('explains a failed inline log in and keeps the edits', async () => {
+    const { api, server, user, net } = setup('owner')
+    const box = await editorBox()
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    net.down = true
+    act(() => server.closeAll(1006))
+    await waitFor(() => expect(status()).toHaveTextContent('Offline'))
+    await user.click(box)
+    await user.keyboard('keep me')
+    api.expireSession()
+    await act(async () => {
+      await api.listDocuments().catch(() => undefined)
+    })
+    const banner = await screen.findByRole('form', { name: 'Log in again to save your changes' })
+    await user.type(within(banner).getByLabelText('Password'), 'wrong-password{Enter}')
+    expect(await within(banner).findByRole('alert')).toHaveTextContent("That username and password don't match")
+    expect(await editorBox()).toHaveTextContent('keep me')
   })
 
   it('signs out at once when the session ends and nothing is unsaved', async () => {

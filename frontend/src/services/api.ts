@@ -1,5 +1,5 @@
 import { ApiError, createHttpClient, type HttpClientOptions } from './http'
-import type { Credentials, DocumentInfo, User } from './types'
+import type { Credentials, DocumentInfo, Member, MemberRole, User } from './types'
 
 /** Every REST call the app makes goes through this interface. */
 export interface ApiService {
@@ -14,6 +14,13 @@ export interface ApiService {
   getDocument(id: string): Promise<DocumentInfo>
   renameDocument(id: string, title: string): Promise<DocumentInfo>
   deleteDocument(id: string): Promise<void>
+
+  /** Owner first, then members by username. Any member may list. */
+  listMembers(id: string): Promise<Member[]>
+  /** Owner only: add a member or change their role. */
+  setMember(id: string, username: string, role: MemberRole): Promise<Member>
+  /** The owner removes anyone else; a member may remove themself (leave). */
+  removeMember(id: string, username: string): Promise<void>
 }
 
 export function createHttpApi(options: HttpClientOptions = {}): ApiService {
@@ -41,5 +48,13 @@ export function createHttpApi(options: HttpClientOptions = {}): ApiService {
     getDocument: (id) => http.request<DocumentInfo>('GET', doc(id)),
     renameDocument: (id, title) => http.request<DocumentInfo>('PATCH', doc(id), { title }),
     deleteDocument: (id) => http.request<void>('DELETE', doc(id)),
+
+    async listMembers(id) {
+      const res = await http.request<{ members: Member[] }>('GET', `${doc(id)}/members`)
+      return res.members
+    },
+    setMember: (id, username, role) =>
+      http.request<Member>('PUT', `${doc(id)}/members/${encodeURIComponent(username)}`, { role }),
+    removeMember: (id, username) => http.request<void>('DELETE', `${doc(id)}/members/${encodeURIComponent(username)}`),
   }
 }

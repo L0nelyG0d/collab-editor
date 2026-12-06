@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useAuth, useUser } from '../auth/AuthContext'
 import { inkFor, type AwarenessUser } from '../collab/inks'
@@ -6,6 +6,7 @@ import { useCollabSession, usePeers, useProviderState } from '../collab/useColla
 import { AppHeader } from '../components/AppHeader'
 import { CollabEditor } from '../editor/CollabEditor'
 import { People } from '../editor/People'
+import { ShareDialog } from '../editor/ShareDialog'
 import { SyncStatusLine } from '../editor/SyncStatusLine'
 import { ApiError } from '../services/http'
 import { describeError } from '../services/messages'
@@ -26,6 +27,7 @@ export function EditorPage() {
   const [doc, setDoc] = useState<DocumentInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [accessError, setAccessError] = useState(false)
+  const [sharing, setSharing] = useState(false)
 
   const leave = useCallback(
     (notice: string) => navigate('/', { replace: true, state: { notice } satisfies LeaveNotice }),
@@ -123,11 +125,24 @@ export function EditorPage() {
         </h1>
         {session && (
           <div className="editor-meta">
-            <SyncStatusLine state={state} onRetry={() => provider?.reconnect()} />
+            <SyncStatusLine state={state} readOnly={readOnly} onRetry={() => provider?.reconnect()} />
             <People peers={peers} />
           </div>
         )}
+        {doc && (
+          <button type="button" className="button editor-share" onClick={() => setSharing(true)}>
+            {doc.role === 'owner' ? 'Share' : 'People'}
+          </button>
+        )}
       </AppHeader>
+      {sharing && doc && (
+        <ShareDialog
+          doc={doc}
+          me={me.username}
+          onClose={() => setSharing(false)}
+          onLeft={() => leave(`You left “${doc.title}”.`)}
+        />
+      )}
 
       {loadError && (
         <div className="editor-banner notice notice--error" role="alert">
@@ -138,15 +153,11 @@ export function EditorPage() {
         </div>
       )}
       {sessionEnded && (
-        <div className="editor-banner notice notice--error" role="alert">
-          <p>
-            Your session has ended and some edits have not reached the server. Copy your recent text if you need it,
-            then log in again.
-          </p>
-          <button type="button" className="button" onClick={confirmSessionEnded}>
-            Log in again
-          </button>
-        </div>
+        <ReauthForm
+          username={me.username}
+          onLoggedIn={() => provider?.reconnect()}
+          onDiscard={confirmSessionEnded}
+        />
       )}
       {readOnly && <p className="editor-banner notice">You can read this document. Ask its owner if you need to edit it.</p>}
       {state.stopReason === 'too-large' && (
@@ -185,5 +196,62 @@ export function EditorPage() {
         )}
       </main>
     </div>
+  )
+}
+
+/**
+ * Shown when the session ends while this tab holds edits the server never got:
+ * log in again here, without leaving the page, and the edits are sent.
+ */
+function ReauthForm({ username, onLoggedIn, onDiscard }: { username: string; onLoggedIn: () => void; onDiscard: () => void }) {
+  const { login } = useAuth()
+  const id = useId()
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault()
+    if (!password) return setError('Enter your password.')
+    setPending(true)
+    setError(null)
+    try {
+      await login({ username, password })
+      onLoggedIn()
+    } catch (err) {
+      setError(describeError(err, 'login'))
+      setPending(false)
+    }
+  }
+
+  return (
+    <form className="editor-banner notice notice--error reauth" onSubmit={onSubmit} aria-label="Log in again to save your changes" noValidate>
+      <p>
+        Your session has ended. Your latest edits are kept in this tab: log in again as <strong>{username}</strong> to
+        save them.
+      </p>
+      <div className="reauth__row">
+        <label htmlFor={`${id}-password`}>Password</label>
+        <input
+          id={`${id}-password`}
+          className="input"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <button type="submit" className="button button--primary" disabled={pending}>
+          {pending ? 'Logging in…' : 'Log in'}
+        </button>
+        <button type="button" className="button" onClick={onDiscard} disabled={pending}>
+          Leave without saving
+        </button>
+      </div>
+      {error && (
+        <p className="field__error" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
   )
 }

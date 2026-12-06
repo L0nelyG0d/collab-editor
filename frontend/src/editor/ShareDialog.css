@@ -1,0 +1,86 @@
+.share__invite {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 18px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.share__field {
+  flex: 1 1 180px;
+}
+
+.share__role-field {
+  flex: 0 0 auto;
+}
+
+.share__select {
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #8592a3;
+  border-radius: var(--radius-control);
+  background: var(--page);
+}
+
+.share__controls .share__select {
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: 14px;
+}
+
+.share__submit {
+  min-height: 44px;
+}
+
+.share__error {
+  margin: 4px 0 8px;
+}
+
+.share__quiet,
+.share__load-error {
+  color: var(--ink-soft);
+  margin: 8px 0;
+}
+
+.share__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.share__person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 0;
+  border-bottom: 1px solid #e6eaef;
+}
+
+.share__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.share__you,
+.share__role {
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.share__controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.share__leave {
+  margin-top: 18px;
+}
+
+.share__confirm {
+  margin-top: 18px;
+}
