@@ -176,9 +176,17 @@ func (s *Server) renameDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.DB.QueryRow(r.Context(),
-		`UPDATE documents SET title = $2, updated_at = now() WHERE id = $1::uuid RETURNING updated_at`,
-		d.ID, title).Scan(&d.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) { // deleted meanwhile
+		`UPDATE documents SET title = $2, updated_at = now()
+		WHERE id = $1::uuid AND (owner_id = $3 OR EXISTS (
+			SELECT 1 FROM doc_members WHERE doc_id = $1::uuid AND user_id = $3 AND role = 'editor'))
+		RETURNING updated_at`,
+		d.ID, title, userFrom(r.Context()).ID).Scan(&d.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Deleted, or the caller lost the right to edit since the check above.
+		if _, err := documentFor(r.Context(), s.DB, d.ID, userFrom(r.Context()).ID); err == nil {
+			writeError(w, http.StatusForbidden, "viewers cannot rename a document")
+			return
+		}
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
