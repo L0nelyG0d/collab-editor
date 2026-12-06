@@ -7,6 +7,8 @@
 #   1. the Makefile builds TEST_DATABASE_URL from PGTEST_PORT
 #   2. scripts/testdb.sh starts a cluster from such a deep checkout
 #   3. scripts/dev.sh hands a non-default PORT to the frontend as API_PROXY_TARGET
+#   4. scripts/compose-env.sh creates a private .env once and keeps it
+#   5. docker-compose.yml is valid and refuses to start without the secrets
 # It uses its own port (TEST_SCRIPTS_PGPORT, default 54339) and stops its
 # cluster at the end; the developer cluster on 54330 is not touched.
 set -euo pipefail
@@ -29,7 +31,7 @@ fail() {
 	exit 1
 }
 
-cp -R "$ROOT/Makefile" "$ROOT/scripts" "$ROOT/backend" "$deep/"
+cp -R "$ROOT/Makefile" "$ROOT/scripts" "$ROOT/backend" "$ROOT/docker-compose.yml" "$deep/"
 sock="$deep/.pgtest/.s.PGSQL.$DBPORT"
 [ "${#sock}" -gt 103 ] || fail "test directory not deep enough (${#sock} bytes)"
 
@@ -55,3 +57,28 @@ PGTEST_PORT="$DBPORT" PORT="$APPPORT" JWT_SECRET="test-scripts-only-secret-01234
 got="$(cat "$deep/frontend/proxy-target.txt" 2>/dev/null || true)"
 [ "$got" = "http://localhost:$APPPORT" ] || fail "dev.sh gave the frontend API_PROXY_TARGET='$got', want http://localhost:$APPPORT"
 echo "ok 3 - dev.sh passes PORT=$APPPORT to the frontend proxy"
+
+# 4. compose-env.sh: random secrets, mode 600, idempotent.
+env="$deep/.env"
+"$deep/scripts/compose-env.sh" >/dev/null
+first="$(cat "$env")"
+"$deep/scripts/compose-env.sh" >/dev/null
+[ "$(cat "$env")" = "$first" ] || fail "compose-env.sh changed an existing .env"
+grep -Eq '^JWT_SECRET=[0-9a-f]{64}$' "$env" || fail "no 32-byte JWT_SECRET in .env"
+grep -Eq '^POSTGRES_PASSWORD=[0-9a-f]{48}$' "$env" || fail "no POSTGRES_PASSWORD in .env"
+mode="$(stat -f %Lp "$env" 2>/dev/null || stat -c %a "$env")"
+[ "$mode" = "600" ] || fail ".env mode is $mode, want 600"
+echo "ok 4 - compose-env.sh creates a private .env once"
+
+# 5. The compose file parses, and without the secrets it refuses to run.
+if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
+	(cd "$deep" && docker compose config -q) || fail "docker compose config failed with .env"
+	mv "$env" "$env.bak"
+	if (cd "$deep" && docker compose config -q 2>/dev/null); then
+		fail "docker compose accepted a config without JWT_SECRET and POSTGRES_PASSWORD"
+	fi
+	mv "$env.bak" "$env"
+	echo "ok 5 - docker-compose.yml is valid and needs its secrets"
+else
+	echo "ok 5 # SKIP docker compose not installed"
+fi

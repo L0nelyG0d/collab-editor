@@ -1,0 +1,20 @@
+# Only sources go into the build context: no secrets, no local state.
+.git
+.github
+.env
+.env.*
+**/.env
+**/.env.*
+.pgtest
+bin
+**/node_modules
+**/dist
+_docs
+e2e
+scripts
+*.log
+.DS_Store
+.claude
+.playwright-mcp
+test-results
+playwright-report

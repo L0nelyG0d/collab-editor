@@ -6,6 +6,9 @@
 #   make dev     run the backend on PORT (default 8080) and the Vite dev server
 #   make testdb-stop / testdb-reset  stop or wipe the local cluster
 #   make test-scripts  test the scripts above (uses its own cluster on port 54339)
+#   make up / down     run the app image and PostgreSQL with docker compose
+#                      (.env with random secrets is created on first use)
+#   make image   build the container image collab-editor:local
 #
 # PGTEST_PORT (default 54330) moves the local cluster; the scripts and the test
 # database URL follow it.
@@ -15,7 +18,7 @@ PGTEST_PORT ?= 54330
 export PGTEST_PORT
 TEST_DATABASE_URL ?= postgres://test@localhost:$(PGTEST_PORT)/collab?sslmode=disable
 
-.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts dev
+.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts dev up down image
 
 setup:
 	cd backend && go mod download
@@ -46,3 +49,13 @@ test-scripts:
 
 dev:
 	scripts/dev.sh
+
+up:
+	scripts/compose-env.sh
+	docker compose up --build
+
+down:
+	docker compose down
+
+image:
+	docker build -t collab-editor:local .

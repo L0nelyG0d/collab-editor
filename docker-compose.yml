@@ -1,0 +1,39 @@
+# The app and PostgreSQL 16 for local use: `make up` (or `docker compose up
+# --build` after creating .env). Secrets come from the git-ignored .env,
+# which `scripts/compose-env.sh` fills with random values; nothing secret is
+# committed. The app listens on http://localhost:${APP_PORT:-8080}.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: collab
+      POSTGRES_DB: collab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (make up creates it)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U collab -d collab"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    # No published port: only the app reaches the database.
+
+  app:
+    build: .
+    image: collab-editor:local
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://collab:${POSTGRES_PASSWORD}@db:5432/collab?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (make up creates it)}
+      # Plain HTTP on localhost needs a cookie without Secure; set
+      # APP_ENV=production behind HTTPS.
+      APP_ENV: ${APP_ENV:-development}
+      PORT: "8080"
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
