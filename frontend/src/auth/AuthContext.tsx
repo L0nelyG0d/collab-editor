@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useServices } from '../services/ServicesContext'
 import type { Credentials, User } from '../services/types'
 
@@ -12,6 +12,12 @@ interface AuthContextValue {
   login(credentials: Credentials): Promise<void>
   register(credentials: Credentials): Promise<void>
   logout(): Promise<void>
+  /** True while the session has ended but the page is kept open because it holds unsaved edits. */
+  sessionEnded: boolean
+  /** A page with unsaved work registers here; returns the way to unregister. */
+  registerUnsavedGuard(hasUnsaved: () => boolean): () => void
+  /** Leave for the log in page after the person has seen that the session ended. */
+  confirmSessionEnded(): void
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -19,6 +25,20 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const { api, onSessionExpired } = useServices()
   const [state, setState] = useState<AuthState>({ status: 'loading' })
+  const [sessionEnded, setSessionEnded] = useState(false)
+  const guards = useRef(new Set<() => boolean>())
+
+  const registerUnsavedGuard = useCallback((hasUnsaved: () => boolean) => {
+    guards.current.add(hasUnsaved)
+    return () => {
+      guards.current.delete(hasUnsaved)
+    }
+  }, [])
+
+  const confirmSessionEnded = useCallback(() => {
+    setSessionEnded(false)
+    setState({ status: 'signed-out', expired: true })
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -39,6 +59,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       onSessionExpired(() => {
+        // Signing out would destroy the open document and the edits the server never got.
+        if ([...guards.current].some((hasUnsaved) => hasUnsaved())) {
+          setSessionEnded(true)
+          return
+        }
         setState((s) => (s.status === 'signed-in' ? { status: 'signed-out', expired: true } : s))
       }),
     [onSessionExpired],
@@ -47,6 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (c: Credentials) => {
       const user = await api.login(c)
+      setSessionEnded(false)
       setState({ status: 'signed-in', user })
     },
     [api],
@@ -65,7 +91,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ status: 'signed-out', expired: false })
   }, [api])
 
-  const value = useMemo(() => ({ state, login, register, logout }), [state, login, register, logout])
+  const value = useMemo(
+    () => ({ state, login, register, logout, sessionEnded, registerUnsavedGuard, confirmSessionEnded }),
+    [state, login, register, logout, sessionEnded, registerUnsavedGuard, confirmSessionEnded],
+  )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

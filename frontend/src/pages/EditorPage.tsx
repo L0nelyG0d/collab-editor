@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { useUser } from '../auth/AuthContext'
+import { useAuth, useUser } from '../auth/AuthContext'
 import { inkFor, type AwarenessUser } from '../collab/inks'
 import { useCollabSession, usePeers, useProviderState } from '../collab/useCollab'
 import { AppHeader } from '../components/AppHeader'
@@ -97,6 +97,12 @@ export function EditorPage() {
     }
   }, [provider, recheckAccess, leave])
 
+  const { sessionEnded, registerUnsavedGuard, confirmSessionEnded } = useAuth()
+  useEffect(() => {
+    if (!provider) return
+    return registerUnsavedGuard(() => provider.hasUnsavedChanges)
+  }, [provider, registerUnsavedGuard])
+
   // Closing the tab with unacked edits would lose them (local storage comes with offline support).
   useEffect(() => {
     if (!provider) return
@@ -128,6 +134,17 @@ export function EditorPage() {
           <p>{loadError}</p>
           <button type="button" className="button" onClick={() => navigate('/')}>
             Back to documents
+          </button>
+        </div>
+      )}
+      {sessionEnded && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>
+            Your session has ended and some edits have not reached the server. Copy your recent text if you need it,
+            then log in again.
+          </p>
+          <button type="button" className="button" onClick={confirmSessionEnded}>
+            Log in again
           </button>
         </div>
       )}

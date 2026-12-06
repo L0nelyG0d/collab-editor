@@ -150,6 +150,40 @@ describe('editor page', () => {
     expect(await screen.findByText('Back online.')).toBeInTheDocument()
   })
 
+  it('keeps the document when the session ends while edits are unsaved', async () => {
+    const { api, server, user } = setup('owner')
+    const box = await editorBox()
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+
+    act(() => server.closeAll(1006))
+    await waitFor(() => expect(status()).toHaveTextContent('Offline'))
+    await user.click(box)
+    await user.keyboard('typed offline')
+
+    api.expireSession()
+    await act(async () => {
+      await api.listDocuments().catch(() => undefined)
+    })
+    expect(await screen.findByText(/Your session has ended and some edits have not reached the server/)).toBeInTheDocument()
+    expect(await editorBox()).toHaveTextContent('typed offline')
+
+    await user.click(screen.getByRole('button', { name: 'Log in again' }))
+    expect(await screen.findByText(/session has ended/i)).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Text of “Launch plan”' })).not.toBeInTheDocument()
+  })
+
+  it('signs out at once when the session ends and nothing is unsaved', async () => {
+    const { api } = setup('owner')
+    await editorBox()
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    api.expireSession()
+    await act(async () => {
+      await api.listDocuments().catch(() => undefined)
+    })
+    expect(await screen.findByText(/session has ended/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Log in again' })).not.toBeInTheDocument()
+  })
+
   it('leaves for the dashboard when the document is deleted (4404)', async () => {
     const { server, api, docId } = setup('editor')
     await editorBox()
