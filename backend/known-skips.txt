@@ -48,3 +48,7 @@ TestCompactionFlow
 TestCompactionSurvivesRestart
 TestCompactionRequestMovesOn
 TestCompactionDefaultThreshold
+TestVersionsRequireAuth
+TestSaveVersion
+TestListVersions
+TestGetVersion

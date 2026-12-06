@@ -65,6 +65,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/documents/{id}/members", s.requireAuth(s.listMembers))
 	mux.HandleFunc("PUT /api/documents/{id}/members/{username}", s.requireAuth(s.setMember))
 	mux.HandleFunc("DELETE /api/documents/{id}/members/{username}", s.requireAuth(s.removeMember))
+	mux.HandleFunc("GET /api/documents/{id}/versions", s.requireAuth(s.listVersions))
+	mux.HandleFunc("POST /api/documents/{id}/versions", s.requireAuth(s.saveVersion))
+	mux.HandleFunc("GET /api/documents/{id}/versions/{versionId}", s.requireAuth(s.getVersion))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
@@ -116,10 +119,15 @@ func sameOrigin(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
-// decodeJSON reads the request body into v. On failure it writes 400 (or
-// 413 for an oversized body) and returns false.
+// decodeJSON reads the request body (at most maxJSONBody) into v. On
+// failure it writes 400 (or 413 for an oversized body) and returns false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
+	return decodeJSONLimit(w, r, v, maxJSONBody)
+}
+
+// decodeJSONLimit is decodeJSON with a body limit of limit bytes.
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
