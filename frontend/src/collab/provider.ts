@@ -407,6 +407,8 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     // The diff covers every local change so far; sendUpdate sets the flag again if it cannot send.
     this.unsentLocal = false
     if (!this.readOnly) this.sendOfflineDiff()
+    // A viewer cannot send, so edits made before losing the right to edit stay unsent; never call that saved.
+    else if (this.localDiff() !== null) this.unsentLocal = true
     if (!this.ws) return // stopped while sending (change too large)
     this.serverUpdates = []
     this.maybeCompact()
@@ -416,14 +418,20 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
 
   /** After SYNC_DONE, send whatever we have that the server's data lacks. */
   private sendOfflineDiff() {
+    const diff = this.localDiff()
+    if (diff !== null) this.sendUpdate(diff)
+  }
+
+  /** What this client has that the server's data lacks, or null when nothing. */
+  private localDiff(): Uint8Array | null {
     const server = new Y.Doc()
     try {
       for (const u of this.serverUpdates) Y.applyUpdate(server, u)
       const before = Y.snapshot(server)
       const diff = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(server))
       Y.applyUpdate(server, diff)
-      // Only send if it adds inserts or deletes the server does not have.
-      if (!Y.equalSnapshots(before, Y.snapshot(server))) this.sendUpdate(diff)
+      // Only counts if it adds inserts or deletes the server does not have.
+      return Y.equalSnapshots(before, Y.snapshot(server)) ? null : diff
     } finally {
       server.destroy()
     }

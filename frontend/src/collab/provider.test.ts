@@ -217,6 +217,14 @@ describe('CollabProvider: live updates and acks', () => {
     expect(updates(ws)).toHaveLength(0)
   })
 
+  it('does not call a viewer saved while edits from before the demotion never reached the server', () => {
+    const { sockets, doc, provider } = setup({ readOnly: true })
+    doc.getText('t').insert(0, 'x')
+    sync(sockets.last)
+    expect(provider.hasUnsavedChanges).toBe(true)
+    expect(provider.status).toBe('syncing')
+  })
+
   it('stops instead of sending a change over 1 MiB', () => {
     const { sockets, doc, stopped, timers, provider } = setup()
     sync(sockets.last)
