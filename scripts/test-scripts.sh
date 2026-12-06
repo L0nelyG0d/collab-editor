@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Tests for the developer scripts (`make test-scripts`).
+#
+# Copies the Makefile, scripts/ and backend/ into a temporary directory nested
+# deep enough that a PostgreSQL Unix socket inside it would pass the 103-byte
+# path limit of macOS, then checks:
+#   1. the Makefile builds TEST_DATABASE_URL from PGTEST_PORT
+#   2. scripts/testdb.sh starts a cluster from such a deep checkout
+#   3. scripts/dev.sh hands a non-default PORT to the frontend as API_PROXY_TARGET
+# It uses its own port (TEST_SCRIPTS_PGPORT, default 54339) and stops its
+# cluster at the end; the developer cluster on 54330 is not touched.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DBPORT="${TEST_SCRIPTS_PGPORT:-54339}"
+APPPORT="${TEST_SCRIPTS_APPPORT:-18321}"
+
+base="$(mktemp -d)"
+deep="$base/$(printf 'd%.0s' $(seq 1 50))/$(printf 'e%.0s' $(seq 1 50))/checkout"
+mkdir -p "$deep"
+cleanup() {
+	PGTEST_PORT="$DBPORT" "$deep/scripts/testdb.sh" stop >/dev/null 2>&1 || true
+	rm -rf "$base"
+}
+trap cleanup EXIT
+
+fail() {
+	echo "FAIL: $*" >&2
+	exit 1
+}
+
+cp -R "$ROOT/Makefile" "$ROOT/scripts" "$ROOT/backend" "$deep/"
+sock="$deep/.pgtest/.s.PGSQL.$DBPORT"
+[ "${#sock}" -gt 103 ] || fail "test directory not deep enough (${#sock} bytes)"
+
+# 1. The test database URL follows PGTEST_PORT.
+out="$(make -C "$deep" -n test-backend PGTEST_PORT="$DBPORT")"
+grep -q "localhost:$DBPORT/collab" <<<"$out" || fail "make test-backend ignores PGTEST_PORT: $out"
+echo "ok 1 - Makefile uses PGTEST_PORT"
+
+# 2. The cluster starts from a deep checkout.
+PGTEST_PORT="$DBPORT" "$deep/scripts/testdb.sh" start >/dev/null || fail "testdb.sh start failed in a deep checkout"
+PGTEST_PORT="$DBPORT" "$deep/scripts/testdb.sh" status >/dev/null || fail "testdb.sh status says stopped"
+echo "ok 2 - testdb.sh starts in a ${#deep}-byte deep checkout"
+
+# 3. dev.sh passes PORT on to the frontend proxy. The fake frontend records
+# API_PROXY_TARGET and exits, which makes dev.sh stop the backend too.
+mkdir -p "$deep/frontend"
+cat >"$deep/frontend/package.json" <<'EOF'
+{ "name": "fake-frontend", "private": true,
+  "scripts": { "dev": "node -e \"require('fs').writeFileSync('proxy-target.txt', process.env.API_PROXY_TARGET || '')\"" } }
+EOF
+PGTEST_PORT="$DBPORT" PORT="$APPPORT" JWT_SECRET="test-scripts-only-secret-0123456789abcdef" \
+	"$deep/scripts/dev.sh" >"$base/dev.log" 2>&1 || true
+got="$(cat "$deep/frontend/proxy-target.txt" 2>/dev/null || true)"
+[ "$got" = "http://localhost:$APPPORT" ] || fail "dev.sh gave the frontend API_PROXY_TARGET='$got', want http://localhost:$APPPORT"
+echo "ok 3 - dev.sh passes PORT=$APPPORT to the frontend proxy"

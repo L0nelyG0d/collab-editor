@@ -1,0 +1,94 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// doJSON performs a request against h and decodes the JSON body into a map.
+func doJSON(t *testing.T, h http.Handler, method, path string) (int, map[string]any) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%s %s: body %q is not JSON: %v", method, path, rec.Body.String(), err)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("%s %s: Content-Type = %q, want application/json", method, path, ct)
+	}
+	return rec.Code, body
+}
+
+func TestHealthzOK(t *testing.T) {
+	s := &Server{DB: testDB(t)}
+	code, body := doJSON(t, s.Handler(), "GET", "/healthz")
+	if code != http.StatusOK || body["status"] != "ok" {
+		t.Fatalf("GET /healthz = %d %v, want 200 {status: ok}", code, body)
+	}
+}
+
+func TestHealthzDatabaseDown(t *testing.T) {
+	t.Parallel()
+	// Port 1 on localhost has no PostgreSQL listening.
+	pool, err := pgxpool.New(context.Background(), "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	s := &Server{DB: pool}
+	code, body := doJSON(t, s.Handler(), "GET", "/healthz")
+	if code != http.StatusServiceUnavailable || body["error"] == nil {
+		t.Fatalf("GET /healthz = %d %v, want 503 with error", code, body)
+	}
+}
+
+func TestUnknownAPIPathIsJSON404(t *testing.T) {
+	t.Parallel()
+	s := &Server{}
+	code, body := doJSON(t, s.Handler(), "GET", "/api/nope")
+	if code != http.StatusNotFound || body["error"] != "not found" {
+		t.Fatalf("GET /api/nope = %d %v, want 404 not found", code, body)
+	}
+}
+
+func TestConfigFromEnv(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		env     map[string]string
+		want    config
+		wantErr bool
+	}{
+		{"defaults port", map[string]string{"DATABASE_URL": "postgres://x"}, config{Port: "8080", DatabaseURL: "postgres://x"}, false},
+		{"custom port", map[string]string{"DATABASE_URL": "postgres://x", "PORT": "9000"}, config{Port: "9000", DatabaseURL: "postgres://x"}, false},
+		{"database url required", map[string]string{}, config{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := configFromEnv(func(k string) string { return tt.env[k] })
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Fatalf("config = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestKnownSkipsListsDatabaseTests(t *testing.T) {
+	t.Parallel()
+	if !knownSkip(t, "TestHealthzOK") {
+		t.Fatal("TestHealthzOK should be listed in known-skips.txt")
+	}
+	if knownSkip(t, "TestConfigFromEnv") {
+		t.Fatal("TestConfigFromEnv is not a database test")
+	}
+}
