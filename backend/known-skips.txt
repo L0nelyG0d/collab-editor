@@ -44,3 +44,7 @@ TestSetMember
 TestRemoveMember
 TestRoleChangeClosesThatUsersSockets
 TestJoinRechecksRole
+TestCompactionFlow
+TestCompactionSurvivesRestart
+TestCompactionRequestMovesOn
+TestCompactionDefaultThreshold

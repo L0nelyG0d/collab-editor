@@ -22,13 +22,16 @@ const (
 	msgUpdate         byte = 2 // client: message id u32, update; server: seq u64, update
 	msgAck            byte = 3 // server: message id u32, seq u64
 	msgAwareness      byte = 4 // both: relayed, never stored
-	msgCompactRequest byte = 5 // server: seq u64 (compaction, a later task)
+	msgCompactRequest byte = 5 // server: seq u64
 	msgCompact        byte = 6 // client: seq u64, full state update
 )
 
 const (
 	maxFrame        = 1 << 20 // any frame but COMPACT
 	maxCompactFrame = 8 << 20
+	// compactAfter: more log rows than this after the snapshot and one
+	// writer is asked for a COMPACT.
+	compactAfter = 200
 
 	closeForbidden websocket.StatusCode = 4403 // write by a viewer, lost access
 	closeNotFound  websocket.StatusCode = 4404 // document deleted
@@ -53,6 +56,8 @@ type hub struct {
 	cancel context.CancelFunc
 	// onRoomClosed, if set, is called after a room stops (tests use it).
 	onRoomClosed func(docID string)
+	// compactAfter is the compaction threshold (compactAfter; tests lower it).
+	compactAfter int64
 
 	mu    sync.Mutex
 	rooms map[string]*room
@@ -60,7 +65,7 @@ type hub struct {
 
 func newHub(db *pgxpool.Pool) *hub {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &hub{db: db, ctx: ctx, cancel: cancel, rooms: map[string]*room{}}
+	return &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{}}
 }
 
 // room serialises everything that happens to one document: joins, updates,
@@ -77,6 +82,10 @@ type room struct {
 	// Owned by the room goroutine.
 	conns map[*syncConn]struct{}
 	gone  bool // the document was deleted
+	// asked is the connection with an unanswered COMPACT_REQUEST for
+	// askedSeq, or nil.
+	asked    *syncConn
+	askedSeq int64
 }
 
 // acquire returns the room of docID with one more reference, creating it
@@ -153,7 +162,7 @@ func (h *hub) closeConns(docID string, match func(*syncConn) bool, code websocke
 		for c := range rm.conns {
 			if match(c) {
 				c.closeWith(code, reason)
-				delete(rm.conns, c)
+				rm.drop(c)
 			}
 		}
 	})
@@ -178,7 +187,7 @@ func (h *hub) shutdown() {
 func (rm *room) closeAll(code websocket.StatusCode, reason string) {
 	for c := range rm.conns {
 		c.closeWith(code, reason)
-		delete(rm.conns, c)
+		rm.drop(c)
 	}
 }
 
@@ -254,11 +263,11 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	var seq int64
+	var seq, snapshotSeq int64
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx,
-			"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid RETURNING last_seq",
-			rm.id).Scan(&seq)
+			"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid RETURNING last_seq, snapshot_seq",
+			rm.id).Scan(&seq, &snapshotSeq)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		}
@@ -278,11 +287,62 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 		// reconnecting.
 		log.Printf("sync %s: store update: %v", rm.id, err)
 		c.closeWith(websocket.StatusInternalError, "internal error")
-		delete(rm.conns, c)
+		rm.drop(c)
 		return
 	}
 	c.send(ackFrame(msgID, uint64(seq)))
 	rm.broadcast(c, seqFrame(msgUpdate, uint64(seq), data))
+	rm.maybeAskCompact(c, seq, snapshotSeq)
+}
+
+// maybeAskCompact sends COMPACT_REQUEST for lastSeq to writer (the client
+// that just wrote, so a writer that is surely active) when more than
+// compactAfter rows follow the snapshot. Only one request is outstanding; if
+// it stays unanswered for another compactAfter rows, the current writer is
+// asked instead. Room goroutine only.
+func (rm *room) maybeAskCompact(writer *syncConn, lastSeq, snapshotSeq int64) {
+	limit := rm.hub.compactAfter
+	if lastSeq-snapshotSeq <= limit {
+		return
+	}
+	if rm.asked != nil {
+		if lastSeq-rm.askedSeq <= limit {
+			return
+		}
+		rm.asked.compactSeq = 0 // that request is withdrawn
+	}
+	rm.asked, rm.askedSeq = writer, lastSeq
+	writer.compactSeq = lastSeq
+	writer.send(seqFrame(msgCompactRequest, uint64(lastSeq), nil))
+}
+
+// compact stores state as the snapshot at seq and deletes the log rows up to
+// seq, in one transaction, but only when the server asked c for exactly this
+// seq; anything else is ignored. Room goroutine only.
+func (rm *room) compact(c *syncConn, seq int64, state []byte) {
+	if _, ok := rm.conns[c]; !ok || c.compactSeq == 0 || seq != c.compactSeq {
+		return
+	}
+	c.compactSeq = 0
+	if rm.asked == c {
+		rm.asked = nil
+	}
+	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
+			"UPDATE documents SET snapshot = $2, snapshot_seq = $3 WHERE id = $1::uuid AND snapshot_seq < $3",
+			rm.id, state, seq)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err // deleted, or already compacted further
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM doc_updates WHERE doc_id = $1::uuid AND seq <= $2", rm.id, seq)
+		return err
+	})
+	if err != nil {
+		// The log is intact; a later update asks again.
+		log.Printf("sync %s: compact at %d: %v", rm.id, seq, err)
+	}
 }
 
 // broadcast sends frame to every joined connection except from. Room
@@ -296,7 +356,16 @@ func (rm *room) broadcast(from *syncConn, frame []byte) {
 }
 
 // leave forgets c. Room goroutine only.
-func (rm *room) leave(c *syncConn) { delete(rm.conns, c) }
+func (rm *room) leave(c *syncConn) { rm.drop(c) }
+
+// drop removes c from the room and withdraws a compaction request it holds.
+// Room goroutine only.
+func (rm *room) drop(c *syncConn) {
+	delete(rm.conns, c)
+	if rm.asked == c {
+		rm.asked = nil
+	}
+}
 
 func seqFrame(typ byte, seq uint64, data []byte) []byte {
 	b := make([]byte, 9+len(data))
@@ -326,6 +395,9 @@ type syncConn struct {
 	userID   int64
 	role     string // at the handshake; join checks it is still current
 	canWrite bool
+	// compactSeq is the seq this connection was asked to compact at, or 0.
+	// Room goroutine only.
+	compactSeq int64
 
 	mu      sync.Mutex
 	queue   [][]byte
@@ -512,8 +584,9 @@ func (c *syncConn) readLoop(ctx context.Context, rm *room) (websocket.StatusCode
 			if len(data) < 10 {
 				return websocket.StatusProtocolError, "malformed COMPACT"
 			}
-			// The server has not requested compaction (a later task), and it
-			// accepts COMPACT only for a seq it asked for: ignore it.
+			seq := int64(binary.BigEndian.Uint64(data[1:9]))
+			state := data[9:]
+			rm.post(func() { rm.compact(c, seq, state) })
 		default:
 			return websocket.StatusProtocolError, "unknown message type"
 		}
