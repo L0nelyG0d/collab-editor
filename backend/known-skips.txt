@@ -2,3 +2,19 @@
 # name per line). A database test missing from this list fails when the
 # variable is unset. `make test` always provides the database.
 TestHealthzOK
+TestSchemaIsIdempotent
+TestRegister
+TestRegisterValidation
+TestRegisterPasswordLengthBounds
+TestSameOriginAllowed
+TestLogin
+TestLoginRateLimit
+TestLoginRateLimitPerIP
+TestRegisterRateLimit
+TestLogout
+TestMeRejectsBadSessions
+TestSessionExpiresAfterSevenDays
+TestSecureCookie
+TestLoginLimitPerIPv6Prefix
+TestLoginLimitPerUsernameAcrossAddresses
+TestSlowRequestBodyTimesOut

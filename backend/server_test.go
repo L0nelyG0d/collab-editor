@@ -59,15 +59,22 @@ func TestUnknownAPIPathIsJSON404(t *testing.T) {
 
 func TestConfigFromEnv(t *testing.T) {
 	t.Parallel()
+	const secret32 = "0123456789abcdef0123456789abcdef"
 	tests := []struct {
 		name    string
 		env     map[string]string
 		want    config
 		wantErr bool
 	}{
-		{"defaults port", map[string]string{"DATABASE_URL": "postgres://x"}, config{Port: "8080", DatabaseURL: "postgres://x"}, false},
-		{"custom port", map[string]string{"DATABASE_URL": "postgres://x", "PORT": "9000"}, config{Port: "9000", DatabaseURL: "postgres://x"}, false},
-		{"database url required", map[string]string{}, config{}, true},
+		{"defaults", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32},
+			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true}, false},
+		{"custom port, development", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "PORT": "9000", "APP_ENV": "development"},
+			config{Port: "9000", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: false}, false},
+		{"production keeps Secure", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "APP_ENV": "production"},
+			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true}, false},
+		{"database url required", map[string]string{"JWT_SECRET": secret32}, config{}, true},
+		{"jwt secret required", map[string]string{"DATABASE_URL": "postgres://x"}, config{}, true},
+		{"jwt secret too short", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32[:31]}, config{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
