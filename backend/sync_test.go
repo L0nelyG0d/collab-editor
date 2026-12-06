@@ -239,6 +239,35 @@ func TestSyncUpdateAckBroadcastAndJoin(t *testing.T) {
 	}
 }
 
+// A stored log larger than the live-update queue cap must still open, however
+// slowly the client starts reading.
+func TestSyncSlowJoinerGetsALargeLog(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	c, _ := env.registered()
+	id := c.createDoc("Big log")["id"].(string)
+	const rows = 72 // 72 MiB, more than syncMaxQueued
+	_, err := env.srv.DB.Exec(context.Background(), `
+		INSERT INTO doc_updates (doc_id, seq, data)
+		SELECT $1::uuid, g, convert_to(repeat('x', 1048576), 'UTF8') FROM generate_series(1, $2::int) g`, id, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = env.srv.DB.Exec(context.Background(),
+		`UPDATE documents SET last_seq = $2 WHERE id = $1::uuid`, id, rows); err != nil {
+		t.Fatal(err)
+	}
+	w, res, err := env.dial(c, id)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	time.Sleep(2 * time.Second) // read nothing while the server loads the log
+	states, last := w.readSync()
+	if len(states) != rows || last != rows {
+		t.Fatalf("got %d frames, last seq %d; want %d", len(states), last, rows)
+	}
+}
+
 func TestSyncSendsSnapshotThenLog(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

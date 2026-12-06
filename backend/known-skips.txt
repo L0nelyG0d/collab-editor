@@ -36,3 +36,4 @@ TestSyncDeleteClosesWith4404
 TestSyncUpdatesSurviveRestart
 TestSyncConcurrentWritersSeeOneOrder
 TestSyncRoomStopsWhenEmpty
+TestSyncSlowJoinerGetsALargeLog

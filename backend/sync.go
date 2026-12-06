@@ -37,7 +37,8 @@ const (
 	syncPingInterval = 30 * time.Second
 	syncDBTimeout    = 10 * time.Second
 	// syncMaxQueued bounds the bytes waiting to be written to one client; a
-	// client that falls further behind is dropped and resyncs on reconnect.
+	// client that falls further behind on live updates is dropped and resyncs
+	// on reconnect. The opening state is sent with sendBulk and not counted.
 	syncMaxQueued = 64 << 20
 )
 
@@ -181,7 +182,7 @@ func (rm *room) join(c *syncConn) {
 				return err
 			}
 			if snapshot != nil {
-				c.send(seqFrame(msgState, uint64(snapshotSeq), snapshot))
+				c.sendBulk(seqFrame(msgState, uint64(snapshotSeq), snapshot))
 			}
 			rows, err := tx.Query(ctx,
 				"SELECT seq, data FROM doc_updates WHERE doc_id = $1::uuid AND seq > $2 ORDER BY seq", rm.id, snapshotSeq)
@@ -191,13 +192,13 @@ func (rm *room) join(c *syncConn) {
 			var seq int64
 			var data []byte
 			_, err = pgx.ForEachRow(rows, []any{&seq, &data}, func() error {
-				c.send(seqFrame(msgState, uint64(seq), data))
+				c.sendBulk(seqFrame(msgState, uint64(seq), data))
 				return nil
 			})
 			if err != nil {
 				return err
 			}
-			c.send(seqFrame(msgSyncDone, uint64(lastSeq), nil))
+			c.sendBulk(seqFrame(msgSyncDone, uint64(lastSeq), nil))
 			return nil
 		})
 	switch {
@@ -325,6 +326,19 @@ func (c *syncConn) send(frame []byte) {
 	}
 	c.queue = append(c.queue, frame)
 	c.queued += len(frame)
+	c.signal()
+}
+
+// sendBulk queues a frame of the opening state. It is not counted against
+// syncMaxQueued: a slow client must still be able to open a large document,
+// and the log's size is bounded by compaction, not by how fast one reader is.
+func (c *syncConn) sendBulk(frame []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closing != nil || c.dead {
+		return
+	}
+	c.queue = append(c.queue, frame)
 	c.signal()
 }
 
