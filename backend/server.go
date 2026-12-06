@@ -31,6 +31,9 @@ type Server struct {
 	Now          func() time.Time // injectable clock
 	// BodyReadTimeout bounds reading a request body (408 when exceeded).
 	BodyReadTimeout time.Duration
+	// StaticDir, when set, holds the built frontend served for every GET
+	// outside /api and /healthz (see static.go).
+	StaticDir string
 
 	limiter *limiter
 	hub     *hub
@@ -68,6 +71,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/documents/{id}/versions", s.requireAuth(s.listVersions))
 	mux.HandleFunc("POST /api/documents/{id}/versions", s.requireAuth(s.saveVersion))
 	mux.HandleFunc("GET /api/documents/{id}/versions/{versionId}", s.requireAuth(s.getVersion))
+	if s.StaticDir != "" {
+		mux.Handle("/", staticHandler(s.StaticDir))
+	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

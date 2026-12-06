@@ -7,6 +7,11 @@
 //	JWT_SECRET    session signing key, at least 32 bytes (required)
 //	APP_ENV       "development" drops the Secure attribute of the session
 //	              cookie (plain-HTTP localhost); any other value keeps it
+//	STATIC_DIR    directory of the built frontend to serve (optional; the
+//	              container image sets it)
+//
+// "server healthcheck" exits 0 when GET /healthz on PORT answers 200; the
+// container image has no shell or curl, so its health check runs this.
 package main
 
 import (
@@ -31,6 +36,7 @@ type config struct {
 	DatabaseURL  string
 	JWTSecret    string
 	CookieSecure bool
+	StaticDir    string
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -39,6 +45,7 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		DatabaseURL:  getenv("DATABASE_URL"),
 		JWTSecret:    getenv("JWT_SECRET"),
 		CookieSecure: getenv("APP_ENV") != "development",
+		StaticDir:    getenv("STATIC_DIR"),
 	}
 	if c.Port == "" {
 		c.Port = "8080"
@@ -53,15 +60,45 @@ func configFromEnv(getenv func(string) string) (config, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		port := os.Getenv("PORT")
+		if port == "" {
+			port = "8080"
+		}
+		if err := healthcheck("http://" + net.JoinHostPort("127.0.0.1", port) + "/healthz"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// healthcheck returns nil when url answers 200 within five seconds.
+func healthcheck(url string) error {
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Get(url)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: %s answered %d", url, res.StatusCode)
+	}
+	return nil
 }
 
 func run() error {
 	cfg, err := configFromEnv(os.Getenv)
 	if err != nil {
 		return err
+	}
+	if cfg.StaticDir != "" {
+		if err := checkStaticDir(cfg.StaticDir); err != nil {
+			return fmt.Errorf("STATIC_DIR: %w", err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -80,6 +117,7 @@ func run() error {
 	}
 
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
+	srv.StaticDir = cfg.StaticDir
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),
 		Handler:           srv.Handler(),
