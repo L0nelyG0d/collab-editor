@@ -5,6 +5,8 @@
 | Q1 | Hosting for the live URL | Render free web service (Docker) + Neon Postgres, single instance | open, needed before task 11 applies anything |
 | Q2 | Visual style | `DESIGN.md`, from the frontend design skill (user decision 2026-12-05) | answered |
 | Q3 | Cursor identity: a member can pose as another in awareness data. A full fix means the server reads or stamps awareness, which changes the protocol | Server keeps relaying unread; the client validates colours and never lets remote data overwrite your own entry | open |
+| Q5 | Comment authors are written by the client, so a member can post a comment as someone else (same root as Q3: the server never reads Yjs) | Trusted editors; documented in the README limits | open |
+| Q6 | Behind a host's proxy every user shares one address for rate limits. Trusting a forwarding header must match the host chosen in Q1 | Connection address only | open, decide with Q1 |
 | Q4 | The server never decodes Yjs, so an editor can store a malformed update or a bad compaction and break a document for everyone | Keep the plan's design; editors are trusted | open |
 
 ## Implementation choices made by the team (no answer needed)
