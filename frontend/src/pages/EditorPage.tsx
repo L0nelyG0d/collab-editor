@@ -1,0 +1,189 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { useAuth, useUser } from '../auth/AuthContext'
+import { inkFor, type AwarenessUser } from '../collab/inks'
+import { useCollabSession, usePeers, useProviderState } from '../collab/useCollab'
+import { AppHeader } from '../components/AppHeader'
+import { CollabEditor } from '../editor/CollabEditor'
+import { People } from '../editor/People'
+import { SyncStatusLine } from '../editor/SyncStatusLine'
+import { ApiError } from '../services/http'
+import { describeError } from '../services/messages'
+import { useServices } from '../services/ServicesContext'
+import type { DocumentInfo } from '../services/types'
+import './EditorPage.css'
+
+/** Dashboard notice after leaving a document we can no longer open. */
+export interface LeaveNotice {
+  notice: string
+}
+
+export function EditorPage() {
+  const { id = '' } = useParams()
+  const { api, createSocket } = useServices()
+  const me = useUser()
+  const navigate = useNavigate()
+  const [doc, setDoc] = useState<DocumentInfo | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [accessError, setAccessError] = useState(false)
+
+  const leave = useCallback(
+    (notice: string) => navigate('/', { replace: true, state: { notice } satisfies LeaveNotice }),
+    [navigate],
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    setDoc(null)
+    setLoadError(null)
+    api.getDocument(id).then(
+      (d) => !cancelled && setDoc(d),
+      (err) => !cancelled && setLoadError(describeError(err, 'open')),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [api, id])
+
+  const readOnly = doc?.role === 'viewer'
+  const session = useCollabSession(doc ? doc.id : null, createSocket, readOnly)
+  const provider = session?.provider ?? null
+  const state = useProviderState(provider)
+  const user = useMemo<AwarenessUser>(() => ({ id: me.id, name: me.username, color: inkFor(me.id) }), [me.id, me.username])
+  const peers = usePeers(provider?.awareness ?? null, user)
+
+  // Ask the REST API what changed: our role, or whether we still have access at all.
+  const titleRef = useRef('')
+  titleRef.current = doc?.title ?? ''
+  const recheckAccess = useCallback(
+    async (thenReconnect: boolean) => {
+      try {
+        const fresh = await api.getDocument(id)
+        setDoc(fresh)
+        provider?.setReadOnly(fresh.role === 'viewer')
+        if (thenReconnect) provider?.reconnect()
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          leave(`You no longer have access to “${titleRef.current}”.`)
+        }
+        // 401 is handled globally (back to log in); network errors: the provider keeps retrying.
+      }
+    },
+    [api, id, provider, leave],
+  )
+
+  useEffect(() => {
+    if (!provider) return
+    let forbiddenInARow = 0
+    const onSynced = () => {
+      forbiddenInARow = 0
+    }
+    const onStopped = (reason: string) => {
+      // 4403 means our role changed: refetch it and reconnect. If the server
+      // keeps refusing a role the API grants, stop instead of looping.
+      if (reason === 'forbidden' && ++forbiddenInARow <= 2) void recheckAccess(true)
+      else if (reason === 'forbidden') setAccessError(true)
+      if (reason === 'deleted') leave(`“${titleRef.current}” was deleted by its owner.`)
+    }
+    // The upgrade was refused or the server is down: find out which.
+    const onConnectFailed = () => void recheckAccess(false)
+    provider.on('synced', onSynced)
+    provider.on('stopped', onStopped)
+    provider.on('connect-failed', onConnectFailed)
+    return () => {
+      provider.off('synced', onSynced)
+      provider.off('stopped', onStopped)
+      provider.off('connect-failed', onConnectFailed)
+    }
+  }, [provider, recheckAccess, leave])
+
+  const { sessionEnded, registerUnsavedGuard, confirmSessionEnded } = useAuth()
+  useEffect(() => {
+    if (!provider) return
+    return registerUnsavedGuard(() => provider.hasUnsavedChanges)
+  }, [provider, registerUnsavedGuard])
+
+  // Closing the tab with unacked edits would lose them (local storage comes with offline support).
+  useEffect(() => {
+    if (!provider) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (provider.hasUnsavedChanges) e.preventDefault()
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [provider])
+
+  const editable = !readOnly && state.everSynced && state.stopReason === null
+
+  return (
+    <div className="app editor-app">
+      <AppHeader>
+        <h1 className="editor-title" title={doc?.title}>
+          {doc?.title ?? (loadError ? 'Document' : 'Opening…')}
+        </h1>
+        {session && (
+          <div className="editor-meta">
+            <SyncStatusLine state={state} onRetry={() => provider?.reconnect()} />
+            <People peers={peers} />
+          </div>
+        )}
+      </AppHeader>
+
+      {loadError && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>{loadError}</p>
+          <button type="button" className="button" onClick={() => navigate('/')}>
+            Back to documents
+          </button>
+        </div>
+      )}
+      {sessionEnded && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>
+            Your session has ended and some edits have not reached the server. Copy your recent text if you need it,
+            then log in again.
+          </p>
+          <button type="button" className="button" onClick={confirmSessionEnded}>
+            Log in again
+          </button>
+        </div>
+      )}
+      {readOnly && <p className="editor-banner notice">You can read this document. Ask its owner if you need to edit it.</p>}
+      {state.stopReason === 'too-large' && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>
+            Your last change is too large to save (the limit is 1 MiB per change). Undo it with Ctrl+Z (⌘Z on a Mac),
+            then try again.
+          </p>
+          <button type="button" className="button" onClick={() => provider?.reconnect()}>
+            Try again
+          </button>
+        </div>
+      )}
+      {accessError && state.stopReason === 'forbidden' && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>The server refused this connection although you have access. Reload the page to try again.</p>
+          <button type="button" className="button" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </div>
+      )}
+      {state.stopReason === 'protocol-error' && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>The server could not read a message from this page. Reload the page to keep editing.</p>
+          <button type="button" className="button" onClick={() => window.location.reload()}>
+            Reload page
+          </button>
+        </div>
+      )}
+
+      <main className="desk">
+        {session && doc ? (
+          <CollabEditor session={session} user={user} editable={editable} title={doc.title} />
+        ) : (
+          !loadError && <p className="desk__loading">Opening document…</p>
+        )}
+      </main>
+    </div>
+  )
+}

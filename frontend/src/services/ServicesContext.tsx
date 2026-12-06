@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react'
+import type { WebSocketFactory } from '../collab/provider'
 import { createHttpApi, type ApiService } from './api'
 
 type Listener = () => void
@@ -8,6 +9,8 @@ export interface Services {
   api: ApiService
   /** Subscribe to "the session expired" (a 401 on an authenticated call). Returns an unsubscribe function. */
   onSessionExpired(listener: Listener): () => void
+  /** Opens a sync WebSocket (GET /api/documents/{id}/ws); see documentSocketUrl. */
+  createSocket: WebSocketFactory
 }
 
 export function createBrowserServices(): Services {
@@ -19,6 +22,7 @@ export function createBrowserServices(): Services {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    createSocket: (url) => new WebSocket(url),
   }
 }
 

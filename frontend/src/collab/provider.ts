@@ -1,0 +1,547 @@
+import { ObservableV2 } from 'lib0/observable'
+import * as Y from 'yjs'
+import {
+  applyAwarenessUpdate,
+  Awareness,
+  encodeAwarenessUpdate,
+  removeAwarenessStates,
+} from 'y-protocols/awareness'
+import {
+  CloseCode,
+  decodeServerMessage,
+  encodeClientMessage,
+  MAX_COMPACT_FRAME_BYTES,
+  MAX_FRAME_BYTES,
+  MsgType,
+  type ClientMessage,
+  type ServerMessage,
+} from './protocol'
+
+/**
+ * What the status line shows.
+ * - offline: no live connection; local edits are kept and sent on reconnect
+ * - syncing: connecting for the first time, catching up, or waiting for acks
+ * - saved: every local change has been acked by the server
+ */
+export type SyncStatus = 'offline' | 'syncing' | 'saved'
+
+/** Why the provider stopped reconnecting on its own; call reconnect() to try again. */
+export type StopReason =
+  | 'forbidden' // 4403: viewer wrote, or the role changed or was removed
+  | 'deleted' // 4404: the document was deleted
+  | 'too-large' // 1009, or a local change over the frame limit
+  | 'protocol-error' // 1002: the server could not parse a frame
+
+/** The subset of the browser WebSocket the provider uses. */
+export interface WebSocketLike {
+  binaryType: BinaryType
+  readonly readyState: number
+  onopen: ((ev: Event) => void) | null
+  onmessage: ((ev: MessageEvent) => void) | null
+  onclose: ((ev: CloseEvent) => void) | null
+  onerror: ((ev: Event) => void) | null
+  send(data: Uint8Array<ArrayBuffer>): void
+  close(code?: number, reason?: string): void
+}
+
+export type WebSocketFactory = (url: string) => WebSocketLike
+
+export interface Timers {
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export interface CollabProviderOptions {
+  /** ws:// or wss:// URL of /api/documents/{id}/ws. */
+  url: string
+  doc: Y.Doc
+  /** Viewers never send UPDATE or COMPACT (the server would close with 4403). */
+  readOnly?: boolean
+  createSocket?: WebSocketFactory
+  timers?: Timers
+  /** Returns [0, 1); used for backoff jitter. */
+  random?: () => number
+  /** Reconnect delays: base * 2^attempt, capped, with jitter. */
+  backoff?: { baseMs: number; maxMs: number }
+  /** Where to listen for online/offline/beforeunload; null to skip. */
+  windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
+  /** Start connecting immediately (default true). */
+  connect?: boolean
+}
+
+// A type alias (not an interface) so it satisfies ObservableV2's indexable constraint.
+export type CollabProviderEvents = {
+  status: (status: SyncStatus) => void
+  /** The first SYNC_DONE of each connection, after the offline diff was sent. */
+  synced: () => void
+  stopped: (reason: StopReason) => void
+  /** The socket closed before it opened (server unreachable, or the upgrade was refused: 401/403/404). */
+  'connect-failed': () => void
+}
+
+const OPEN = 1
+const DEFAULT_BACKOFF = { baseMs: 500, maxMs: 30_000 }
+
+/**
+ * Yjs provider for the collab-editor sync protocol (_docs/plan.md).
+ *
+ * Lifecycle of one connection: open -> STATE* -> SYNC_DONE -> send what the
+ * server lacks (offline edits) as one UPDATE -> live UPDATE/ACK/AWARENESS.
+ * Any drop clears the per-connection state; the next SYNC_DONE diff covers
+ * edits that were never acked.
+ */
+export class CollabProvider extends ObservableV2<CollabProviderEvents> {
+  readonly doc: Y.Doc
+  readonly awareness: Awareness
+  readonly url: string
+
+  private readOnly: boolean
+  private readonly createSocket: WebSocketFactory
+  private readonly timers: Timers
+  private readonly random: () => number
+  private readonly backoff: { baseMs: number; maxMs: number }
+  private readonly windowTarget: CollabProviderOptions['windowTarget']
+
+  private ws: WebSocketLike | null = null
+  private opened = false
+  private everOpened = false
+  private synced = false
+  /** STATE (and early UPDATE) payloads of the current connection, to know what the server has. */
+  private serverUpdates: Uint8Array[] = []
+  /** Highest server seq this client has applied or had acked. */
+  private knownSeq = 0
+  private nextMessageId = 1
+  private pending = new Set<number>()
+  /** Local changes made while no synced connection existed. */
+  private unsentLocal = false
+  private deferredCompactSeq: number | null = null
+  private wantConnection = false
+  private attempt = 0
+  private retryHandle: unknown = null
+  private stoppedReason: StopReason | null = null
+  private lastStatusKey = ''
+  private destroyed = false
+  /** Our own awareness state as we last set it; restored if a remote update overwrites it. */
+  private ownAwareness: Record<string, unknown> | null = null
+
+  constructor(options: CollabProviderOptions) {
+    super()
+    this.doc = options.doc
+    this.url = options.url
+    this.readOnly = options.readOnly ?? false
+    this.createSocket = options.createSocket ?? ((url) => new WebSocket(url))
+    this.timers = options.timers ?? {
+      setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+      clearTimeout: (h) => globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),
+    }
+    this.random = options.random ?? Math.random
+    this.backoff = options.backoff ?? DEFAULT_BACKOFF
+    this.windowTarget = options.windowTarget === undefined ? (typeof window === 'undefined' ? null : window) : options.windowTarget
+    this.awareness = new Awareness(this.doc)
+
+    this.doc.on('update', this.onDocUpdate)
+    this.awareness.on('update', this.onAwarenessUpdate)
+    this.windowTarget?.addEventListener('online', this.onOnline)
+    this.windowTarget?.addEventListener('offline', this.onOffline)
+    this.windowTarget?.addEventListener('beforeunload', this.onUnload)
+
+    if (options.connect !== false) this.connect()
+  }
+
+  // ---- public API ----
+
+  get status(): SyncStatus {
+    if (this.synced && this.opened) return this.pending.size === 0 && !this.unsentLocal ? 'saved' : 'syncing'
+    if (this.opened) return 'syncing'
+    // Still on the very first attempt: say syncing rather than alarm people with "offline".
+    if (this.wantConnection && !this.everOpened && this.attempt === 0 && this.stoppedReason === null) return 'syncing'
+    return 'offline'
+  }
+
+  /** True when some local change has not been acked by the server yet. */
+  get hasUnsavedChanges(): boolean {
+    return this.pending.size > 0 || this.unsentLocal
+  }
+
+  get stopReason(): StopReason | null {
+    return this.stoppedReason
+  }
+
+  get isSynced(): boolean {
+    return this.synced
+  }
+
+  setReadOnly(readOnly: boolean) {
+    this.readOnly = readOnly
+  }
+
+  connect() {
+    if (this.destroyed) return
+    this.wantConnection = true
+    this.stoppedReason = null
+    this.cancelRetry()
+    if (this.ws) return
+    this.open()
+  }
+
+  /** Reconnect now, forgetting backoff and any stop reason. */
+  reconnect() {
+    this.attempt = 0
+    this.closeSocket()
+    this.connect()
+    this.emitStatus()
+  }
+
+  disconnect() {
+    this.wantConnection = false
+    this.cancelRetry()
+    this.sendOwnAwarenessRemoval()
+    this.closeSocket()
+    this.emitStatus()
+  }
+
+  override destroy() {
+    if (this.destroyed) return
+    this.disconnect()
+    this.destroyed = true
+    this.doc.off('update', this.onDocUpdate)
+    this.awareness.off('update', this.onAwarenessUpdate)
+    this.windowTarget?.removeEventListener('online', this.onOnline)
+    this.windowTarget?.removeEventListener('offline', this.onOffline)
+    this.windowTarget?.removeEventListener('beforeunload', this.onUnload)
+    this.awareness.destroy()
+    super.destroy()
+  }
+
+  // ---- connection ----
+
+  private open() {
+    const ws = this.createSocket(this.url)
+    ws.binaryType = 'arraybuffer'
+    this.ws = ws
+    this.opened = false
+    this.synced = false
+    this.serverUpdates = []
+
+    ws.onopen = () => {
+      if (this.ws !== ws) return
+      this.opened = true
+      this.everOpened = true
+      // Introduce ourselves; the server relays awareness to the room.
+      if (this.awareness.getLocalState() !== null) {
+        this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) })
+      }
+      this.emitStatus()
+    }
+    ws.onmessage = (ev: MessageEvent) => {
+      if (this.ws !== ws) return
+      if (!(ev.data instanceof ArrayBuffer)) return this.failProtocol()
+      let msg: ServerMessage
+      try {
+        msg = decodeServerMessage(ev.data)
+      } catch {
+        return this.failProtocol()
+      }
+      this.handleMessage(msg)
+    }
+    ws.onclose = (ev: CloseEvent) => {
+      if (this.ws !== ws) return
+      this.handleClose(ev.code)
+    }
+    ws.onerror = () => {
+      // A close event always follows; handle everything there.
+    }
+    this.emitStatus()
+  }
+
+  private handleClose(code: number) {
+    const wasOpened = this.opened
+    this.detachSocket()
+
+    // Remote cursors are stale once we stop hearing from the room.
+    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID)
+    if (others.length > 0) removeAwarenessStates(this.awareness, others, this)
+
+    const stop: StopReason | null =
+      code === CloseCode.FORBIDDEN
+        ? 'forbidden'
+        : code === CloseCode.DELETED
+          ? 'deleted'
+          : code === CloseCode.TOO_LARGE
+            ? 'too-large'
+            : code === CloseCode.PROTOCOL_ERROR
+              ? 'protocol-error'
+              : null
+
+    if (stop) {
+      this.stop(stop)
+      return
+    }
+    if (!wasOpened) this.emit('connect-failed', [])
+    if (this.wantConnection) this.scheduleRetry()
+    this.emitStatus()
+  }
+
+  private stop(reason: StopReason) {
+    this.closeSocket()
+    this.wantConnection = false
+    this.cancelRetry()
+    this.stoppedReason = reason
+    this.emitStatus()
+    this.emit('stopped', [reason])
+  }
+
+  private scheduleRetry() {
+    this.cancelRetry()
+    const exp = Math.min(this.backoff.maxMs, this.backoff.baseMs * 2 ** this.attempt)
+    // Equal jitter: half fixed, half random, so a room does not reconnect in lockstep.
+    const delay = Math.round(exp / 2 + (exp / 2) * this.random())
+    this.attempt++
+    this.retryHandle = this.timers.setTimeout(() => {
+      this.retryHandle = null
+      if (this.wantConnection && !this.ws) this.open()
+    }, delay)
+  }
+
+  private cancelRetry() {
+    if (this.retryHandle !== null) {
+      this.timers.clearTimeout(this.retryHandle)
+      this.retryHandle = null
+    }
+  }
+
+  /** Drops the socket and the per-connection state, without triggering a retry. */
+  private closeSocket() {
+    const ws = this.ws
+    if (!ws) return
+    this.detachSocket()
+    try {
+      ws.close(CloseCode.NORMAL)
+    } catch {
+      // Already closing.
+    }
+  }
+
+  private detachSocket() {
+    const ws = this.ws
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+    }
+    this.ws = null
+    this.opened = false
+    this.synced = false
+    this.serverUpdates = []
+    this.deferredCompactSeq = null
+    // Unacked updates may or may not have been committed; the next SYNC_DONE diff settles it.
+    if (this.pending.size > 0) this.unsentLocal = true
+    this.pending.clear()
+  }
+
+  private failProtocol() {
+    // A frame we cannot parse: start over with a fresh connection.
+    this.closeSocket()
+    if (this.wantConnection) this.scheduleRetry()
+    this.emitStatus()
+  }
+
+  private send(msg: ClientMessage): boolean {
+    const ws = this.ws
+    if (!ws || ws.readyState !== OPEN) return false
+    ws.send(encodeClientMessage(msg))
+    return true
+  }
+
+  // ---- incoming ----
+
+  private handleMessage(msg: ServerMessage) {
+    switch (msg.type) {
+      case MsgType.STATE:
+        if (this.synced) return this.failProtocol()
+        Y.applyUpdate(this.doc, msg.update, this)
+        this.serverUpdates.push(msg.update)
+        this.advanceSeq(msg.seq)
+        return
+      case MsgType.SYNC_DONE:
+        if (this.synced) return this.failProtocol()
+        this.advanceSeq(msg.seq)
+        this.onSyncDone()
+        return
+      case MsgType.UPDATE:
+        Y.applyUpdate(this.doc, msg.update, this)
+        if (!this.synced) this.serverUpdates.push(msg.update)
+        this.advanceSeq(msg.seq)
+        return
+      case MsgType.ACK:
+        this.pending.delete(msg.messageId)
+        this.advanceSeq(msg.seq)
+        this.emitStatus()
+        return
+      case MsgType.AWARENESS:
+        try {
+          const known = new Set(this.awareness.getStates().keys())
+          applyAwarenessUpdate(this.awareness, msg.update, this)
+          // The server never stores awareness, so a client that just arrived
+          // knows nothing about us until we say so. Introduce ourselves once
+          // per newcomer; they already know us after that, so no echo loop.
+          const arrived = [...this.awareness.getStates().keys()].some(
+            (id) => id !== this.doc.clientID && !known.has(id),
+          )
+          if (arrived && this.awareness.getLocalState() !== null) {
+            this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) })
+          }
+        } catch {
+          // Another client's garbage must not take our connection down.
+        }
+        return
+      case MsgType.COMPACT_REQUEST:
+        if (this.readOnly) return
+        this.deferredCompactSeq = msg.seq
+        this.maybeCompact()
+        return
+    }
+  }
+
+  private onSyncDone() {
+    this.synced = true
+    this.attempt = 0
+    // The diff covers every local change so far; sendUpdate sets the flag again if it cannot send.
+    this.unsentLocal = false
+    if (!this.readOnly) this.sendOfflineDiff()
+    // A viewer cannot send, so edits made before losing the right to edit stay unsent; never call that saved.
+    else if (this.localDiff() !== null) this.unsentLocal = true
+    if (!this.ws) return // stopped while sending (change too large)
+    this.serverUpdates = []
+    this.maybeCompact()
+    this.emitStatus()
+    this.emit('synced', [])
+  }
+
+  /** After SYNC_DONE, send whatever we have that the server's data lacks. */
+  private sendOfflineDiff() {
+    const diff = this.localDiff()
+    if (diff !== null) this.sendUpdate(diff)
+  }
+
+  /** What this client has that the server's data lacks, or null when nothing. */
+  private localDiff(): Uint8Array | null {
+    const server = new Y.Doc()
+    try {
+      for (const u of this.serverUpdates) Y.applyUpdate(server, u)
+      const before = Y.snapshot(server)
+      const diff = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(server))
+      Y.applyUpdate(server, diff)
+      // Only counts if it adds inserts or deletes the server does not have.
+      return Y.equalSnapshots(before, Y.snapshot(server)) ? null : diff
+    } finally {
+      server.destroy()
+    }
+  }
+
+  private advanceSeq(seq: number) {
+    if (seq > this.knownSeq) this.knownSeq = seq
+    this.maybeCompact()
+  }
+
+  /**
+   * Answers a COMPACT_REQUEST once this client has every row up to the
+   * requested seq; otherwise rows the snapshot lacks would be deleted.
+   */
+  private maybeCompact() {
+    const seq = this.deferredCompactSeq
+    if (seq === null || !this.synced || this.knownSeq < seq || this.readOnly) return
+    this.deferredCompactSeq = null
+    const state = Y.encodeStateAsUpdate(this.doc)
+    if (1 + 8 + state.byteLength > MAX_COMPACT_FRAME_BYTES) return // the server keeps the log; nothing is lost
+    this.send({ type: MsgType.COMPACT, seq, update: state })
+  }
+
+  // ---- outgoing ----
+
+  private onDocUpdate = (update: Uint8Array, origin: unknown) => {
+    if (origin === this) return
+    if (this.readOnly) return
+    if (!this.synced || !this.opened) {
+      this.unsentLocal = true
+      this.emitStatus()
+      return
+    }
+    this.sendUpdate(update)
+  }
+
+  private sendUpdate(update: Uint8Array) {
+    if (1 + 4 + update.byteLength > MAX_FRAME_BYTES) {
+      // The server would close with 1009. Keep the edit locally and stop until the person undoes it.
+      this.unsentLocal = true
+      this.stop('too-large')
+      return
+    }
+    const messageId = this.nextMessageId
+    this.nextMessageId = this.nextMessageId >= 0xffffffff ? 1 : this.nextMessageId + 1
+    // Record before sending so an ACK can never arrive for an unknown id.
+    this.pending.add(messageId)
+    if (!this.send({ type: MsgType.UPDATE, messageId, update })) {
+      this.pending.delete(messageId)
+      this.unsentLocal = true
+    }
+    this.emitStatus()
+  }
+
+  private onAwarenessUpdate = (
+    { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
+    origin: unknown,
+  ) => {
+    const me = this.doc.clientID
+    if (origin === this) {
+      // A remote update must never replace our own entry (y-protocols applies
+      // a newer clock for any client id). Put ours back, which also tells the room.
+      if ((added.includes(me) || updated.includes(me)) && this.ownAwareness !== null) {
+        this.awareness.setLocalState(this.ownAwareness)
+      }
+      return
+    }
+    if (added.includes(me) || updated.includes(me)) this.ownAwareness = this.awareness.getLocalState()
+    const changed = added.concat(updated, removed)
+    if (changed.length === 0 || !this.opened) return
+    this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, changed) })
+  }
+
+  private sendOwnAwarenessRemoval() {
+    if (this.opened && this.awareness.getLocalState() !== null) {
+      removeAwarenessStates(this.awareness, [this.doc.clientID], 'local')
+    }
+  }
+
+  private onOnline = () => {
+    if (!this.wantConnection || this.ws) return
+    this.attempt = 0
+    this.cancelRetry()
+    this.open()
+  }
+
+  private onOffline = () => {
+    // Browsers can keep a dead socket "open" for a long time; drop it and wait for "online".
+    if (!this.ws) return
+    this.closeSocket()
+    if (this.wantConnection) this.scheduleRetry()
+    this.emitStatus()
+  }
+
+  private onUnload = () => {
+    this.sendOwnAwarenessRemoval()
+  }
+
+  /** Emits 'status' when the status or "has unsaved changes" changes. */
+  private emitStatus() {
+    const status = this.status
+    const key = `${status}:${this.hasUnsavedChanges}:${this.stoppedReason}`
+    if (key === this.lastStatusKey) return
+    this.lastStatusKey = key
+    this.emit('status', [status])
+  }
+}
+
+/** The WebSocket URL for a document, on the page's own origin. */
+export function documentSocketUrl(docId: string, loc: Pick<Location, 'protocol' | 'host'> = window.location): string {
+  const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${scheme}//${loc.host}/api/documents/${encodeURIComponent(docId)}/ws`
+}

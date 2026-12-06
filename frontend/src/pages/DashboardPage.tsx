@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useUser } from '../auth/AuthContext'
 import { validateTitle } from '../auth/validation'
 import { AppHeader } from '../components/AppHeader'
@@ -20,6 +20,8 @@ export function sortNewestFirst(docs: DocumentInfo[]): DocumentInfo[] {
 
 export function DashboardPage() {
   const api = useApi()
+  // Set when the editor sends us back (document deleted or access removed).
+  const notice = (useLocation().state as { notice?: string } | null)?.notice
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [announcement, setAnnouncement] = useState('')
   const [creating, setCreating] = useState(false)
@@ -75,6 +77,12 @@ export function DashboardPage() {
               </button>
             )}
           </div>
+
+          {notice && (
+            <p className="notice" role="status">
+              {notice}
+            </p>
+          )}
 
           {creating && (
             <NewDocumentForm

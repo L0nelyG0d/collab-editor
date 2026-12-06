@@ -1,10 +1,12 @@
-import { useState, type ReactNode } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { AuthPage } from './pages/AuthPage'
 import { DashboardPage } from './pages/DashboardPage'
-import { DocumentPage } from './pages/DocumentPage'
 import { createBrowserServices, ServicesProvider, type Services } from './services/ServicesContext'
+
+// The editor brings TipTap and Yjs; load it only when a document is opened.
+const EditorPage = lazy(() => import('./pages/EditorPage').then((m) => ({ default: m.EditorPage })))
 
 export function App() {
   const [services] = useState(createBrowserServices)
@@ -32,7 +34,7 @@ function AppRoutes() {
       <Route path="/login" element={<SignedOutOnly><AuthPage mode="login" /></SignedOutOnly>} />
       <Route path="/register" element={<SignedOutOnly><AuthPage mode="register" /></SignedOutOnly>} />
       <Route path="/" element={<RequireAuth><DashboardPage /></RequireAuth>} />
-      <Route path="/d/:id" element={<RequireAuth><DocumentPage /></RequireAuth>} />
+      <Route path="/d/:id" element={<RequireAuth><Suspense fallback={<Loading />}><EditorPage /></Suspense></RequireAuth>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )

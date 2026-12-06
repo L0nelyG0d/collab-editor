@@ -1,7 +1,9 @@
+import type { WebSocketFactory } from '../collab/provider'
 import type { ApiService } from '../services/api'
 import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
 import type { Credentials, DocumentInfo, Role, User } from '../services/types'
+import { FakeWebSocket } from './fakeSync'
 
 interface StoredDoc {
   id: string
@@ -52,9 +54,11 @@ export class FakeApi implements ApiService {
     this.session = null
   }
 
-  services(): Services {
+  /** Services backed by this fake; sockets never open unless a factory is given. */
+  services(createSocket: WebSocketFactory = (url) => new FakeWebSocket(url)): Services {
     return {
       api: this,
+      createSocket,
       onSessionExpired: (l) => {
         this.expiredListeners.add(l)
         return () => this.expiredListeners.delete(l)
