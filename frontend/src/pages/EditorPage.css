@@ -142,3 +142,7 @@
   flex: 1 1 180px;
   min-height: 40px;
 }
+
+.editor-share {
+  flex-shrink: 0;
+}

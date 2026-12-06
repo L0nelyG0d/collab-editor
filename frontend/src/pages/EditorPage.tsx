@@ -6,6 +6,7 @@ import { useCollabSession, usePeers, useProviderState } from '../collab/useColla
 import { AppHeader } from '../components/AppHeader'
 import { CollabEditor } from '../editor/CollabEditor'
 import { People } from '../editor/People'
+import { ShareDialog } from '../editor/ShareDialog'
 import { SyncStatusLine } from '../editor/SyncStatusLine'
 import { ApiError } from '../services/http'
 import { describeError } from '../services/messages'
@@ -26,6 +27,7 @@ export function EditorPage() {
   const [doc, setDoc] = useState<DocumentInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [accessError, setAccessError] = useState(false)
+  const [sharing, setSharing] = useState(false)
 
   const leave = useCallback(
     (notice: string) => navigate('/', { replace: true, state: { notice } satisfies LeaveNotice }),
@@ -127,7 +129,20 @@ export function EditorPage() {
             <People peers={peers} />
           </div>
         )}
+        {doc && (
+          <button type="button" className="button editor-share" onClick={() => setSharing(true)}>
+            {doc.role === 'owner' ? 'Share' : 'People'}
+          </button>
+        )}
       </AppHeader>
+      {sharing && doc && (
+        <ShareDialog
+          doc={doc}
+          me={me.username}
+          onClose={() => setSharing(false)}
+          onLeft={() => leave(`You left “${doc.title}”.`)}
+        />
+      )}
 
       {loadError && (
         <div className="editor-banner notice notice--error" role="alert">

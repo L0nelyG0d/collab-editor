@@ -2,7 +2,7 @@ import type { WebSocketFactory } from '../collab/provider'
 import type { ApiService } from '../services/api'
 import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
-import type { Credentials, DocumentInfo, Role, User } from '../services/types'
+import type { Credentials, DocumentInfo, Member, MemberRole, Role, User } from '../services/types'
 import { FakeWebSocket } from './fakeSync'
 
 interface StoredDoc {
@@ -178,5 +178,33 @@ export class FakeApi implements ApiService {
     const { doc, role } = this.find(id)
     if (role !== 'owner') throw new ApiError(403, 'forbidden')
     this.docs.delete(doc.id)
+  }
+
+  async listMembers(id: string): Promise<Member[]> {
+    this.begin('listMembers', [id])
+    const { doc } = this.find(id)
+    const members = [...doc.members.entries()]
+      .map(([username, role]) => ({ username, role }) as Member)
+      .sort((a, b) => a.username.localeCompare(b.username))
+    return [{ username: doc.owner, role: 'owner' }, ...members]
+  }
+
+  async setMember(id: string, username: string, role: MemberRole): Promise<Member> {
+    this.begin('setMember', [id, username, role])
+    const { doc, role: mine } = this.find(id)
+    if (mine !== 'owner') throw new ApiError(403, 'only the owner can share a document')
+    if (role !== 'editor' && role !== 'viewer') throw new ApiError(400, 'role must be editor or viewer')
+    if (username === doc.owner) throw new ApiError(400, 'the owner already has full access')
+    if (!this.users.has(username)) throw new ApiError(404, 'user not found')
+    doc.members.set(username, role)
+    return { username, role }
+  }
+
+  async removeMember(id: string, username: string): Promise<void> {
+    this.begin('removeMember', [id, username])
+    const { doc, user, role } = this.find(id)
+    if (role !== 'owner' && username !== user) throw new ApiError(403, 'only the owner can remove other members')
+    if (username === doc.owner) throw new ApiError(403, 'the owner cannot be removed')
+    if (!doc.members.delete(username)) throw new ApiError(404, 'member not found')
   }
 }

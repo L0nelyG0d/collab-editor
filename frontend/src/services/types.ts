@@ -24,3 +24,11 @@ export interface Credentials {
   username: string
   password: string
 }
+
+export interface Member {
+  username: string
+  role: Role
+}
+
+/** A role the owner can give: the owner role itself is not transferable. */
+export type MemberRole = Exclude<Role, 'owner'>

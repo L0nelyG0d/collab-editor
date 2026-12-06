@@ -122,6 +122,33 @@ describe('createHttpApi requests', () => {
       reply: new Response(null, { status: 204 }),
       result: undefined,
     },
+    {
+      name: 'listMembers',
+      call: (api: ReturnType<typeof createHttpApi>) => api.listMembers('a1'),
+      method: 'GET',
+      url: '/api/documents/a1/members',
+      body: undefined,
+      reply: json(200, { members: [{ username: 'amara', role: 'owner' }, { username: 'tomas', role: 'editor' }] }),
+      result: [{ username: 'amara', role: 'owner' }, { username: 'tomas', role: 'editor' }],
+    },
+    {
+      name: 'setMember escapes the username',
+      call: (api: ReturnType<typeof createHttpApi>) => api.setMember('a1', 'to/mas', 'viewer'),
+      method: 'PUT',
+      url: '/api/documents/a1/members/to%2Fmas',
+      body: { role: 'viewer' },
+      reply: json(200, { username: 'to/mas', role: 'viewer' }),
+      result: { username: 'to/mas', role: 'viewer' },
+    },
+    {
+      name: 'removeMember',
+      call: (api: ReturnType<typeof createHttpApi>) => api.removeMember('a1', 'tomas'),
+      method: 'DELETE',
+      url: '/api/documents/a1/members/tomas',
+      body: undefined,
+      reply: new Response(null, { status: 204 }),
+      result: undefined,
+    },
   ])('$name', async ({ call, method, url, body, reply, result }) => {
     const { fetch, sent } = fakeFetch(() => reply)
     const api = createHttpApi({ fetch })

@@ -1,6 +1,6 @@
 import { ApiError } from './http'
 
-export type Action = 'login' | 'register' | 'logout' | 'list' | 'create' | 'rename' | 'delete' | 'open'
+export type Action = 'login' | 'register' | 'logout' | 'list' | 'create' | 'rename' | 'delete' | 'open' | 'share'
 
 /**
  * Turns an API failure into a sentence that says what happened and how to fix it.
