@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { offlineProfile } from '../lib/offlineProfile'
+import { ApiError } from '../services/http'
 import { useServices } from '../services/ServicesContext'
 import type { Credentials, User } from '../services/types'
 
@@ -23,7 +25,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { api, onSessionExpired } = useServices()
+  const { api, onSessionExpired, localStore } = useServices()
   const [state, setState] = useState<AuthState>({ status: 'loading' })
   const [sessionEnded, setSessionEnded] = useState(false)
   const guards = useRef(new Set<() => boolean>())
@@ -44,11 +46,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false
     api.me().then(
       (user) => {
+        if (user) offlineProfile.saveMe(user)
         if (!cancelled) setState(user ? { status: 'signed-in', user } : { status: 'signed-out', expired: false })
       },
-      () => {
-        // Server unreachable: treat as signed out; the login form reports errors on submit.
-        if (!cancelled) setState({ status: 'signed-out', expired: false })
+      (err) => {
+        // Server unreachable: whoever last used this device stays signed in
+        // offline, so their local documents open; otherwise show log in.
+        const cached = err instanceof ApiError && err.isNetworkError ? offlineProfile.loadMe() : null
+        if (!cancelled) setState(cached ? { status: 'signed-in', user: cached } : { status: 'signed-out', expired: false })
       },
     )
     return () => {
@@ -82,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (c: Credentials) => {
       const user = await api.login(c)
+      offlineProfile.saveMe(user)
       setSessionEnded(false)
       setState({ status: 'signed-in', user })
     },
@@ -91,6 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (c: Credentials) => {
       const user = await api.register(c)
+      offlineProfile.saveMe(user)
       setSessionEnded(false)
       setState({ status: 'signed-in', user })
     },
@@ -99,9 +106,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await api.logout()
+    // Local copies of documents stay on a device only while someone is signed in.
+    offlineProfile.clear()
+    await localStore.clearAll()
     setSessionEnded(false)
     setState({ status: 'signed-out', expired: false })
-  }, [api])
+  }, [api, localStore])
 
   const value = useMemo(
     () => ({ state, login, register, logout, sessionEnded, registerUnsavedGuard, confirmSessionEnded }),

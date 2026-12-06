@@ -1,4 +1,4 @@
-import { fromBase64, toBase64 } from 'lib0/buffer'
+import { fromBase64, toBase64 } from '../lib/base64'
 import { ApiError, createHttpClient, type HttpClientOptions } from './http'
 import type { Credentials, DocumentInfo, Member, MemberRole, User, Version, VersionWithState } from './types'
 

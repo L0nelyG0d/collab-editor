@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { isAwarenessUser } from './inks'
+import type { LocalDocStore } from './localStore'
 import { CollabProvider, documentSocketUrl, type StopReason, type SyncStatus, type WebSocketFactory } from './provider'
 
 export interface CollabSession {
@@ -9,32 +10,58 @@ export interface CollabSession {
   provider: CollabProvider
 }
 
+export interface LocalCopy {
+  /** The device's stored copy has been applied (or there was none). */
+  ready: boolean
+  /** It held content: the document can be edited before the first sync. */
+  hasContent: boolean
+}
+
 /**
- * Creates the Y.Doc and provider for one document and tears them down when
- * the document changes or the page unmounts. Returns null until created.
+ * Creates the Y.Doc, its local copy (IndexedDB) and the provider for one
+ * document, and tears them down when the document changes or the page
+ * unmounts. The local copy and the server sync start together; whichever
+ * finishes first fills the document, and Yjs merges the other.
  */
-export function useCollabSession(docId: string | null, createSocket: WebSocketFactory, readOnly: boolean) {
+export function useCollabSession(
+  docId: string | null,
+  userId: number,
+  createSocket: WebSocketFactory,
+  localStore: LocalDocStore,
+  readOnly: boolean,
+) {
   const [session, setSession] = useState<CollabSession | null>(null)
+  const [local, setLocal] = useState<LocalCopy>({ ready: false, hasContent: false })
 
   useEffect(() => {
     if (!docId) return
+    let alive = true
     const doc = new Y.Doc()
+    const copy = localStore.open(userId, docId, doc)
     const provider = new CollabProvider({ url: documentSocketUrl(docId), doc, readOnly, createSocket })
     setSession({ doc, provider })
+    const settle = () => {
+      // An empty document has a one-byte state vector.
+      if (alive) setLocal({ ready: true, hasContent: Y.encodeStateVector(doc).length > 1 })
+    }
+    copy.whenLoaded.then(settle, settle)
     return () => {
+      alive = false
       provider.destroy()
+      copy.destroy()
       doc.destroy()
       setSession(null)
+      setLocal({ ready: false, hasContent: false })
     }
     // readOnly is deliberately not a dependency: a role change is applied
     // below without rebuilding the document.
-  }, [docId, createSocket])
+  }, [docId, userId, createSocket, localStore])
 
   useEffect(() => {
     session?.provider.setReadOnly(readOnly)
   }, [session, readOnly])
 
-  return session
+  return { session, local }
 }
 
 export interface ProviderSnapshot {

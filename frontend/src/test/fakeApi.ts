@@ -4,6 +4,8 @@ import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
 import type { Credentials, DocumentInfo, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
 import { FakeWebSocket } from './fakeSync'
+import { MemoryDocStore } from './memoryDocStore'
+import type { LocalDocStore } from '../collab/localStore'
 
 interface StoredDoc {
   id: string
@@ -62,10 +64,11 @@ export class FakeApi implements ApiService {
   }
 
   /** Services backed by this fake; sockets never open unless a factory is given. */
-  services(createSocket: WebSocketFactory = (url) => new FakeWebSocket(url)): Services {
+  services(createSocket: WebSocketFactory = (url) => new FakeWebSocket(url), localStore: LocalDocStore = new MemoryDocStore()): Services {
     return {
       api: this,
       createSocket,
+      localStore,
       onSessionExpired: (l) => {
         this.expiredListeners.add(l)
         return () => this.expiredListeners.delete(l)
@@ -78,8 +81,12 @@ export class FakeApi implements ApiService {
     return new Date(this.clock).toISOString()
   }
 
+  /** While true every call fails like an unreachable server. */
+  offline = false
+
   private begin(method: keyof ApiService, args: unknown[]) {
     this.calls.push({ method, args })
+    if (this.offline) throw new ApiError(0, 'network error')
     const failure = this.failures.get(method)
     if (failure) {
       this.failures.delete(method)

@@ -1,13 +1,40 @@
 /// <reference types="vitest/config" />
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { VitePWA } from 'vite-plugin-pwa'
 import { apiProxy } from './vite.proxy.ts'
 
 export default defineConfig(({ mode }) => {
   // Read API_PROXY_TARGET from the shell or from frontend/.env(.local).
   const env = { ...loadEnv(mode, process.cwd(), ''), ...process.env }
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      // App shell for offline reloads (#12): the built files are precached and
+      // every page navigation falls back to index.html. The API and the sync
+      // socket are never cached: documents live in IndexedDB instead.
+      VitePWA({
+        registerType: 'autoUpdate',
+        injectRegister: 'auto',
+        includeAssets: ['favicon.svg'],
+        manifest: {
+          name: 'Collab editor',
+          short_name: 'Collab',
+          description: 'Write documents together, each in your own ink.',
+          theme_color: '#DDE3EA',
+          background_color: '#DDE3EA',
+          display: 'standalone',
+          start_url: '/',
+          icons: [{ src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }],
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/healthz/],
+          cleanupOutdatedCaches: true,
+        },
+      }),
+    ],
     server: { port: 5173, proxy: apiProxy(env) },
     build: {
       rolldownOptions: {
