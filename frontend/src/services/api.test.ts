@@ -149,6 +149,33 @@ describe('createHttpApi requests', () => {
       reply: new Response(null, { status: 204 }),
       result: undefined,
     },
+    {
+      name: 'listVersions',
+      call: (api: ReturnType<typeof createHttpApi>) => api.listVersions('a1'),
+      method: 'GET',
+      url: '/api/documents/a1/versions',
+      body: undefined,
+      reply: json(200, { versions: [{ id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z' }] }),
+      result: [{ id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z' }],
+    },
+    {
+      name: 'saveVersion sends the state as standard base64',
+      call: (api: ReturnType<typeof createHttpApi>) => api.saveVersion('a1', 'Draft', new Uint8Array([0, 1, 2, 250, 251, 255])),
+      method: 'POST',
+      url: '/api/documents/a1/versions',
+      body: { name: 'Draft', state: 'AAEC+vv/' },
+      reply: json(201, { id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z' }),
+      result: { id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z' },
+    },
+    {
+      name: 'getVersion decodes the state',
+      call: (api: ReturnType<typeof createHttpApi>) => api.getVersion('a1', 3),
+      method: 'GET',
+      url: '/api/documents/a1/versions/3',
+      body: undefined,
+      reply: json(200, { id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z', state: 'AAEC+vv/' }),
+      result: { id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z', state: new Uint8Array([0, 1, 2, 250, 251, 255]) },
+    },
   ])('$name', async ({ call, method, url, body, reply, result }) => {
     const { fetch, sent } = fakeFetch(() => reply)
     const api = createHttpApi({ fetch })

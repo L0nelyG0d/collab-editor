@@ -32,3 +32,18 @@ export interface Member {
 
 /** A role the owner can give: the owner role itself is not transferable. */
 export type MemberRole = Exclude<Role, 'owner'>
+
+/** A saved, named state of a document (without the state). */
+export interface Version {
+  id: number
+  name: string
+  /** Username of whoever saved it. */
+  author: string
+  /** ISO 8601 timestamp. */
+  createdAt: string
+}
+
+export interface VersionWithState extends Version {
+  /** A Yjs update holding the whole document at that moment. */
+  state: Uint8Array
+}

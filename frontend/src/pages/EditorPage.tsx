@@ -7,6 +7,12 @@ import { AppHeader } from '../components/AppHeader'
 import { CollabEditor } from '../editor/CollabEditor'
 import { People } from '../editor/People'
 import { ShareDialog } from '../editor/ShareDialog'
+import { VersionPreview } from '../editor/VersionPreview'
+import { VersionsPanel } from '../editor/VersionsPanel'
+import { docFromState, encodeDocState, restoreBody } from '../collab/versions'
+import { BODY_FIELD } from '../editor/CollabEditor'
+import type { VersionWithState } from '../services/types'
+import '../editor/SidePanel.css'
 import { SyncStatusLine } from '../editor/SyncStatusLine'
 import { ApiError } from '../services/http'
 import { describeError } from '../services/messages'
@@ -28,6 +34,9 @@ export function EditorPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [accessError, setAccessError] = useState(false)
   const [sharing, setSharing] = useState(false)
+  const [panel, setPanel] = useState<'versions' | null>(null)
+  const [preview, setPreview] = useState<VersionWithState | null>(null)
+  const [pageNotice, setPageNotice] = useState<{ text: string; error: boolean } | null>(null)
 
   const leave = useCallback(
     (notice: string) => navigate('/', { replace: true, state: { notice } satisfies LeaveNotice }),
@@ -117,6 +126,31 @@ export function EditorPage() {
 
   const editable = !readOnly && state.everSynced && state.stopReason === null
 
+  /** Keep the current text as a version, then apply the chosen one as a normal edit. */
+  async function restore(version: VersionWithState) {
+    if (!session || !doc) return
+    setPageNotice(null)
+    try {
+      docFromState(version.state).destroy()
+    } catch {
+      setPageNotice({ text: 'This version cannot be restored: its saved content is damaged.', error: true })
+      return
+    }
+    try {
+      await api.saveVersion(doc.id, `Before restoring “${version.name}”`, encodeDocState(session.doc))
+    } catch (err) {
+      setPageNotice({ text: `Nothing was restored: the current text could not be kept first. ${describeError(err, 'create')}`, error: true })
+      return
+    }
+    restoreBody(session.doc, version.state, BODY_FIELD)
+    setPreview(null)
+    setPanel(null)
+    setPageNotice({
+      text: `Restored “${version.name}”. The text it replaced is saved as “Before restoring “${version.name}””.`,
+      error: false,
+    })
+  }
+
   return (
     <div className="app editor-app">
       <AppHeader>
@@ -128,6 +162,17 @@ export function EditorPage() {
             <SyncStatusLine state={state} readOnly={readOnly} onRetry={() => provider?.reconnect()} />
             <People peers={peers} />
           </div>
+        )}
+        {doc && (
+          <button
+            type="button"
+            className="button editor-share"
+            aria-expanded={panel === 'versions'}
+            aria-controls="side-panel"
+            onClick={() => setPanel((p) => (p === 'versions' ? null : 'versions'))}
+          >
+            Versions
+          </button>
         )}
         {doc && (
           <button type="button" className="button editor-share" onClick={() => setSharing(true)}>
@@ -188,12 +233,35 @@ export function EditorPage() {
         </div>
       )}
 
+      {pageNotice && (
+        <p className={`editor-banner notice${pageNotice.error ? ' notice--error' : ''}`} role={pageNotice.error ? 'alert' : 'status'}>
+          {pageNotice.text}
+        </p>
+      )}
+
       <main className="desk">
-        {session && doc ? (
-          <CollabEditor session={session} user={user} editable={editable} title={doc.title} />
-        ) : (
-          !loadError && <p className="desk__loading">Opening document…</p>
-        )}
+        <div className={`desk__layout${panel ? ' desk__layout--panel' : ''}`}>
+          {session && doc ? (
+            preview ? (
+              <VersionPreview
+                version={preview}
+                canRestore={!readOnly}
+                onBack={() => setPreview(null)}
+                onRestore={() => void restore(preview)}
+              />
+            ) : (
+              <CollabEditor session={session} user={user} editable={editable} title={doc.title} />
+            )
+          ) : (
+            !loadError && <p className="desk__loading">Opening document…</p>
+          )}
+          {panel && session && doc && (
+            <aside id="side-panel" className="side-panel" aria-label="Versions">
+              <h2>Versions</h2>
+              <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly} onPreview={setPreview} />
+            </aside>
+          )}
+        </div>
       </main>
     </div>
   )
