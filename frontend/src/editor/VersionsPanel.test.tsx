@@ -92,4 +92,30 @@ describe('versions panel', () => {
     await screen.findByRole('textbox', { name: 'Preview of “First draft”' })
     expect(screen.queryByRole('button', { name: 'Restore this version' })).not.toBeInTheDocument()
   })
+
+  it.each([
+    ['truncated bytes', [255, 255, 1, 2, 3, 99]],
+    ['an unknown type reference', [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]],
+  ])('explains a version that cannot be shown (%s) and keeps the app working', async (_name, bytes) => {
+    const t = setupEditor('owner', 'Current text')
+    t.api.addVersion(t.docId, 'Broken', 'tomas', new Uint8Array(bytes))
+    const p = await openPanel(t.user)
+    await t.user.click(await within(p).findByRole('button', { name: 'Preview “Broken”' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('This version cannot be shown.')
+    expect(screen.queryByRole('button', { name: 'Restore this version' })).not.toBeInTheDocument()
+    await t.user.click(screen.getByRole('button', { name: 'Back to the document' }))
+    expect(await editorBox()).toHaveTextContent('Current text')
+  })
+
+  it('clears an earlier success message when an error appears', async () => {
+    const t = setupEditor('owner', 'x')
+    const p = await openPanel(t.user)
+    await t.user.type(within(p).getByLabelText('Version name'), 'First{Enter}')
+    await waitFor(() => expect(within(p).getByRole('status')).toHaveTextContent('Saved “First”.'))
+    t.api.failNext('saveVersion', 500)
+    await t.user.type(within(p).getByLabelText('Version name'), 'Second{Enter}')
+    expect(await within(p).findByRole('alert')).toBeInTheDocument()
+    expect(within(p).getByRole('status')).toHaveTextContent('')
+  })
 })

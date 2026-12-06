@@ -23,8 +23,17 @@ export function VersionsPanel({
   const id = useId()
   const [versions, setVersions] = useState<Version[] | null>(null)
   const [name, setName] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState('')
+  const [error, setErrorState] = useState<string | null>(null)
+  const [notice, setNoticeState] = useState('')
+  // One message at a time: a new error hides an old success, and the reverse.
+  const setError = (message: string | null) => {
+    setErrorState(message)
+    if (message) setNoticeState('')
+  }
+  const setNotice = (message: string) => {
+    setNoticeState(message)
+    if (message) setErrorState(null)
+  }
   const [pending, setPending] = useState(false)
 
   const load = useCallback(async () => {

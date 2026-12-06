@@ -1,6 +1,8 @@
 /* The sheet: margin column + page. The margin is the signature (DESIGN.md). */
 .sheet-row {
   position: relative;
+  /* Inside the desk grid, auto margins would shrink the page to its text. */
+  width: 100%;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr);
   max-width: calc(68ch + 44px + 2 * 72px);

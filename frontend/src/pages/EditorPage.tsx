@@ -9,7 +9,7 @@ import { People } from '../editor/People'
 import { ShareDialog } from '../editor/ShareDialog'
 import { VersionPreview } from '../editor/VersionPreview'
 import { VersionsPanel } from '../editor/VersionsPanel'
-import { encodeDocState, restoreBody } from '../collab/versions'
+import { docFromState, encodeDocState, restoreBody } from '../collab/versions'
 import { BODY_FIELD } from '../editor/CollabEditor'
 import type { VersionWithState } from '../services/types'
 import '../editor/SidePanel.css'
@@ -130,6 +130,12 @@ export function EditorPage() {
   async function restore(version: VersionWithState) {
     if (!session || !doc) return
     setPageNotice(null)
+    try {
+      docFromState(version.state).destroy()
+    } catch {
+      setPageNotice({ text: 'This version cannot be restored: its saved content is damaged.', error: true })
+      return
+    }
     try {
       await api.saveVersion(doc.id, `Before restoring “${version.name}”`, encodeDocState(session.doc))
     } catch (err) {
