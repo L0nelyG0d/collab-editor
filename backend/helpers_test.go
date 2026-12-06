@@ -53,6 +53,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	srv.Now = clock.Now
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
+	t.Cleanup(srv.Shutdown) // runs first: closes the WebSocket connections
 	return &testEnv{t: t, srv: srv, ts: ts, clock: clock}
 }
 

@@ -33,14 +33,20 @@ type Server struct {
 	BodyReadTimeout time.Duration
 
 	limiter *limiter
+	hub     *hub
 }
 
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
 	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout}
 	s.limiter = newLimiter(func() time.Time { return s.Now() })
+	s.hub = newHub(db)
 	return s
 }
+
+// Shutdown closes every sync connection (1001); HTTP shutdown does not
+// track hijacked WebSocket connections.
+func (s *Server) Shutdown() { s.hub.shutdown() }
 
 // Handler returns the HTTP routes of the API.
 func (s *Server) Handler() http.Handler {
@@ -55,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/documents/{id}", s.requireAuth(s.getDocument))
 	mux.HandleFunc("PATCH /api/documents/{id}", s.requireAuth(s.renameDocument))
 	mux.HandleFunc("DELETE /api/documents/{id}", s.requireAuth(s.deleteDocument))
+	mux.HandleFunc("GET /api/documents/{id}/ws", s.requireAuth(s.syncSocket))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

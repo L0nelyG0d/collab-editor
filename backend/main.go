@@ -85,6 +85,7 @@ func run() error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	httpSrv.RegisterOnShutdown(srv.Shutdown)
 	errc := make(chan error, 1)
 	go func() {
 		log.Printf("listening on %s", httpSrv.Addr)

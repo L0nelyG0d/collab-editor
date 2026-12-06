@@ -3,6 +3,7 @@ module github.com/L0nelyG0d/collab-editor/backend
 go 1.26.0
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/crypto v0.60.0
