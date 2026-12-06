@@ -38,6 +38,7 @@ export function EditorPage() {
   const [sharing, setSharing] = useState(false)
   const [panel, setPanel] = useState<'versions' | 'comments' | null>(null)
   const [editor, setEditor] = useState<Editor | null>(null)
+  const [incompatible, setIncompatible] = useState(false)
   const [preview, setPreview] = useState<VersionWithState | null>(null)
   const [pageNotice, setPageNotice] = useState<{ text: string; error: boolean } | null>(null)
 
@@ -127,7 +128,13 @@ export function EditorPage() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [provider])
 
-  const editable = !readOnly && state.everSynced && state.stopReason === null
+  const editable = !readOnly && !incompatible && state.everSynced && state.stopReason === null
+
+  /** A newer app wrote content we cannot show: stop syncing before anything is written back. */
+  const onIncompatible = useCallback(() => {
+    provider?.disconnect()
+    setIncompatible(true)
+  }, [provider])
 
   /** Keep the current text as a version, then apply the chosen one as a normal edit. */
   async function restore(version: VersionWithState) {
@@ -218,6 +225,14 @@ export function EditorPage() {
           onDiscard={confirmSessionEnded}
         />
       )}
+      {incompatible && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>This document was changed by a newer version of the app. Reload to continue.</p>
+          <button type="button" className="button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      )}
       {readOnly && <p className="editor-banner notice">You can read this document. Ask its owner if you need to edit it.</p>}
       {state.stopReason === 'too-large' && (
         <div className="editor-banner notice notice--error" role="alert">
@@ -259,12 +274,19 @@ export function EditorPage() {
             preview ? (
               <VersionPreview
                 version={preview}
-                canRestore={!readOnly}
+                canRestore={!readOnly && !incompatible}
                 onBack={() => setPreview(null)}
                 onRestore={() => void restore(preview)}
               />
             ) : (
-              <CollabEditor session={session} user={user} editable={editable} title={doc.title} onEditor={setEditor} />
+              <CollabEditor
+                session={session}
+                user={user}
+                editable={editable}
+                title={doc.title}
+                onEditor={setEditor}
+                onIncompatible={onIncompatible}
+              />
             )
           ) : (
             !loadError && <p className="desk__loading">Opening document…</p>
@@ -273,7 +295,7 @@ export function EditorPage() {
             <aside id="side-panel" className="side-panel" aria-label={panel === 'versions' ? 'Versions' : 'Comments'}>
               <h2>{panel === 'versions' ? 'Versions' : 'Comments'}</h2>
               {panel === 'versions' ? (
-                <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly} onPreview={setPreview} />
+                <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly && !incompatible} onPreview={setPreview} />
               ) : (
                 <CommentsPanel
                   doc={session.doc}

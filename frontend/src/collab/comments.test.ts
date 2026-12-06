@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
-import { addReply, COMMENTS_MAP, createThread, MAX_COMMENT_LENGTH, readThreads, resolveThread } from './comments'
+import { addReply, COMMENTS_MAP, createThread, MAX_COMMENT_LENGTH, MAX_THREAD_ID_LENGTH, readThreads, resolveThread } from './comments'
 
 const amara = { id: 1, name: 'amara' }
 const tomas = { id: 2, name: 'tomas' }
@@ -85,5 +85,14 @@ describe('comment threads in Y.Map "comments"', () => {
     const doc = new Y.Doc()
     expect(() => createThread(doc, { id: 't', quote: 'q', author: amara, text, now: '2026-12-06T10:00:00Z' })).toThrow()
     expect(doc.getMap(COMMENTS_MAP).size).toBe(0)
+  })
+
+  it('skips thread ids longer than the limit', () => {
+    const doc = new Y.Doc()
+    const now = '2026-12-06T10:00:00Z'
+    createThread(doc, { id: 'a'.repeat(MAX_THREAD_ID_LENGTH), quote: 'q', author: amara, text: 'kept', now })
+    createThread(doc, { id: 'b'.repeat(MAX_THREAD_ID_LENGTH + 1), quote: 'q', author: amara, text: 'dropped', now })
+    expect(MAX_THREAD_ID_LENGTH).toBe(64)
+    expect(readThreads(doc).map((t) => t.comments[0].text)).toEqual(['kept'])
   })
 })

@@ -28,6 +28,9 @@ function useThreads(doc: Y.Doc): Thread[] {
   return threads
 }
 
+/** Rendering stays fast even when someone floods the map with threads. */
+export const MAX_SHOWN_THREADS = 500
+
 interface Draft {
   threadId: string
   quote: string
@@ -115,16 +118,23 @@ export function CommentsPanel({
       )}
       {open.length === 0 && !draft && (
         <p className="side-quiet">
-          No comments yet.{canComment ? ' Select some text and choose Comment on selection to start a thread.' : ''}
+          {resolved.length > 0
+            ? 'No open comments.'
+            : `No comments yet.${canComment ? ' Select some text and choose Comment on selection to start a thread.' : ''}`}
         </p>
       )}
-      {open.map((t) => (
+      {open.length > MAX_SHOWN_THREADS && (
+        <p className="side-quiet">
+          Showing the first {MAX_SHOWN_THREADS} of {open.length} open threads.
+        </p>
+      )}
+      {open.slice(0, MAX_SHOWN_THREADS).map((t) => (
         <ThreadView key={t.id} thread={t} doc={doc} editor={editor} me={me} canComment={canComment} />
       ))}
       {resolved.length > 0 && (
         <details className="resolved">
           <summary>{resolved.length} resolved</summary>
-          {resolved.map((t) => (
+          {resolved.slice(0, MAX_SHOWN_THREADS).map((t) => (
             <ThreadView key={t.id} thread={t} doc={doc} editor={editor} me={me} canComment={false} />
           ))}
         </details>

@@ -20,9 +20,17 @@ interface Props {
   title: string
   /** Receives the TipTap editor once it exists (and null when it goes away). */
   onEditor?: (editor: Editor | null) => void
+  /**
+   * The shared document holds content this build's schema cannot show (a
+   * newer app wrote it). Syncing must stop: the collaboration layer would
+   * otherwise delete that content for everyone.
+   */
+  onIncompatible?: (error: Error) => void
 }
 
-export function CollabEditor({ session, user, editable, title, onEditor }: Props) {
+export function CollabEditor({ session, user, editable, title, onEditor, onIncompatible }: Props) {
+  const onIncompatibleRef = useRef(onIncompatible)
+  onIncompatibleRef.current = onIncompatible
   const { doc, provider } = session
   const pageRef = useRef<HTMLDivElement>(null)
 
@@ -42,6 +50,9 @@ export function CollabEditor({ session, user, editable, title, onEditor }: Props
       ],
       editable,
       shouldRerenderOnTransaction: false,
+      // Report content the schema cannot show instead of deleting it from the Yjs document.
+      enableContentCheck: true,
+      onContentError: ({ error }) => onIncompatibleRef.current?.(error),
       editorProps: {
         attributes: {
           class: 'doc-prose',

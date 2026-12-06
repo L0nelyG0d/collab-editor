@@ -1,6 +1,8 @@
 import { Mark, mergeAttributes, type Editor } from '@tiptap/react'
+import { MAX_THREAD_ID_LENGTH } from '../collab/comments'
 
-const isThreadId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 100
+
+const isThreadId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_THREAD_ID_LENGTH
 
 /**
  * Marks commented text with its thread id (plan.md: "a TipTap mark stores the

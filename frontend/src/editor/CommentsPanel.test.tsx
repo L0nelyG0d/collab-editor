@@ -90,4 +90,35 @@ describe('comments panel', () => {
     expect(within(thread).queryByRole('button', { name: 'Resolve' })).not.toBeInTheDocument()
     expect(t.server.storedDoc().getMap(COMMENTS_MAP).size).toBe(1)
   })
+
+  it('does not say "No comments yet" when every thread is resolved', async () => {
+    const t = setupEditor('owner', 'Hello world')
+    const { panel: p } = await open(t)
+    const remote = remoteClient(t.server, { id: t.tomas.id, name: 'tomas' })
+    await waitFor(() => expect(remote.provider.status).toBe('saved'))
+    act(() => {
+      createThread(remote.doc, { id: 'th1', quote: 'world', author: { id: t.tomas.id, name: 'tomas' }, text: 'Done', now: new Date().toISOString() })
+      remote.doc.getMap(COMMENTS_MAP).get('th1') && (remote.doc.getMap(COMMENTS_MAP).get('th1') as import('yjs').Map<unknown>).set('resolved', true)
+    })
+    expect(await within(p).findByText('1 resolved')).toBeInTheDocument()
+    expect(within(p).queryByText(/No comments yet/)).not.toBeInTheDocument()
+    expect(within(p).getByText('No open comments.')).toBeInTheDocument()
+  })
+
+  it('shows at most 500 open threads and says how many there are', async () => {
+    const t = setupEditor('viewer', 'Hello world')
+    const { panel: p } = await open(t)
+    const remote = remoteClient(t.server, { id: t.tomas.id, name: 'tomas' })
+    await waitFor(() => expect(remote.provider.status).toBe('saved'))
+    const start = Date.parse('2026-12-01T00:00:00Z')
+    act(() => {
+      remote.doc.transact(() => {
+        for (let i = 0; i < 502; i++) {
+          createThread(remote.doc, { id: `t${i}`, quote: 'q', author: { id: t.tomas.id, name: 'tomas' }, text: `n${i}`, now: new Date(start + i * 1000).toISOString() })
+        }
+      })
+    })
+    expect(await within(p).findByText('Showing the first 500 of 502 open threads.')).toBeInTheDocument()
+    expect(within(p).getAllByRole('article')).toHaveLength(500)
+  })
 })

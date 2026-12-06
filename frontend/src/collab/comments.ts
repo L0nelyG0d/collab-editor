@@ -10,6 +10,7 @@ import { isUserId } from './inks'
 export const COMMENTS_MAP = 'comments'
 export const MAX_COMMENT_LENGTH = 5000
 export const MAX_QUOTE_LENGTH = 300
+export const MAX_THREAD_ID_LENGTH = 64
 
 export interface CommentAuthor {
   id: number
@@ -97,7 +98,7 @@ function readComment(v: unknown): ThreadComment | null {
 export function readThreads(doc: Y.Doc): Thread[] {
   const out: Thread[] = []
   threadsMap(doc).forEach((value, id) => {
-    if (!(value instanceof Y.Map)) return
+    if (id.length > MAX_THREAD_ID_LENGTH || !(value instanceof Y.Map)) return
     const quote = value.get('quote')
     const createdAt = value.get('createdAt')
     const comments = value.get('comments')
