@@ -59,14 +59,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(
     () =>
       onSessionExpired(() => {
-        // Signing out would destroy the open document and the edits the server never got.
-        if ([...guards.current].some((hasUnsaved) => hasUnsaved())) {
-          setSessionEnded(true)
-          return
-        }
-        setState((s) => (s.status === 'signed-in' ? { status: 'signed-out', expired: true } : s))
+        // A 401 can arrive late, from a request sent before a new log in; ask
+        // the server whether the session really is gone before acting on it.
+        api.me().then(
+          (user) => {
+            if (user) return
+            // Signing out would destroy the open document and the edits the server never got.
+            if ([...guards.current].some((hasUnsaved) => hasUnsaved())) {
+              setSessionEnded(true)
+              return
+            }
+            setState((s) => (s.status === 'signed-in' ? { status: 'signed-out', expired: true } : s))
+          },
+          () => {
+            // Server unreachable: nothing to decide yet; the next 401 asks again.
+          },
+        )
       }),
-    [onSessionExpired],
+    [api, onSessionExpired],
   )
 
   const login = useCallback(
@@ -81,6 +91,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (c: Credentials) => {
       const user = await api.register(c)
+      setSessionEnded(false)
       setState({ status: 'signed-in', user })
     },
     [api],
@@ -88,6 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await api.logout()
+    setSessionEnded(false)
     setState({ status: 'signed-out', expired: false })
   }, [api])
 

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ProviderSnapshot } from '../collab/useCollab'
 
-export function statusText(s: Pick<ProviderSnapshot, 'status' | 'unsaved'>): string {
+export function statusText(s: Pick<ProviderSnapshot, 'status' | 'unsaved'> & { readOnly?: boolean }): string {
+  // Edits made before losing the right to edit can never be sent from here.
+  if (s.readOnly && s.unsaved) return 'Not saved: read-only'
   switch (s.status) {
     case 'saved':
       return 'Saved'
@@ -16,8 +18,16 @@ export function statusText(s: Pick<ProviderSnapshot, 'status' | 'unsaved'>): str
  * Shows offline, syncing or saved. Screen readers hear only the changes that
  * matter (going offline, coming back), not every save while typing.
  */
-export function SyncStatusLine({ state, onRetry }: { state: ProviderSnapshot; onRetry: () => void }) {
-  const text = statusText(state)
+export function SyncStatusLine({
+  state,
+  readOnly = false,
+  onRetry,
+}: {
+  state: ProviderSnapshot
+  readOnly?: boolean
+  onRetry: () => void
+}) {
+  const text = statusText({ ...state, readOnly })
   const [announcement, setAnnouncement] = useState('')
   const wasOffline = useRef(false)
 

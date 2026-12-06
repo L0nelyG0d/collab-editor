@@ -39,6 +39,9 @@ describe('statusText', () => {
     [{ status: 'syncing', unsaved: true }, 'Syncing…'],
     [{ status: 'offline', unsaved: false }, 'Offline'],
     [{ status: 'offline', unsaved: true }, 'Offline, changes not saved yet'],
+    [{ status: 'syncing', unsaved: true, readOnly: true }, 'Not saved: read-only'],
+    [{ status: 'offline', unsaved: true, readOnly: true }, 'Not saved: read-only'],
+    [{ status: 'saved', unsaved: false, readOnly: true }, 'Saved'],
   ] as const)('%j -> %s', (state, text) => {
     expect(statusText(state)).toBe(text)
   })

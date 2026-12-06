@@ -49,6 +49,11 @@ export class FakeApi implements ApiService {
     return id
   }
 
+  /** A 401 that arrives late, from a request sent before the current session began. */
+  async staleUnauthorized() {
+    this.expiredListeners.forEach((l) => l())
+  }
+
   /** Simulates the server dropping the session; the next authenticated call gets 401. */
   expireSession() {
     this.session = null

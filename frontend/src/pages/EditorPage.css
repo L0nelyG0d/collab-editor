@@ -117,3 +117,28 @@
     margin: 12px 8px 0;
   }
 }
+
+.reauth {
+  display: block;
+}
+
+.reauth p {
+  margin: 0 0 10px;
+}
+
+.reauth__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reauth__row label {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.reauth__row .input {
+  flex: 1 1 180px;
+  min-height: 40px;
+}
