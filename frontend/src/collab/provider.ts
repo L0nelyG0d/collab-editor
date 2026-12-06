@@ -121,6 +121,8 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private stoppedReason: StopReason | null = null
   private lastStatusKey = ''
   private destroyed = false
+  /** Our own awareness state as we last set it; restored if a remote update overwrites it. */
+  private ownAwareness: Record<string, unknown> | null = null
 
   constructor(options: CollabProviderOptions) {
     super()
@@ -470,7 +472,16 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
   ) => {
-    if (origin === this) return
+    const me = this.doc.clientID
+    if (origin === this) {
+      // A remote update must never replace our own entry (y-protocols applies
+      // a newer clock for any client id). Put ours back, which also tells the room.
+      if ((added.includes(me) || updated.includes(me)) && this.ownAwareness !== null) {
+        this.awareness.setLocalState(this.ownAwareness)
+      }
+      return
+    }
+    if (added.includes(me) || updated.includes(me)) this.ownAwareness = this.awareness.getLocalState()
     const changed = added.concat(updated, removed)
     if (changed.length === 0 || !this.opened) return
     this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, changed) })

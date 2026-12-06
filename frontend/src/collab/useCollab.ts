@@ -82,10 +82,12 @@ export interface Peer {
 }
 
 /**
- * People in the document right now, one entry per user (a person with two
- * tabs open appears once), the local user first.
+ * People in the document right now, the local user first, then one entry per
+ * remote user (a person with two tabs open appears once). The local entry
+ * comes from `self` (the signed-in user), never from awareness: a remote
+ * client cannot rename, recolour or hide it by claiming our client id or user id.
  */
-export function usePeers(awareness: Awareness | null): Peer[] {
+export function usePeers(awareness: Awareness | null, self: { id: number; name: string }): Peer[] {
   const subscribe = useCallback(
     (onChange: () => void) => {
       awareness?.on('change', onChange)
@@ -94,21 +96,20 @@ export function usePeers(awareness: Awareness | null): Peer[] {
     [awareness],
   )
   // Snapshot as a string so unchanged states compare equal and React can bail out.
-  const key = useSyncExternalStore(subscribe, () => (awareness ? peersKey(awareness) : ''))
+  const key = useSyncExternalStore(subscribe, () => (awareness ? peersKey(awareness, self.id, self.name) : ''))
   return useMemo(() => parsePeers(key), [key])
 }
 
-function peersKey(awareness: Awareness): string {
-  const self = awareness.clientID
-  const byUser = new Map<number, Peer>()
+function peersKey(awareness: Awareness, selfId: number, selfName: string): string {
+  const remote = new Map<number, Peer>()
   awareness.getStates().forEach((state, clientId) => {
+    if (clientId === awareness.clientID) return
     const user: unknown = state?.user
-    if (!isAwarenessUser(user)) return
-    const existing = byUser.get(user.id)
-    byUser.set(user.id, { id: user.id, name: user.name, isSelf: existing?.isSelf || clientId === self })
+    if (!isAwarenessUser(user) || user.id === selfId || remote.has(user.id)) return
+    remote.set(user.id, { id: user.id, name: user.name, isSelf: false })
   })
-  const peers = [...byUser.values()].sort((a, b) => Number(b.isSelf) - Number(a.isSelf) || a.name.localeCompare(b.name))
-  return JSON.stringify(peers)
+  const others = [...remote.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
+  return JSON.stringify([{ id: selfId, name: selfName, isSelf: true }, ...others])
 }
 
 function parsePeers(key: string): Peer[] {

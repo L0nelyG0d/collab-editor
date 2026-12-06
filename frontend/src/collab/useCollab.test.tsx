@@ -9,8 +9,10 @@ import { usePeers } from './useCollab'
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach((f) => f()))
 
+const ME = { id: 1, name: 'amara' }
+
 function Harness({ awareness }: { awareness: Awareness }) {
-  return <People peers={usePeers(awareness)} />
+  return <People peers={usePeers(awareness, ME)} />
 }
 
 /** A local awareness (me = amara, id 1) and a way to deliver states from other clients. */
@@ -47,6 +49,22 @@ describe('People and usePeers: remote awareness is untrusted', () => {
     const li = person('tomas')
     expect(li.style.getPropertyValue('--person-ink')).toBe(inkFor(2))
     expect(li.getAttribute('style')).not.toMatch(/url\(/)
+  })
+
+  it('keeps my own entry when another client claims my user id', () => {
+    const { deliver, list } = setup()
+    deliver({ user: { id: 1, name: 'mallory', color: '#000000' } })
+    const items = within(list()).getAllByRole('listitem')
+    expect(items).toHaveLength(1)
+    expect(items[0]).toHaveTextContent('amara (you)')
+    expect(list()).not.toHaveTextContent('mallory')
+  })
+
+  it('never lets a remote update for my client id replace my entry', () => {
+    const { deliverAsMyClientId, list } = setup()
+    deliverAsMyClientId({ user: { id: 1, name: 'mallory', color: '#000000' } })
+    expect(within(list()).getAllByRole('listitem')[0]).toHaveTextContent('amara (you)')
+    expect(list()).not.toHaveTextContent('mallory')
   })
 
   it('ignores remote states that are not a well-formed user', () => {

@@ -388,6 +388,24 @@ describe('CollabProvider: awareness', () => {
     remote.destroy()
   })
 
+  it('restores its own state when a remote update overwrites its client id', () => {
+    const { sockets, provider, doc } = setup()
+    const ws = sockets.last
+    sync(ws)
+    provider.awareness.setLocalStateField('user', { id: 1, name: 'amara', color: '#C2255C' })
+    const sentBefore = ws.messages.filter((m) => m.type === MsgType.AWARENESS).length
+
+    const spoof = new Awareness(new Y.Doc())
+    spoof.clientID = doc.clientID
+    for (let i = 0; i < 10; i++) spoof.setLocalState({ user: { id: 1, name: 'mallory', color: '#000000' } })
+    ws.receive({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(spoof, [doc.clientID]) })
+    spoof.destroy()
+
+    expect(provider.awareness.getLocalState()).toMatchObject({ user: { name: 'amara' } })
+    // …and tells the room, so every peer drops the forged entry.
+    expect(ws.messages.filter((m) => m.type === MsgType.AWARENESS).length).toBeGreaterThan(sentBefore)
+  })
+
   it('announces the local user when the socket opens', () => {
     const { sockets, provider } = setup({ connect: false })
     provider.awareness.setLocalStateField('user', { name: 'amara', color: '#C2255C' })

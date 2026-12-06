@@ -49,8 +49,8 @@ export function EditorPage() {
   const session = useCollabSession(doc ? doc.id : null, createSocket, readOnly)
   const provider = session?.provider ?? null
   const state = useProviderState(provider)
-  const peers = usePeers(provider?.awareness ?? null)
   const user = useMemo<AwarenessUser>(() => ({ id: me.id, name: me.username, color: inkFor(me.id) }), [me.id, me.username])
+  const peers = usePeers(provider?.awareness ?? null, user)
 
   // Ask the REST API what changed: our role, or whether we still have access at all.
   const titleRef = useRef('')
