@@ -106,9 +106,19 @@
 @media (max-width: 600px) {
   .editor-title {
     font-size: 17px;
+    flex-basis: 100%;
   }
   .editor-meta {
     gap: 10px;
+  }
+  /* Title on its own line, then status, people and the panel buttons wrap. */
+  .editor-app .app-header__page {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .editor-share {
+    min-height: 36px;
+    padding: 6px 10px;
   }
   .desk {
     padding: 12px 8px 40px;

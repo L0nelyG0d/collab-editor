@@ -17,7 +17,20 @@
   top: 16px;
   max-height: calc(100vh - 32px);
   overflow: auto;
-  padding: 4px 0 24px;
+  /* On paper, not on the desk: collaborator inks reach 4.5:1 only on white. */
+  background: var(--page);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-page);
+  padding: 16px 18px 24px;
+}
+
+.thread:focus {
+  outline: none;
+}
+
+.thread:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 .side-panel h2 {
@@ -109,9 +122,6 @@
     position: static;
     max-height: none;
     order: -1;
-    background: var(--page);
-    border: 1px solid var(--rule);
-    border-radius: var(--radius-page);
     padding: 16px;
   }
 }

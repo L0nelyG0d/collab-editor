@@ -59,7 +59,7 @@ describe('auth pages', () => {
     {
       name: 'rate limiting (429)',
       setup: (api: FakeApi) => api.failNext('register', 429, 'too many requests'),
-      message: 'Too many attempts. Wait a minute, then try again.',
+      message: 'Too many attempts. Wait a few minutes, then try again.',
     },
     {
       name: 'an unreachable server',
@@ -96,7 +96,7 @@ describe('auth pages', () => {
 
   it.each([
     { name: 'a wrong password', fail: undefined, message: "That username and password don't match. Check them and try again." },
-    { name: 'rate limiting', fail: 429, message: 'Too many attempts. Wait a minute, then try again.' },
+    { name: 'rate limiting', fail: 429, message: 'Too many attempts. Wait a few minutes, then try again.' },
   ])('log in: shows $name', async ({ fail, message }) => {
     const api = new FakeApi()
     api.addUser('amara', 'correct horse')

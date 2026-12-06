@@ -53,6 +53,8 @@ export function CommentsPanel({
   const resolved = threads.filter((t) => t.resolved)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** The thread to move focus to once it renders (the one just posted). */
+  const [focusThread, setFocusThread] = useState<string | null>(null)
 
   // Closing the panel with an unposted comment drops its pending highlight.
   const pending = useRef<{ draft: Draft | null; editor: Editor | null }>({ draft: null, editor: null })
@@ -88,6 +90,7 @@ export function CommentsPanel({
     if (!draft) return
     try {
       createThread(doc, { id: draft.threadId, quote: draft.quote, author: me, text, now: new Date().toISOString() })
+      setFocusThread(draft.threadId)
       setDraft(null)
       setError(null)
     } catch (e) {
@@ -129,7 +132,16 @@ export function CommentsPanel({
         </p>
       )}
       {open.slice(0, MAX_SHOWN_THREADS).map((t) => (
-        <ThreadView key={t.id} thread={t} doc={doc} editor={editor} me={me} canComment={canComment} />
+        <ThreadView
+          key={t.id}
+          thread={t}
+          doc={doc}
+          editor={editor}
+          me={me}
+          canComment={canComment}
+          focus={focusThread === t.id}
+          onFocused={() => setFocusThread(null)}
+        />
       ))}
       {resolved.length > 0 && (
         <details className="resolved">
@@ -149,14 +161,24 @@ function ThreadView({
   editor,
   me,
   canComment,
+  focus = false,
+  onFocused,
 }: {
   thread: Thread
   doc: Y.Doc
   editor: Editor | null
   me: CommentAuthor
   canComment: boolean
+  focus?: boolean
+  onFocused?: () => void
 }) {
   const [error, setError] = useState<string | null>(null)
+  const ref = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!focus) return
+    ref.current?.focus()
+    onFocused?.()
+  }, [focus, onFocused])
 
   function reply(text: string) {
     try {
@@ -175,7 +197,7 @@ function ThreadView({
   }
 
   return (
-    <article className="thread" aria-label={`Comment on “${thread.quote}”`}>
+    <article ref={ref} tabIndex={-1} className="thread" aria-label={`Comment on “${thread.quote}”`}>
       <blockquote className="thread__quote">{thread.quote}</blockquote>
       <ol className="thread__comments">
         {thread.comments.map((c) => (

@@ -188,7 +188,7 @@ describe('dashboard', () => {
       await user.click(await screen.findByRole('button', { name: 'Delete “Plan”' }))
       await user.click(screen.getByRole('button', { name: 'Delete document' }))
 
-      expect(await screen.findByRole('alert')).toHaveTextContent('That document no longer exists')
+      expect(await screen.findByRole('alert')).toHaveTextContent('That document was deleted or is not shared with you.')
     })
   })
 

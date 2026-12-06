@@ -48,8 +48,8 @@
 }
 
 .page:has(.doc-prose:focus-visible) {
-  /* A light ring: the caret and the own-ink margin tick carry most of the focus signal. */
-  box-shadow: var(--page-shadow), 0 0 0 1px rgb(33 66 196 / 0.55);
+  /* Visible focus (DESIGN.md): a 2px ring in the focus blue around the page. */
+  box-shadow: var(--page-shadow), 0 0 0 2px var(--blue);
 }
 
 /* Same specificity on purpose: the sibling rule comes later and wins. */
