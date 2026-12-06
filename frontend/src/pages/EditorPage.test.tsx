@@ -74,6 +74,13 @@ describe('editor page', () => {
     expect(styled.join(' ')).not.toMatch(/url\(/)
   })
 
+  it('puts the keyboard focus in the text once the document is ready', async () => {
+    setup('owner', 'Hello')
+    const box = await editorBox()
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    await waitFor(() => expect(box).toHaveFocus())
+  })
+
   it('is read-only for a viewer and never sends edits', async () => {
     const { sockets } = setup('viewer', 'Read me')
     const box = await editorBox()
@@ -198,7 +205,7 @@ describe('editor page', () => {
     act(() => server.closeAll(4403))
 
     expect(await screen.findByRole('heading', { name: 'Documents' })).toBeInTheDocument()
-    expect(screen.getByText('You no longer have access to “Launch plan”.')).toBeInTheDocument()
+    expect(screen.getByText('You no longer have access to “Launch plan”. Ask its owner to share it again.')).toBeInTheDocument()
   })
 
   it('explains a change that is too large (1009) and retries on request', async () => {
@@ -219,7 +226,7 @@ describe('editor page', () => {
     const api = new FakeApi()
     api.addUser('amara', 'password123', true)
     renderApp(api.services(), '/d/missing')
-    expect(await screen.findByRole('alert')).toHaveTextContent('That document no longer exists, or it was not shared with you.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('That document was deleted or is not shared with you. Ask its owner to share it.')
     expect(screen.getByRole('button', { name: 'Back to documents' })).toBeInTheDocument()
   })
 })

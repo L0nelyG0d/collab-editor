@@ -20,15 +20,15 @@ export function describeError(err: unknown, action: Action): string {
       if (action === 'logout') return 'The server refused to log you out from this page. Reload and try again.'
       return "You don't have permission to do that on this document. Ask its owner for access."
     case 404:
-      return 'That document no longer exists, or it was not shared with you.'
+      return 'That document was deleted or is not shared with you. Ask its owner to share it.'
     case 409:
       return action === 'register'
         ? 'That username is taken. Pick another one.'
         : 'Someone else changed this at the same time. Reload and try again.'
     case 413:
-      return 'That is too large to save.'
+      return 'That is too large to save. Shorten it and try again.'
     case 429:
-      return 'Too many attempts. Wait a minute, then try again.'
+      return 'Too many attempts. Wait a few minutes, then try again.'
     default:
       if (err.status >= 500) return 'The server ran into a problem. Try again in a moment.'
       return `${capitalise(err.message)}.`

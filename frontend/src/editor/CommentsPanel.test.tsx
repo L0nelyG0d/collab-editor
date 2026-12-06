@@ -121,4 +121,20 @@ describe('comments panel', () => {
     expect(await within(p).findByText('Showing the first 500 of 502 open threads.')).toBeInTheDocument()
     expect(within(p).getAllByRole('article')).toHaveLength(500)
   })
+
+  it('moves focus to the new thread after posting, and explains an empty comment', async () => {
+    const t = setupEditor('owner', 'The banks are higher.')
+    const { editor, panel: p } = await open(t)
+    act(() => {
+      editor.commands.setTextSelection({ from: 5, to: 10 })
+    })
+    await t.user.click(within(p).getByRole('button', { name: 'Comment on selection' }))
+    await t.user.click(within(p).getByRole('button', { name: 'Post comment' }))
+    expect(within(p).getByRole('alert')).toHaveTextContent('Write a comment before posting.')
+
+    await t.user.type(within(p).getByLabelText('Comment'), 'Source?')
+    await t.user.click(within(p).getByRole('button', { name: 'Post comment' }))
+    const thread = await within(p).findByRole('article', { name: 'Comment on “banks”' })
+    await waitFor(() => expect(thread).toHaveFocus())
+  })
 })

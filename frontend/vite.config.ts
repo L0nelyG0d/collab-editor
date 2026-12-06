@@ -59,7 +59,8 @@ export default defineConfig(({ mode }) => {
       environment: 'jsdom',
       setupFiles: ['./src/test/setup.ts'],
       include: ['src/**/*.test.{ts,tsx}', '*.test.ts'],
-      css: false,
+      // CSS is skipped in tests, except the sheets the contrast test reads as text.
+      css: { include: [/styles[\\/]global\.css/, /editor[\\/]SidePanel\.css/] },
     },
   }
 })

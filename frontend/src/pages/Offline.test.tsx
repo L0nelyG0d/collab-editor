@@ -109,7 +109,7 @@ describe('offline', () => {
 
     d.api.docs.get(docId)!.members.delete('amara')
     act(() => d.server.closeAll(4403))
-    expect(await screen.findByText('You no longer have access to “Shared notes”.')).toBeInTheDocument()
+    expect(await screen.findByText('You no longer have access to “Shared notes”. Ask its owner to share it again.')).toBeInTheDocument()
     expect(d.store.data.has(`${d.me.id}:${docId}`)).toBe(false)
   })
 })

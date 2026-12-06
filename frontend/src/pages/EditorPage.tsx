@@ -98,7 +98,7 @@ export function EditorPage() {
         if (thenReconnect) provider?.reconnect()
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
-          loseAccess(`You no longer have access to “${titleRef.current}”.`)
+          loseAccess(`You no longer have access to “${titleRef.current}”. Ask its owner to share it again.`)
         }
         // 401 is handled globally (back to log in); network errors: the provider keeps retrying.
       }
@@ -152,6 +152,15 @@ export function EditorPage() {
   const editable =
     !readOnly && !incompatible && (state.everSynced || (local.ready && local.hasContent)) && state.stopReason === null
 
+  // Keyboard users land in the text once it can be edited, unless they already moved on.
+  const focusedOnce = useRef(false)
+  useEffect(() => {
+    if (!editor || !editable || focusedOnce.current) return
+    focusedOnce.current = true
+    const active = document.activeElement
+    if (!active || active === document.body) editor.commands.focus()
+  }, [editor, editable])
+
   /** A newer app wrote content we cannot show: stop syncing before anything is written back. */
   const onIncompatible = useCallback(() => {
     provider?.disconnect()
@@ -165,7 +174,7 @@ export function EditorPage() {
     try {
       docFromState(version.state).destroy()
     } catch {
-      setPageNotice({ text: 'This version cannot be restored: its saved content is damaged.', error: true })
+      setPageNotice({ text: 'This version cannot be restored: its saved content is damaged. Choose another version.', error: true })
       return
     }
     try {

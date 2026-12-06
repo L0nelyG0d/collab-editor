@@ -40,7 +40,7 @@ function newId(): string {
 
 function cleanText(text: string): string {
   const t = text.trim()
-  if (!t) throw new Error('A comment needs some text.')
+  if (!t) throw new Error('Write a comment before posting.')
   if (t.length > MAX_COMMENT_LENGTH) throw new Error(`Keep a comment under ${MAX_COMMENT_LENGTH} characters.`)
   return t
 }
@@ -74,7 +74,7 @@ export function addReply(doc: Y.Doc, threadId: string, { author, text, now }: { 
   const body = cleanText(text)
   const thread = threadsMap(doc).get(threadId)
   const comments = thread instanceof Y.Map ? thread.get('comments') : null
-  if (!(comments instanceof Y.Array)) throw new Error('That thread no longer exists.')
+  if (!(comments instanceof Y.Array)) throw new Error('That thread was deleted. Start a new comment on the text instead.')
   comments.push([{ id: newId(), author: { id: author.id, name: author.name }, text: body, createdAt: now }])
 }
 
