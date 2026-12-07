@@ -60,3 +60,8 @@ CREATE TABLE IF NOT EXISTS access_requests (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (doc_id, user_id)
 );
+
+-- Trash (#19): DELETE sets trashed_at; trashed documents are invisible except
+-- to their owner's trash, and are purged after 30 days.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS trashed_at timestamptz;
+CREATE INDEX IF NOT EXISTS documents_trashed_at_idx ON documents (trashed_at) WHERE trashed_at IS NOT NULL;

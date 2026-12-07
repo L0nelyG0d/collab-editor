@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -34,6 +35,8 @@ type documentJSON struct {
 	ViaLink   bool      `json:"viaLink"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// TrashedAt is set only in the owner's trash listing and restore paths.
+	TrashedAt *time.Time `json:"trashedAt"`
 
 	memberRole string // the caller's membership role, "" if none
 }
@@ -98,7 +101,7 @@ func viaLinkSQL(p string) string {
 // users u (owner) and LEFT JOIN doc_members m for the caller.
 var docColumns = `d.id::text, d.title, u.username, ` + roleSQL("$2") + `,
 	d.link_role, ` + viaLinkSQL("$2") + `, COALESCE(m.role, ''),
-	d.created_at, d.updated_at`
+	d.created_at, d.updated_at, d.trashed_at`
 
 var docFrom = `FROM documents d
 	JOIN users u ON u.id = d.owner_id
@@ -106,7 +109,7 @@ var docFrom = `FROM documents d
 
 func scanDocument(row pgx.Row) (documentJSON, error) {
 	var d documentJSON
-	err := row.Scan(&d.ID, &d.Title, &d.Owner, &d.Role, &d.LinkRole, &d.ViaLink, &d.memberRole, &d.CreatedAt, &d.UpdatedAt)
+	err := row.Scan(&d.ID, &d.Title, &d.Owner, &d.Role, &d.LinkRole, &d.ViaLink, &d.memberRole, &d.CreatedAt, &d.UpdatedAt, &d.TrashedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, errNotFound
 	}
@@ -119,17 +122,57 @@ func scanDocument(row pgx.Row) (documentJSON, error) {
 func documentFor(ctx context.Context, db *pgxpool.Pool, id string, userID int64) (documentJSON, error) {
 	return scanDocument(db.QueryRow(ctx,
 		`SELECT `+docColumns+` `+docFrom+`
-		WHERE d.id = $1::uuid AND `+roleSQL("$2")+` IS NOT NULL`, id, userID))
+		WHERE d.id = $1::uuid AND d.trashed_at IS NULL AND `+roleSQL("$2")+` IS NOT NULL`, id, userID))
 }
 
+// ownedDocument returns document id if userID owns it, trashed or not.
+func ownedDocument(ctx context.Context, db *pgxpool.Pool, id string, userID int64) (documentJSON, error) {
+	return scanDocument(db.QueryRow(ctx,
+		`SELECT `+docColumns+` `+docFrom+`
+		WHERE d.id = $1::uuid AND d.owner_id = $2`, id, userID))
+}
+
+// maxSearch is the longest title search, in characters.
+const maxSearch = 100
+
+// likeEscaper escapes LIKE wildcards so a search matches them literally.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // listDocuments handles GET /api/documents: documents the caller owns or is
-// a member of. Documents reached only through a link are not listed.
+// a member of, newest edit first. Documents reached only through a link are
+// not listed. ?q= keeps titles containing q (trimmed, case-insensitive, at
+// most 100 characters, wildcards literal); ?trashed=1 lists the caller's own
+// trashed documents instead, most recently trashed first.
 func (s *Server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
+	query := r.URL.Query()
+	var trashed bool
+	switch query.Get("trashed") {
+	case "", "0", "false":
+	case "1", "true":
+		trashed = true
+	default:
+		writeError(w, http.StatusBadRequest, "trashed must be 1 or 0")
+		return
+	}
+	q := strings.TrimSpace(query.Get("q"))
+	if utf8.RuneCountInString(q) > maxSearch {
+		writeError(w, http.StatusBadRequest, "search is limited to 100 characters")
+		return
+	}
+	where := `(d.owner_id = $1 OR m.user_id IS NOT NULL) AND d.trashed_at IS NULL`
+	order := `d.updated_at DESC, d.created_at DESC, d.id`
+	if trashed {
+		where = `d.owner_id = $1 AND d.trashed_at IS NOT NULL`
+		order = `d.trashed_at DESC, d.id`
+	}
+	args := []any{u.ID, u.ID}
+	if q != "" {
+		where += ` AND d.title ILIKE '%' || $3 || '%' ESCAPE '\'`
+		args = append(args, likeEscaper.Replace(q))
+	}
 	rows, err := s.DB.Query(r.Context(),
-		`SELECT `+docColumns+` `+docFrom+`
-		WHERE d.owner_id = $1 OR m.user_id IS NOT NULL
-		ORDER BY d.updated_at DESC, d.created_at DESC, d.id`, u.ID, u.ID)
+		`SELECT `+docColumns+` `+docFrom+` WHERE `+where+` ORDER BY `+order, args...)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -222,7 +265,7 @@ func (s *Server) renameDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.DB.QueryRow(r.Context(),
 		`UPDATE documents SET title = $2, updated_at = now()
-		WHERE id = $1::uuid AND (owner_id = $3 OR link_role = 'editor' OR EXISTS (
+		WHERE id = $1::uuid AND trashed_at IS NULL AND (owner_id = $3 OR link_role = 'editor' OR EXISTS (
 			SELECT 1 FROM doc_members WHERE doc_id = $1::uuid AND user_id = $3 AND role = 'editor'))
 		RETURNING updated_at`,
 		d.ID, title, userFrom(r.Context()).ID).Scan(&d.UpdatedAt)
@@ -243,20 +286,158 @@ func (s *Server) renameDocument(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// deleteDocument handles DELETE /api/documents/{id}: owner only.
+// trashRetention is how long a trashed document is kept before the purge.
+const trashRetention = 30 * 24 * time.Hour
+
+// deleteDocument handles DELETE /api/documents/{id}: owner only. It moves the
+// document to the trash (?permanent=1 deletes it for good, trashed or not).
+// Either way, open sync connections close with 4404 and everyone else gets
+// 404 from then on.
 func (s *Server) deleteDocument(w http.ResponseWriter, r *http.Request) {
-	d, ok := s.loadDocument(w, r)
-	if !ok {
-		return
+	permanent := r.URL.Query().Get("permanent") == "1" || r.URL.Query().Get("permanent") == "true"
+	me := userFrom(r.Context()).ID
+	var d documentJSON
+	if id, ok := docIDFromPath(r); ok && permanent {
+		// The owner may delete a trashed document for good.
+		owned, err := ownedDocument(r.Context(), s.DB, id, me)
+		if err == nil {
+			d = owned
+		} else if !errors.Is(err, errNotFound) {
+			internalError(w, err)
+			return
+		}
 	}
-	if d.Role != roleOwner {
-		writeError(w, http.StatusForbidden, "only the owner can delete a document")
-		return
+	if d.ID == "" {
+		var ok bool
+		if d, ok = s.loadDocument(w, r); !ok {
+			return
+		}
+		if d.Role != roleOwner {
+			writeError(w, http.StatusForbidden, "only the owner can delete a document")
+			return
+		}
 	}
-	if _, err := s.DB.Exec(r.Context(), "DELETE FROM documents WHERE id = $1::uuid", d.ID); err != nil {
+	var err error
+	if permanent {
+		_, err = s.DB.Exec(r.Context(), "DELETE FROM documents WHERE id = $1::uuid AND owner_id = $2", d.ID, me)
+	} else {
+		_, err = s.DB.Exec(r.Context(),
+			"UPDATE documents SET trashed_at = now() WHERE id = $1::uuid AND owner_id = $2 AND trashed_at IS NULL", d.ID, me)
+	}
+	if err != nil {
 		internalError(w, err)
 		return
 	}
 	s.hub.closeDoc(d.ID, closeNotFound, "document deleted")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// restoreDocument handles POST /api/documents/{id}/restore: the owner takes a
+// document out of the trash, with its members, link access and content.
+func (s *Server) restoreDocument(w http.ResponseWriter, r *http.Request) {
+	id, ok := docIDFromPath(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	}
+	me := userFrom(r.Context()).ID
+	d, err := ownedDocument(r.Context(), s.DB, id, me)
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if d.TrashedAt == nil {
+		writeError(w, http.StatusConflict, "the document is not in the trash")
+		return
+	}
+	if _, err := s.DB.Exec(r.Context(),
+		"UPDATE documents SET trashed_at = NULL WHERE id = $1::uuid AND owner_id = $2", d.ID, me); err != nil {
+		internalError(w, err)
+		return
+	}
+	d.TrashedAt = nil
+	writeJSON(w, http.StatusOK, d)
+}
+
+// duplicateDocument handles POST /api/documents/{id}/duplicate: anyone who
+// can read the document gets a copy they own, titled "Copy of <title>"
+// (cut to the title limit). The server cannot merge Yjs, so the copy takes
+// the snapshot and the update rows as they are, with their seqs, read in one
+// consistent snapshot. Members, link access, versions and access requests
+// are not copied; comments come along only as far as they live in the Yjs
+// state.
+func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
+	src, ok := s.loadDocument(w, r)
+	if !ok {
+		return
+	}
+	u := userFrom(r.Context())
+	title := []rune("Copy of " + src.Title)
+	if len(title) > maxTitle {
+		title = title[:maxTitle]
+	}
+	var copyID string
+	err := pgx.BeginTxFunc(r.Context(), s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+		err := tx.QueryRow(r.Context(), `
+			INSERT INTO documents (owner_id, title, snapshot, snapshot_seq, last_seq)
+			SELECT $2, $3, snapshot, snapshot_seq, last_seq FROM documents
+			WHERE id = $1::uuid AND trashed_at IS NULL
+			RETURNING id::text`, src.ID, u.ID, strings.TrimSpace(string(title))).Scan(&copyID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(), `
+			INSERT INTO doc_updates (doc_id, seq, data)
+			SELECT $2::uuid, seq, data FROM doc_updates WHERE doc_id = $1::uuid`, src.ID, copyID)
+		return err
+	})
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	d, err := documentFor(r.Context(), s.DB, copyID, u.ID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, d)
+}
+
+// purgeTrash deletes documents trashed longer than trashRetention ago and
+// returns how many.
+func purgeTrash(ctx context.Context, db *pgxpool.Pool) (int64, error) {
+	tag, err := db.Exec(ctx,
+		"DELETE FROM documents WHERE trashed_at < now() - make_interval(secs => $1)", trashRetention.Seconds())
+	return tag.RowsAffected(), err
+}
+
+// purgeTrashLoop runs purgeTrash now and then every hour until ctx ends.
+func purgeTrashLoop(ctx context.Context, db *pgxpool.Pool) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		pctx, cancel := context.WithTimeout(ctx, time.Minute)
+		if n, err := purgeTrash(pctx, db); err != nil {
+			log.Printf("purge trash: %v", err)
+		} else if n > 0 {
+			log.Printf("purge trash: deleted %d documents trashed over 30 days ago", n)
+		}
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

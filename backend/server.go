@@ -69,6 +69,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/documents/{id}/members/{username}", s.requireAuth(s.setMember))
 	mux.HandleFunc("DELETE /api/documents/{id}/members/{username}", s.requireAuth(s.removeMember))
 	mux.HandleFunc("PUT /api/documents/{id}/link-access", s.requireAuth(s.setLinkAccess))
+	mux.HandleFunc("POST /api/documents/{id}/restore", s.requireAuth(s.restoreDocument))
+	mux.HandleFunc("POST /api/documents/{id}/duplicate", s.requireAuth(s.duplicateDocument))
 	mux.HandleFunc("POST /api/documents/{id}/access-requests", s.requireAuth(s.requestAccess))
 	mux.HandleFunc("GET /api/documents/{id}/access-requests", s.requireAuth(s.listAccessRequests))
 	mux.HandleFunc("POST /api/documents/{id}/access-requests/{username}/approve", s.requireAuth(s.approveAccessRequest))
