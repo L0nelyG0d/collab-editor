@@ -83,6 +83,22 @@ describe('versions panel', () => {
     expect(kept && bodyText(kept.state)).toBe('Current text')
   })
 
+  it('shortens the name of the kept version so a long version name can still be restored', async () => {
+    const t = setupEditor('owner', 'Current text')
+    // 200 characters as the server counts them (code points), 400 UTF-16 units.
+    const long = '😀'.repeat(200)
+    t.api.addVersion(t.docId, long, 'tomas', bodyState('Old text'))
+    const p = await openPanel(t.user)
+    await t.user.click(await within(p).findByRole('button', { name: `Preview “${long}”` }))
+    await t.user.click(await screen.findByRole('button', { name: 'Restore this version' }))
+
+    await waitFor(() => expect(bodyText(t.server.storedDoc())).toBe('Old text'))
+    const kept = t.api.docs.get(t.docId)!.versions.find((v) => v.name.startsWith('Before restoring “'))!
+    expect([...kept.name]).toHaveLength(200)
+    expect(kept.name).toBe(`Before restoring “${'😀'.repeat(180)}…”`)
+    expect(bodyText(kept.state)).toBe('Current text')
+  })
+
   it('lets a viewer list and preview but not save or restore', async () => {
     const t = setupEditor('viewer', 'Current text')
     t.api.addVersion(t.docId, 'First draft', 'tomas', bodyState('Old text'))

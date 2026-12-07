@@ -11,7 +11,7 @@ import { VersionPreview } from '../editor/VersionPreview'
 import { VersionsPanel } from '../editor/VersionsPanel'
 import { CommentsPanel } from '../editor/CommentsPanel'
 import type { Editor } from '@tiptap/react'
-import { docFromState, encodeDocState, restoreBody } from '../collab/versions'
+import { beforeRestoringName, docFromState, encodeDocState, restoreBody } from '../collab/versions'
 import { BODY_FIELD } from '../editor/CollabEditor'
 import type { VersionWithState } from '../services/types'
 import '../editor/SidePanel.css'
@@ -181,8 +181,9 @@ export function EditorPage() {
       setPageNotice({ text: 'This version cannot be restored: its saved content is damaged. Choose another version.', error: true })
       return
     }
+    let kept: string
     try {
-      await api.saveVersion(doc.id, `Before restoring “${version.name}”`, encodeDocState(session.doc))
+      kept = (await api.saveVersion(doc.id, beforeRestoringName(version.name), encodeDocState(session.doc))).name
     } catch (err) {
       setPageNotice({ text: `Nothing was restored: the current text could not be kept first. ${describeError(err, 'create')}`, error: true })
       return
@@ -191,7 +192,7 @@ export function EditorPage() {
     setPreview(null)
     setPanel(null)
     setPageNotice({
-      text: `Restored “${version.name}”. The text it replaced is saved as “Before restoring “${version.name}””.`,
+      text: `Restored “${version.name}”. The text it replaced is saved as “${kept}”.`,
       error: false,
     })
   }

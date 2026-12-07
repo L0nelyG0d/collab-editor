@@ -34,3 +34,16 @@ export function restoreBody(live: Y.Doc, versionState: Uint8Array, field: string
     source.destroy()
   }
 }
+
+/** The server's limit on a version name, in characters (code points, after trimming). */
+export const MAX_VERSION_NAME = 200
+
+/** Name of the version that keeps the current text before restoring `name`, within the server's limit. */
+export function beforeRestoringName(name: string): string {
+  const prefix = 'Before restoring “'
+  const suffix = '”'
+  const room = MAX_VERSION_NAME - [...prefix].length - [...suffix].length
+  const chars = [...name.trim()]
+  const shown = chars.length <= room ? chars.join('') : chars.slice(0, room - 1).join('') + '…'
+  return `${prefix}${shown}${suffix}`
+}
