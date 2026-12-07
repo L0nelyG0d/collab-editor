@@ -84,7 +84,7 @@ export function EditorPage() {
   }, [api, id, me.id])
 
   const readOnly = doc?.role === 'viewer'
-  const { session, local } = useCollabSession(doc ? doc.id : null, me.id, createSocket, localStore, readOnly)
+  const { session, local, discardLocal } = useCollabSession(doc ? doc.id : null, me.id, createSocket, localStore, readOnly)
   const provider = session?.provider ?? null
   const state = useProviderState(provider)
   const user = useMemo<AwarenessUser>(() => ({ id: me.id, name: me.username, color: inkFor(me.id) }), [me.id, me.username])
@@ -280,11 +280,12 @@ export function EditorPage() {
       {state.stopReason === 'too-large' && (
         <div className="editor-banner notice notice--error" role="alert">
           <p>
-            Your last change is too large to save (the limit is 1 MiB per change). Undo it with Ctrl+Z (⌘Z on a Mac),
-            then try again.
+            Your unsaved changes are too large to save (the limit is 1 MiB per change), and undoing them does not make
+            them smaller. Copy any text you want to keep, then discard the unsaved changes to continue from the saved
+            document.
           </p>
-          <button type="button" className="button" onClick={() => provider?.reconnect()}>
-            Try again
+          <button type="button" className="button" onClick={() => void discardLocal()}>
+            Discard unsaved changes
           </button>
         </div>
       )}
