@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -349,5 +350,120 @@ func TestMembersShowWhoAddedThemAndWhen(t *testing.T) {
 	g2 := list()[1].(map[string]any)
 	if g2["role"] != "editor" || g2["addedAt"] != g["addedAt"] || g2["addedBy"] != ou.Username {
 		t.Fatalf("after role change %v, before %v", g2, g)
+	}
+}
+
+// A socket kept open on a membership change (because the link still grants
+// the same role) must follow the new membership: a later link change closes
+// it when the effective role changes.
+func TestSocketFollowsMembershipAfterLinkChange(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+
+	// Removed editor, then the link is restricted.
+	{
+		s := env.sharedDoc()
+		eu := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+		setLink(t, s.owner, s.id, "editor")
+		ws, _, _ := env.join(s.editor, s.id)
+		if r := s.owner.do("DELETE", "/api/documents/"+s.id+"/members/"+eu, nil); r.Code != 204 {
+			t.Fatalf("remove = %d %s", r.Code, r.Raw)
+		}
+		setLink(t, s.owner, s.id, "none")
+		ws.expectClose(closeForbidden)
+	}
+
+	// Demoted editor, then the link drops to viewer.
+	{
+		s := env.sharedDoc()
+		eu := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+		setLink(t, s.owner, s.id, "editor")
+		ws, _, _ := env.join(s.editor, s.id)
+		if r := s.owner.do("PUT", "/api/documents/"+s.id+"/members/"+eu, map[string]string{"role": "viewer"}); r.Code != 200 {
+			t.Fatalf("demote = %d %s", r.Code, r.Raw)
+		}
+		setLink(t, s.owner, s.id, "viewer")
+		ws.expectClose(closeForbidden)
+		w, _, _ := env.join(s.editor, s.id)
+		w.send(updateFrame(1, "viewer writing"))
+		w.expectClose(closeForbidden)
+		if n, _ := storedUpdates(t, s.id); n != 0 {
+			t.Fatalf("%d rows stored, want 0", n)
+		}
+	}
+}
+
+// A pending request goes away once the requester gets access some other way,
+// cannot be approved for the owner or a member, and a transfer back to a
+// former owner who is still a member does not fail.
+func TestAccessRequestsDoNotOutliveAccess(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	s := env.sharedDoc()
+	out := s.outsider.do("GET", "/api/me", nil).Body["username"].(string)
+	eu := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+	base := "/api/documents/" + s.id + "/access-requests"
+
+	if r := s.outsider.do("POST", base, nil); r.Code != 202 {
+		t.Fatalf("request = %d", r.Code)
+	}
+	if r := s.owner.do("PUT", "/api/documents/"+s.id+"/members/"+out, map[string]string{"role": "editor"}); r.Code != 200 {
+		t.Fatalf("invite = %d", r.Code)
+	}
+	if r := s.owner.do("GET", base, nil); len(r.Body["requests"].([]any)) != 0 {
+		t.Fatalf("request survived the invite: %s", r.Raw)
+	}
+
+	// A request left over from before the membership (written directly, as a
+	// race between request and invite could) cannot demote the member.
+	if _, err := testDB(t).Exec(context.Background(),
+		"INSERT INTO access_requests (doc_id, user_id) SELECT $1::uuid, id FROM users WHERE username = $2", s.id, out); err != nil {
+		t.Fatal(err)
+	}
+	r := s.owner.do("POST", base+"/"+out+"/approve", map[string]string{"role": "viewer"})
+	if r.Code != 409 || r.Body["error"] == nil {
+		t.Fatalf("approve for a member = %d %s, want 409", r.Code, r.Raw)
+	}
+	if r := s.outsider.do("GET", "/api/documents/"+s.id, nil); r.Body["role"] != "editor" {
+		t.Fatalf("member role = %v, want editor", r.Body["role"])
+	}
+
+	// Transfer to the requester: their request is gone, and a stale one
+	// cannot be self-approved.
+	if _, err := testDB(t).Exec(context.Background(),
+		"INSERT INTO access_requests (doc_id, user_id) SELECT $1::uuid, id FROM users WHERE username = $2 ON CONFLICT DO NOTHING", s.id, out); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.owner.do("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": out}); r.Code != 200 {
+		t.Fatalf("transfer = %d %s", r.Code, r.Raw)
+	}
+	if r := s.outsider.do("GET", base, nil); len(r.Body["requests"].([]any)) != 0 {
+		t.Fatalf("new owner's own request survived the transfer: %s", r.Raw)
+	}
+	if _, err := testDB(t).Exec(context.Background(),
+		"INSERT INTO access_requests (doc_id, user_id) SELECT $1::uuid, id FROM users WHERE username = $2", s.id, out); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.outsider.do("POST", base+"/"+out+"/approve", map[string]string{"role": "viewer"}); r.Code != 409 {
+		t.Fatalf("self-approve = %d %s, want 409", r.Code, r.Raw)
+	}
+	m := s.outsider.do("GET", "/api/documents/"+s.id+"/members", nil).Body["members"].([]any)
+	for _, x := range m[1:] {
+		if x.(map[string]any)["username"] == out {
+			t.Fatalf("owner also listed as a member: %v", m)
+		}
+	}
+
+	// The old owner is a member again; making them a member a second time
+	// on the next transfer must not fail.
+	if _, err := testDB(t).Exec(context.Background(),
+		"INSERT INTO doc_members (doc_id, user_id, role) SELECT $1::uuid, id, 'viewer' FROM users WHERE username = $2 ON CONFLICT DO NOTHING", s.id, out); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.outsider.do("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": eu}); r.Code != 200 {
+		t.Fatalf("second transfer = %d %s", r.Code, r.Raw)
+	}
+	if r := s.outsider.do("GET", "/api/documents/"+s.id, nil); r.Body["role"] != "editor" {
+		t.Fatalf("previous owner role = %v, want editor", r.Body["role"])
 	}
 }

@@ -88,7 +88,7 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	m, err := upsertMember(r.Context(), s, d.ID, userID, req.Role, userFrom(r.Context()).ID)
+	m, err := upsertMember(r.Context(), s.DB, d.ID, userID, req.Role, userFrom(r.Context()).ID)
 	if isForeignKeyViolation(err) { // document deleted meanwhile
 		writeError(w, http.StatusNotFound, "document not found")
 		return
@@ -97,17 +97,20 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), "role changed")
+	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
 	writeJSON(w, http.StatusOK, m)
 }
 
 // upsertMember adds userID to docID with role, recording addedBy and the
 // time, or changes the role of an existing member (keeping who added them
-// and when). It returns the member as the API shows it.
-func upsertMember(ctx context.Context, s *Server, docID string, userID int64, role string, addedBy int64) (memberJSON, error) {
+// and when). A pending access request of userID is dropped: they have access
+// now. It returns the member as the API shows it.
+func upsertMember(ctx context.Context, q querier, docID string, userID int64, role string, addedBy int64) (memberJSON, error) {
 	m := memberJSON{Role: role}
-	err := s.DB.QueryRow(ctx, `
-		WITH up AS (
+	err := q.QueryRow(ctx, `
+		WITH req AS (
+			DELETE FROM access_requests WHERE doc_id = $1::uuid AND user_id = $2),
+		up AS (
 			INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, $3, $4)
 			ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role
 			RETURNING user_id, added_by, added_at)
@@ -115,6 +118,11 @@ func upsertMember(ctx context.Context, s *Server, docID string, userID int64, ro
 		FROM up JOIN users u ON u.id = up.user_id LEFT JOIN users a ON a.id = up.added_by`,
 		docID, userID, role, addedBy).Scan(&m.Username, &m.AddedBy, &m.AddedAt)
 	return m, err
+}
+
+// querier is what upsertMember needs from a pool or a transaction.
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func deref(s *string) string {
@@ -155,6 +163,6 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole("", deref(d.LinkRole)), "access removed")
+	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole("", deref(d.LinkRole)), "", "access removed")
 	w.WriteHeader(http.StatusNoContent)
 }
