@@ -17,7 +17,7 @@ export function AppHeader({ children }: { children?: ReactNode }) {
     try {
       await logout()
     } catch (err) {
-      setError(describeError(err, 'logout'))
+      setError(`The copies on this device were removed, but the server session could not be ended. ${describeError(err, 'logout')}`)
       setPending(false)
     }
   }

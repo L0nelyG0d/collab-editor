@@ -95,6 +95,25 @@ describe('offline', () => {
     expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual([])
   })
 
+  it('clears local data on log out even when the server cannot be reached, and says the session is still open', async () => {
+    const d = device()
+    const { user } = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    act(() => {
+      ed.commands.insertContent('Private notes')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Private notes'))
+
+    d.goOffline()
+    await user.click(screen.getByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The copies on this device were removed, but the server session could not be ended.',
+    )
+    expect(d.store.data.size).toBe(0)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual([])
+  })
+
   it('clears the document’s local data when access is lost', async () => {
     const d = device()
     // amara is a member (not owner) of tomas's document here.
