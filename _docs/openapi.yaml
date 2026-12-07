@@ -694,6 +694,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "409":
+          "description": "The requester is already the owner or a member; the request stays for the owner to deny"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
       "requestBody":
         "required": true
         "content":

@@ -34,6 +34,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 - A user with no role (not owner, not a member, no link access) gets 404 for a document, never 403. A user with a role but not enough rights gets 403.
 - Viewers read; editors read, edit, rename, save and restore versions, comment; the owner also shares, sets general access, handles access requests, transfers ownership and deletes.
 - Requesting access always answers 202 with no body, whether the document exists or not, so it reveals nothing a 404 would not.
+- A pending request is dropped when the requester becomes a member (invite, role change) or the owner. Approving a request of someone who is already the owner or a member answers 409 and changes nothing.
 - Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour.
 - Duplicating is open to anyone who can read a document: the copy belongs to the caller, is titled "Copy of <title>" (cut to 200 characters), is restricted, and takes the snapshot and update rows as they are (no members, versions or requests).
 - Errors are `{"error":"<message>"}`.
@@ -60,7 +61,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | PUT /api/documents/{id}/link-access `{role}` (viewer, editor or none) | 200 Document | 400, 401, 403, 404 |
 | POST /api/documents/{id}/access-requests | 202, always (stored only for an existing document the caller is not in) | 401 |
 | GET /api/documents/{id}/access-requests | 200 `{requests:[{username,requestedAt}]}` oldest first | 401, 403, 404 |
-| POST /api/documents/{id}/access-requests/{username}/approve `{role}` | 200 Member | 400, 401, 403, 404 |
+| POST /api/documents/{id}/access-requests/{username}/approve `{role}` | 200 Member | 400, 401, 403, 404, 409 |
 | DELETE /api/documents/{id}/access-requests/{username} | 204 (deny) | 401, 403, 404 |
 | POST /api/documents/{id}/transfer `{username}` (an existing member) | 200 Document; the old owner becomes an editor | 400, 401, 403, 404 |
 | GET /api/documents/{id}/versions | 200 `{versions:[Version]}` newest first | 401, 404 |
@@ -89,7 +90,7 @@ The first byte is the type. The server never decodes Yjs data.
 - After SYNC_DONE the client sends, as an UPDATE, whatever it has that the server data lacks (this covers offline edits).
 - An update is committed to the database, then acked and broadcast. Each room handles joins and updates in one order, so no client misses or reorders a row.
 - Compaction: when more than 200 rows follow the snapshot, one writer is asked; the server accepts COMPACT only for the seq it asked that connection for, then replaces the snapshot and deletes rows up to it in one transaction.
-- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes; the client refetches the document and reconnects or leaves. Deletion (to the trash or for good) closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
+- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes (a socket kept open takes the new membership role, so a later change of general access is judged by it); the client refetches the document and reconnects or leaves. Deletion (to the trash or for good) closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
 
 ## Features in the UI
 - Style: white page on light grey, one blue accent (#2563eb), system font, 6px radius, light theme, visible focus, labelled controls.

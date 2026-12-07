@@ -140,9 +140,14 @@ func (s *Server) takeRequest(r *http.Request, docID, username string) (int64, er
 	return userID, err
 }
 
+// errNoRequest: there is no pending request of that user.
+var errNoRequest = errors.New("no such request")
+
 // approveAccessRequest handles POST
 // /api/documents/{id}/access-requests/{username}/approve {role}: the owner
-// makes the requester a member with that role.
+// makes the requester a member with that role. 409 if the requester is
+// already the owner or a member; the request then stays, for the owner to
+// deny.
 func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.ownerDocument(w, r)
 	if !ok {
@@ -156,26 +161,61 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "role must be editor or viewer")
 		return
 	}
-	userID, err := s.takeRequest(r, d.ID, r.PathValue("username"))
-	if errors.Is(err, errNotFound) {
+	var userID int64
+	var m memberJSON
+	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
+		// FOR SHARE waits for a transfer in progress, so the owner checked
+		// below is current.
+		var ownerID int64
+		err := tx.QueryRow(r.Context(), "SELECT owner_id FROM documents WHERE id = $1::uuid FOR SHARE", d.ID).Scan(&ownerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if ownerID != userFrom(r.Context()).ID { // transferred meanwhile
+			return errForbidden
+		}
+		var member bool
+		err = tx.QueryRow(r.Context(), `
+			DELETE FROM access_requests q USING users u
+			WHERE q.doc_id = $1::uuid AND q.user_id = u.id AND u.username = $2
+			RETURNING q.user_id, EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = q.doc_id AND m.user_id = q.user_id)`,
+			d.ID, r.PathValue("username")).Scan(&userID, &member)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNoRequest
+		}
+		if err != nil {
+			return err
+		}
+		// Approving must never change the role of someone who already has
+		// access (it would demote an editor, or list the owner as a member).
+		if userID == ownerID || member {
+			return errConflict
+		}
+		m, err = upsertMember(r.Context(), tx, d.ID, userID, req.Role, userFrom(r.Context()).ID)
+		return err
+	})
+	switch {
+	case errors.Is(err, errNoRequest):
 		writeError(w, http.StatusNotFound, "no such request")
 		return
-	}
-	if err != nil {
-		internalError(w, err)
-		return
-	}
-	m, err := upsertMember(r.Context(), s, d.ID, userID, req.Role, userFrom(r.Context()).ID)
-	if isForeignKeyViolation(err) {
+	case errors.Is(err, errNotFound), isForeignKeyViolation(err):
 		writeError(w, http.StatusNotFound, "document not found")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, errForbidden):
+		writeError(w, http.StatusForbidden, "only the owner can manage access")
+		return
+	case errors.Is(err, errConflict):
+		writeError(w, http.StatusConflict, "this user already has access; change their role in the member list")
+		return
+	case err != nil:
 		internalError(w, err)
 		return
 	}
 	// A requester who was connected through the link gets the new role.
-	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), "role changed")
+	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -244,8 +284,13 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", d.ID, newOwner); err != nil {
 			return err
 		}
-		_, err = tx.Exec(r.Context(),
-			"INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, 'editor', $2)", d.ID, me)
+		// The new owner's pending request, if any, is moot now.
+		if _, err := tx.Exec(r.Context(), "DELETE FROM access_requests WHERE doc_id = $1::uuid AND user_id = $2", d.ID, newOwner); err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(), `
+			INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, 'editor', $2)
+			ON CONFLICT (doc_id, user_id) DO UPDATE SET role = 'editor'`, d.ID, me)
 		return err
 	})
 	switch {
@@ -259,8 +304,8 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	s.hub.closeUserUnlessRole(d.ID, newOwner, roleOwner, "role changed")
-	s.hub.closeUserUnlessRole(d.ID, me, effectiveRole(roleEditor, deref(d.LinkRole)), "role changed")
+	s.hub.closeUserUnlessRole(d.ID, newOwner, roleOwner, "", "role changed")
+	s.hub.closeUserUnlessRole(d.ID, me, effectiveRole(roleEditor, deref(d.LinkRole)), roleEditor, "role changed")
 	fresh, err := documentFor(r.Context(), s.DB, d.ID, me)
 	if err != nil {
 		internalError(w, err)

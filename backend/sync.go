@@ -143,9 +143,19 @@ func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
 // closeUserUnlessRole closes userID's connections to docID whose role is
 // not keep, with 4403, after a role change, removal or ownership transfer;
 // the client refetches the document and reconnects with its new role or
-// leaves. Connections that keep their role stay open.
-func (h *hub) closeUserUnlessRole(docID string, userID int64, keep, reason string) {
-	h.closeConns(docID, func(c *syncConn) bool { return c.userID == userID && c.role != keep }, closeForbidden, reason)
+// leaves. Connections that keep their role stay open and take memberRole as
+// their new membership role, so a later link change judges them by it.
+func (h *hub) closeUserUnlessRole(docID string, userID int64, keep, memberRole, reason string) {
+	h.closeConns(docID, func(c *syncConn) bool {
+		if c.userID != userID {
+			return false
+		}
+		if c.role != keep {
+			return true
+		}
+		c.memberRole = memberRole
+		return false
+	}, closeForbidden, reason)
 }
 
 // closeOnLinkChange closes, with 4403, every connection whose effective role
@@ -157,7 +167,8 @@ func (h *hub) closeOnLinkChange(docID, linkRole string) {
 	}, closeForbidden, "access changed")
 }
 
-// closeConns closes the joined connections to docID that match. A
+// closeConns closes the joined connections to docID that match; match runs
+// on the room goroutine, so it may update the connection it inspects. A
 // connection still waiting to join re-reads its role when it joins, so a
 // change committed before this call cannot be missed.
 func (h *hub) closeConns(docID string, match func(*syncConn) bool, code websocket.StatusCode, reason string) {
@@ -203,8 +214,8 @@ func (rm *room) closeAll(code websocket.StatusCode, reason string) {
 
 // join sends c the stored state (snapshot, then the log) and SYNC_DONE, then
 // adds it to the broadcast set. It re-reads the caller's role in the same
-// transaction: a role that changed since the handshake closes with 4403.
-// Room goroutine only.
+// transaction: a role that changed since the handshake closes with 4403, and
+// the membership role behind it is refreshed. Room goroutine only.
 func (rm *room) join(c *syncConn) {
 	if rm.gone {
 		c.closeWith(closeNotFound, "document deleted")
@@ -217,10 +228,11 @@ func (rm *room) join(c *syncConn) {
 			var snapshot []byte
 			var snapshotSeq, lastSeq int64
 			var role *string
-			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq, `+roleSQL("$2")+`
+			var memberRole string
+			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq, `+roleSQL("$2")+`, COALESCE(m.role, '')
 				FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
 				WHERE d.id = $1::uuid AND d.trashed_at IS NULL`, rm.id, c.userID).
-				Scan(&snapshot, &snapshotSeq, &lastSeq, &role)
+				Scan(&snapshot, &snapshotSeq, &lastSeq, &role, &memberRole)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound
 			}
@@ -230,6 +242,7 @@ func (rm *room) join(c *syncConn) {
 			if role == nil || *role != c.role {
 				return errRoleChanged
 			}
+			c.memberRole = memberRole
 			if snapshot != nil {
 				c.sendBulk(seqFrame(msgState, uint64(snapshotSeq), snapshot))
 			}
@@ -405,8 +418,11 @@ type syncConn struct {
 	role   string // effective role at the handshake; join checks it is still current
 	// memberRole is the membership role behind role ("" for a link visitor),
 	// so a change of the link role can tell whose effective role changes.
+	// Kept current on the room goroutine (join, closeUserUnlessRole).
 	memberRole string
-	canWrite   bool
+	// canWrite follows role, which never changes on an open connection: a
+	// connection whose effective role changes is closed instead.
+	canWrite bool
 	// compactSeq is the seq this connection was asked to compact at, or 0.
 	// Room goroutine only.
 	compactSeq int64
