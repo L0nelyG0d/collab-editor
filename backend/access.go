@@ -1,0 +1,270 @@
+package main
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Google Docs-style access control (#18, plan.md "Sharing and access"):
+// general access by link, requests for access, and ownership transfer.
+//
+// A link role is never stored per visitor: every request derives the
+// caller's effective role (roleSQL) as the owner, else the most permissive of
+// membership and the document's link role. Link visitors are therefore not
+// members, are not listed on their dashboard, and lose access the moment the
+// owner restricts the document again.
+
+type linkAccessRequest struct {
+	Role string `json:"role"` // "viewer", "editor" or "none"
+}
+
+// setLinkAccess handles PUT /api/documents/{id}/link-access: the owner sets
+// general access. Sync connections whose effective role changes close with
+// 4403 and reconnect with the new role (or get 404).
+func (s *Server) setLinkAccess(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.loadDocument(w, r)
+	if !ok {
+		return
+	}
+	if d.Role != roleOwner {
+		writeError(w, http.StatusForbidden, "only the owner can change who has access")
+		return
+	}
+	var req linkAccessRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	var link *string
+	switch req.Role {
+	case roleViewer, roleEditor:
+		link = &req.Role
+	case "none":
+	default:
+		writeError(w, http.StatusBadRequest, "role must be viewer, editor or none")
+		return
+	}
+	tag, err := s.DB.Exec(r.Context(),
+		"UPDATE documents SET link_role = $2 WHERE id = $1::uuid AND owner_id = $3", d.ID, link, userFrom(r.Context()).ID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 { // deleted or transferred meanwhile
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	}
+	s.hub.closeOnLinkChange(d.ID, deref(link))
+	d.LinkRole = link
+	writeJSON(w, http.StatusOK, d)
+}
+
+// requestAccess handles POST /api/documents/{id}/access-requests. It always
+// answers 202 with no body, whether the document exists, is restricted, or
+// the caller already has access, so it reveals nothing a 404 would not. A
+// request is stored only for an existing document the caller is neither the
+// owner nor a member of.
+func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) {
+	if id, ok := docIDFromPath(r); ok {
+		_, err := s.DB.Exec(r.Context(), `
+			INSERT INTO access_requests (doc_id, user_id)
+			SELECT d.id, $2 FROM documents d
+			WHERE d.id = $1::uuid AND d.owner_id <> $2
+				AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = d.id AND m.user_id = $2)
+			ON CONFLICT (doc_id, user_id) DO NOTHING`, id, userFrom(r.Context()).ID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+type accessRequestJSON struct {
+	Username    string    `json:"username"`
+	RequestedAt time.Time `json:"requestedAt"`
+}
+
+// ownerDocument loads {id} for the caller and requires them to be the owner
+// (404 without access, 403 with another role).
+func (s *Server) ownerDocument(w http.ResponseWriter, r *http.Request) (documentJSON, bool) {
+	d, ok := s.loadDocument(w, r)
+	if !ok {
+		return d, false
+	}
+	if d.Role != roleOwner {
+		writeError(w, http.StatusForbidden, "only the owner can manage access")
+		return d, false
+	}
+	return d, true
+}
+
+// listAccessRequests handles GET /api/documents/{id}/access-requests: the
+// owner sees pending requests, oldest first.
+func (s *Server) listAccessRequests(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.ownerDocument(w, r)
+	if !ok {
+		return
+	}
+	rows, err := s.DB.Query(r.Context(), `
+		SELECT u.username, q.created_at FROM access_requests q JOIN users u ON u.id = q.user_id
+		WHERE q.doc_id = $1::uuid ORDER BY q.created_at, u.username`, d.ID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	reqs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[accessRequestJSON])
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if reqs == nil {
+		reqs = []accessRequestJSON{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": reqs})
+}
+
+// takeRequest deletes the pending request of username on docID and returns
+// the requester's id, or errNotFound.
+func (s *Server) takeRequest(r *http.Request, docID, username string) (int64, error) {
+	var userID int64
+	err := s.DB.QueryRow(r.Context(), `
+		DELETE FROM access_requests q USING users u
+		WHERE q.doc_id = $1::uuid AND q.user_id = u.id AND u.username = $2
+		RETURNING q.user_id`, docID, username).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errNotFound
+	}
+	return userID, err
+}
+
+// approveAccessRequest handles POST
+// /api/documents/{id}/access-requests/{username}/approve {role}: the owner
+// makes the requester a member with that role.
+func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.ownerDocument(w, r)
+	if !ok {
+		return
+	}
+	var req roleRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Role != roleEditor && req.Role != roleViewer {
+		writeError(w, http.StatusBadRequest, "role must be editor or viewer")
+		return
+	}
+	userID, err := s.takeRequest(r, d.ID, r.PathValue("username"))
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "no such request")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	m, err := upsertMember(r.Context(), s, d.ID, userID, req.Role, userFrom(r.Context()).ID)
+	if isForeignKeyViolation(err) {
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	}
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	// A requester who was connected through the link gets the new role.
+	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), "role changed")
+	writeJSON(w, http.StatusOK, m)
+}
+
+// denyAccessRequest handles DELETE /api/documents/{id}/access-requests/{username}.
+func (s *Server) denyAccessRequest(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.ownerDocument(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.takeRequest(r, d.ID, r.PathValue("username")); errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "no such request")
+		return
+	} else if err != nil {
+		internalError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type transferRequest struct {
+	Username string `json:"username"`
+}
+
+// transferOwnership handles POST /api/documents/{id}/transfer {username}: the
+// owner hands the document to an existing member, and becomes an editor
+// (recorded as added by themself). Both users' sync connections close with
+// 4403, as on any role change.
+func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.ownerDocument(w, r)
+	if !ok {
+		return
+	}
+	var req transferRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	switch {
+	case req.Username == "":
+		writeError(w, http.StatusBadRequest, "username is required")
+		return
+	case req.Username == d.Owner:
+		writeError(w, http.StatusBadRequest, "you already own this document")
+		return
+	}
+	me := userFrom(r.Context()).ID
+	var newOwner int64
+	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
+		// Lock the document so two transfers cannot interleave.
+		var owner int64
+		if err := tx.QueryRow(r.Context(), "SELECT owner_id FROM documents WHERE id = $1::uuid FOR UPDATE", d.ID).Scan(&owner); err != nil {
+			return err
+		}
+		if owner != me {
+			return errForbidden
+		}
+		err := tx.QueryRow(r.Context(), `
+			DELETE FROM doc_members m USING users u
+			WHERE m.doc_id = $1::uuid AND m.user_id = u.id AND u.username = $2
+			RETURNING m.user_id`, d.ID, req.Username).Scan(&newOwner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", d.ID, newOwner); err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(),
+			"INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, 'editor', $2)", d.ID, me)
+		return err
+	})
+	switch {
+	case errors.Is(err, errNotFound):
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	case errors.Is(err, errForbidden), errors.Is(err, pgx.ErrNoRows):
+		writeError(w, http.StatusForbidden, "only the owner can transfer the document")
+		return
+	case err != nil:
+		internalError(w, err)
+		return
+	}
+	s.hub.closeUserUnlessRole(d.ID, newOwner, roleOwner, "role changed")
+	s.hub.closeUserUnlessRole(d.ID, me, effectiveRole(roleEditor, deref(d.LinkRole)), "role changed")
+	fresh, err := documentFor(r.Context(), s.DB, d.ID, me)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, fresh)
+}

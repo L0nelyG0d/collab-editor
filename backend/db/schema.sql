@@ -43,3 +43,20 @@ CREATE TABLE IF NOT EXISTS doc_versions (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS doc_versions_doc_id_idx ON doc_versions (doc_id, created_at DESC);
+
+-- Google Docs-style access (#18).
+-- General access: NULL = restricted (members only); 'viewer' or 'editor' =
+-- any signed-in user who has the link gets that role. Link roles are derived
+-- per request, never stored per visitor.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS link_role text CHECK (link_role IN ('viewer', 'editor'));
+-- Who added a member and when (added_by NULL: unknown, or that user is gone).
+ALTER TABLE doc_members ADD COLUMN IF NOT EXISTS added_by bigint REFERENCES users (id) ON DELETE SET NULL;
+ALTER TABLE doc_members ADD COLUMN IF NOT EXISTS added_at timestamptz NOT NULL DEFAULT now();
+
+-- Pending requests for access from non-members.
+CREATE TABLE IF NOT EXISTS access_requests (
+    doc_id     uuid        NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    user_id    bigint      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (doc_id, user_id)
+);

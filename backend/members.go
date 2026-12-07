@@ -1,31 +1,39 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
+// memberJSON is the API's Member. AddedBy and AddedAt are null for the owner
+// (and AddedBy for a member whose adder no longer exists).
 type memberJSON struct {
-	Username string `json:"username"`
-	Role     string `json:"role"`
+	Username string     `json:"username"`
+	Role     string     `json:"role"`
+	AddedBy  *string    `json:"addedBy"`
+	AddedAt  *time.Time `json:"addedAt"`
 }
 
-// listMembers handles GET /api/documents/{id}/members: any member may look;
-// the owner comes first, then the members by username.
+// listMembers handles GET /api/documents/{id}/members: anyone with access may
+// look; the owner comes first, then the members by username.
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.loadDocument(w, r)
 	if !ok {
 		return
 	}
 	rows, err := s.DB.Query(r.Context(), `
-		SELECT username, role FROM (
-			SELECT u.username, 'owner' AS role, 0 AS ord
+		SELECT username, role, added_by, added_at FROM (
+			SELECT u.username, 'owner' AS role, NULL::text AS added_by, NULL::timestamptz AS added_at, 0 AS ord
 			FROM documents d JOIN users u ON u.id = d.owner_id WHERE d.id = $1::uuid
 			UNION ALL
-			SELECT u.username, m.role, 1
-			FROM doc_members m JOIN users u ON u.id = m.user_id WHERE m.doc_id = $1::uuid
+			SELECT u.username, m.role, a.username, m.added_at, 1
+			FROM doc_members m JOIN users u ON u.id = m.user_id
+			LEFT JOIN users a ON a.id = m.added_by
+			WHERE m.doc_id = $1::uuid
 		) t ORDER BY ord, username`, d.ID)
 	if err != nil {
 		internalError(w, err)
@@ -47,8 +55,8 @@ type roleRequest struct {
 }
 
 // setMember handles PUT /api/documents/{id}/members/{username}: the owner
-// adds a member or changes their role. A changed role closes that user's
-// sync connections with 4403.
+// adds a member or changes their role. Sync connections of that user whose
+// effective role changes close with 4403.
 func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.loadDocument(w, r)
 	if !ok {
@@ -80,13 +88,7 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	// prev sees the row as it was before this statement: NULL for a new member.
-	var prev *string
-	err = s.DB.QueryRow(r.Context(), `
-		WITH prev AS (SELECT role FROM doc_members WHERE doc_id = $1::uuid AND user_id = $2)
-		INSERT INTO doc_members (doc_id, user_id, role) VALUES ($1::uuid, $2, $3)
-		ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role
-		RETURNING (SELECT role FROM prev)`, d.ID, userID, req.Role).Scan(&prev)
+	m, err := upsertMember(r.Context(), s, d.ID, userID, req.Role, userFrom(r.Context()).ID)
 	if isForeignKeyViolation(err) { // document deleted meanwhile
 		writeError(w, http.StatusNotFound, "document not found")
 		return
@@ -95,15 +97,37 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	if prev != nil && *prev != req.Role {
-		s.hub.closeUser(d.ID, userID, "role changed")
+	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), "role changed")
+	writeJSON(w, http.StatusOK, m)
+}
+
+// upsertMember adds userID to docID with role, recording addedBy and the
+// time, or changes the role of an existing member (keeping who added them
+// and when). It returns the member as the API shows it.
+func upsertMember(ctx context.Context, s *Server, docID string, userID int64, role string, addedBy int64) (memberJSON, error) {
+	m := memberJSON{Role: role}
+	err := s.DB.QueryRow(ctx, `
+		WITH up AS (
+			INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, $3, $4)
+			ON CONFLICT (doc_id, user_id) DO UPDATE SET role = EXCLUDED.role
+			RETURNING user_id, added_by, added_at)
+		SELECT u.username, a.username, up.added_at
+		FROM up JOIN users u ON u.id = up.user_id LEFT JOIN users a ON a.id = up.added_by`,
+		docID, userID, role, addedBy).Scan(&m.Username, &m.AddedBy, &m.AddedAt)
+	return m, err
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
 	}
-	writeJSON(w, http.StatusOK, memberJSON{Username: target, Role: req.Role})
+	return *s
 }
 
 // removeMember handles DELETE /api/documents/{id}/members/{username}: the
-// owner removes anyone but themself; a member may remove themself. The
-// removed user's sync connections close with 4403.
+// owner removes anyone but themself; a member may remove themself. Sync
+// connections of the removed user close with 4403 unless the link still
+// gives them the same role.
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.loadDocument(w, r)
 	if !ok {
@@ -131,6 +155,6 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, err)
 		return
 	}
-	s.hub.closeUser(d.ID, userID, "access removed")
+	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole("", deref(d.LinkRole)), "access removed")
 	w.WriteHeader(http.StatusNoContent)
 }
