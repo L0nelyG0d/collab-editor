@@ -317,6 +317,7 @@ export function EditorPage() {
                 title={doc.title}
                 onEditor={setEditor}
                 onIncompatible={onIncompatible}
+                canFormat={!readOnly && !incompatible}
               />
             )
           ) : (
