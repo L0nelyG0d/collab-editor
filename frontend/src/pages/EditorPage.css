@@ -156,3 +156,15 @@
 .editor-share {
   flex-shrink: 0;
 }
+
+.need-access {
+  max-width: 560px;
+}
+
+.need-access p {
+  margin: 12px 0 20px;
+}
+
+.need-access__back {
+  margin-top: 24px !important;
+}

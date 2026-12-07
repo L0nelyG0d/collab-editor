@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useAuth, useUser } from '../auth/AuthContext'
 import { inkFor, type AwarenessUser } from '../collab/inks'
 import { useCollabSession, usePeers, useProviderState } from '../collab/useCollab'
@@ -35,6 +35,8 @@ export function EditorPage() {
   const navigate = useNavigate()
   const [doc, setDoc] = useState<DocumentInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** 404 on open: no role here (or no such document; the API never tells them apart). */
+  const [noAccess, setNoAccess] = useState(false)
   const [accessError, setAccessError] = useState(false)
   const [sharing, setSharing] = useState(false)
   const [panel, setPanel] = useState<'versions' | 'comments' | null>(null)
@@ -61,6 +63,7 @@ export function EditorPage() {
     let cancelled = false
     setDoc(null)
     setLoadError(null)
+    setNoAccess(false)
     api.getDocument(id).then(
       (d) => {
         offlineProfile.saveDoc(me.id, d)
@@ -71,6 +74,7 @@ export function EditorPage() {
         // Offline: reopen from what this device remembers about the document.
         const cached = err instanceof ApiError && err.isNetworkError ? offlineProfile.loadDoc(me.id, id) : null
         if (cached) setDoc(cached)
+        else if (err instanceof ApiError && err.status === 404) setNoAccess(true)
         else setLoadError(describeError(err, 'open'))
       },
     )
@@ -192,6 +196,8 @@ export function EditorPage() {
     })
   }
 
+  if (noAccess) return <NeedAccess docId={id} />
+
   return (
     <div className="app editor-app">
       <AppHeader>
@@ -238,6 +244,12 @@ export function EditorPage() {
           me={me.username}
           onClose={() => setSharing(false)}
           onLeft={() => loseAccess(`You left “${doc.title}”.`)}
+          onDocChange={(fresh) => {
+            // Link access changed, or ownership moved: our role may differ now.
+            setDoc(fresh)
+            offlineProfile.saveDoc(me.id, fresh)
+            provider?.setReadOnly(fresh.role === 'viewer')
+          }}
         />
       )}
 
@@ -398,5 +410,60 @@ function ReauthForm({ username, onLoggedIn, onDiscard }: { username: string; onL
         </p>
       )}
     </form>
+  )
+}
+
+/**
+ * Opening a document you have no role in. The page says nothing about the
+ * document itself (a 404 never reveals whether it exists); the request is
+ * accepted either way and reaches the owner only if there is one.
+ */
+function NeedAccess({ docId }: { docId: string }) {
+  const { api } = useServices()
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle')
+  const [error, setError] = useState<string | null>(null)
+
+  async function request() {
+    setState('sending')
+    setError(null)
+    try {
+      await api.requestAccess(docId)
+      setState('sent')
+    } catch (err) {
+      setError(describeError(err, 'share'))
+      setState('idle')
+    }
+  }
+
+  return (
+    <div className="app">
+      <AppHeader />
+      <main className="dashboard">
+        <div className="dashboard__sheet need-access">
+          <h1>You need access</h1>
+          <p>
+            Ask the owner to share this document with you, or request access here. If another of your accounts has
+            access, log in with that one.
+          </p>
+          {state === 'sent' ? (
+            <p className="notice" role="status">
+              Request sent. The owner will see it.
+            </p>
+          ) : (
+            <button type="button" className="button button--primary" onClick={() => void request()} disabled={state === 'sending'}>
+              {state === 'sending' ? 'Sending…' : 'Request access'}
+            </button>
+          )}
+          {error && (
+            <p className="notice notice--error" role="alert">
+              {error}
+            </p>
+          )}
+          <p className="need-access__back">
+            <Link to="/">Back to documents</Link>
+          </p>
+        </div>
+      </main>
+    </div>
   )
 }

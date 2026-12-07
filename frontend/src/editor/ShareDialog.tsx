@@ -4,7 +4,7 @@ import { Dialog } from '../components/Dialog'
 import { ApiError } from '../services/http'
 import { describeError } from '../services/messages'
 import { useApi } from '../services/ServicesContext'
-import type { DocumentInfo, Member, MemberRole } from '../services/types'
+import type { AccessRequest, DocumentInfo, LinkRole, Member, MemberRole } from '../services/types'
 import './ShareDialog.css'
 
 const ROLE_LABEL = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' } as const
@@ -22,11 +22,14 @@ export function ShareDialog({
   me,
   onClose,
   onLeft,
+  onDocChange,
 }: {
   doc: DocumentInfo
   me: string
   onClose: () => void
   onLeft: () => void
+  /** General access or ownership changed: the document as the caller now sees it. */
+  onDocChange?: (doc: DocumentInfo) => void
 }) {
   const api = useApi()
   const isOwner = doc.role === 'owner'
@@ -34,6 +37,8 @@ export function ShareDialog({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
+  const [requests, setRequests] = useState<AccessRequest[]>([])
+  const [confirmOwner, setConfirmOwner] = useState<string | null>(null)
   const usernameRef = useRef<HTMLInputElement>(null)
   const leaveRef = useRef<HTMLButtonElement>(null)
 
@@ -49,6 +54,54 @@ export function ShareDialog({
   useEffect(() => {
     void load()
   }, [load])
+
+  // Pending requests are the owner's to see.
+  useEffect(() => {
+    if (!isOwner) return
+    api.listAccessRequests(doc.id).then(setRequests, () => setRequests([]))
+  }, [api, doc.id, isOwner])
+
+  const isMember = !!members?.some((m) => m.username === me)
+
+  async function approve(username: string, role: MemberRole) {
+    setError(null)
+    try {
+      const m = await api.approveAccessRequest(doc.id, username, role)
+      setRequests((list) => list.filter((r) => r.username !== username))
+      setMembers((list) => {
+        const [owner, ...others] = (list ?? []).filter((x) => x.username !== m.username)
+        return [owner, ...[...others, m].sort((a, b) => a.username.localeCompare(b.username))]
+      })
+      setNotice(granted(username, role))
+    } catch (err) {
+      setError(describeError(err, 'share'))
+    }
+  }
+
+  async function deny(username: string) {
+    setError(null)
+    try {
+      await api.denyAccessRequest(doc.id, username)
+      setRequests((list) => list.filter((r) => r.username !== username))
+      setNotice(`Denied ${username}'s request.`)
+    } catch (err) {
+      setError(describeError(err, 'share'))
+    }
+  }
+
+  async function makeOwner(username: string) {
+    setError(null)
+    try {
+      const fresh = await api.transferOwnership(doc.id, username)
+      setConfirmOwner(null)
+      setRequests([])
+      setNotice(`${username} is now the owner. You are an editor.`)
+      onDocChange?.(fresh)
+      void load()
+    } catch (err) {
+      setError(describeError(err, 'share'))
+    }
+  }
 
   async function changeRole(username: string, role: MemberRole) {
     setError(null)
@@ -101,6 +154,31 @@ export function ShareDialog({
         {notice}
       </p>
 
+      <GeneralAccess
+        doc={doc}
+        onChange={onDocChange}
+        onNotice={setNotice}
+        onError={setError}
+      />
+
+      {doc.viaLink && !isMember && members && (
+        <p className="share__via-link">
+          You can {doc.role === 'editor' ? 'edit' : 'view'} this document through its link. You are not on the list of
+          people with access.
+        </p>
+      )}
+
+      {isOwner && requests.length > 0 && (
+        <>
+          <h3 className="share__heading">Requests for access</h3>
+          <ul className="share__list" aria-label="Requests for access">
+            {requests.map((r) => (
+              <RequestRow key={r.username} request={r} onApprove={approve} onDeny={deny} />
+            ))}
+          </ul>
+        </>
+      )}
+
       {loadError && (
         <div className="notice notice--error" role="alert">
           <p className="share__load-error">{loadError}</p>
@@ -118,6 +196,11 @@ export function ShareDialog({
               <span className="share__name">
                 {m.username}
                 {m.username === me && <span className="share__you"> (you)</span>}
+                {m.addedAt && (
+                  <span className="share__added">
+                    {m.addedBy ? `Added by ${m.addedBy} on ${shortDate(m.addedAt)}` : `Added on ${shortDate(m.addedAt)}`}
+                  </span>
+                )}
               </span>
               {isOwner && m.role !== 'owner' ? (
                 <span className="share__controls">
@@ -141,6 +224,14 @@ export function ShareDialog({
                   >
                     Remove
                   </button>
+                  <button
+                    type="button"
+                    className="button button--quiet"
+                    aria-label={`Make ${m.username} the owner`}
+                    onClick={() => setConfirmOwner(m.username)}
+                  >
+                    Make owner
+                  </button>
                 </span>
               ) : (
                 <span className="share__role">{ROLE_LABEL[m.role]}</span>
@@ -150,7 +241,12 @@ export function ShareDialog({
         </ul>
       )}
 
-      {!isOwner && <LeaveControl doc={doc} me={me} buttonRef={leaveRef} onLeft={onLeft} onError={setError} />}
+      {isOwner && confirmOwner && (
+        <ConfirmOwner username={confirmOwner} onConfirm={() => void makeOwner(confirmOwner)} onCancel={() => setConfirmOwner(null)} />
+      )}
+
+      {/* Link visitors are not members, so there is nothing to leave. */}
+      {!isOwner && isMember && <LeaveControl doc={doc} me={me} buttonRef={leaveRef} onLeft={onLeft} onError={setError} />}
     </Dialog>
   )
 }
@@ -275,6 +371,164 @@ function LeaveControl({
         </button>
         <button ref={stayRef} type="button" className="button" onClick={() => setConfirming(false)} disabled={pending}>
           Stay
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function shortDate(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+/** Restricted, or anyone signed in with the link (as viewer or editor); plus the link itself. */
+function GeneralAccess({
+  doc,
+  onChange,
+  onNotice,
+  onError,
+}: {
+  doc: DocumentInfo
+  onChange?: (doc: DocumentInfo) => void
+  onNotice: (text: string) => void
+  onError: (text: string | null) => void
+}) {
+  const api = useApi()
+  const id = useId()
+  const isOwner = doc.role === 'owner'
+  const linkRole = doc.linkRole ?? null
+  const url = `${window.location.origin}/d/${doc.id}`
+  const [pending, setPending] = useState(false)
+  const [manualCopy, setManualCopy] = useState(false)
+
+  async function set(role: LinkRole | 'none') {
+    setPending(true)
+    onError(null)
+    try {
+      onChange?.(await api.setLinkAccess(doc.id, role))
+    } catch (err) {
+      onError(describeError(err, 'share'))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(url)
+      onNotice('Link copied.')
+    } catch {
+      // No clipboard permission: show the link to copy by hand.
+      setManualCopy(true)
+    }
+  }
+
+  const summary = linkRole
+    ? `Anyone signed in with the link can ${linkRole === 'editor' ? 'edit' : 'view'}.`
+    : 'Only people with access can open it.'
+
+  return (
+    <div className="share__general" role="group" aria-label="General access">
+      <h3 className="share__heading">General access</h3>
+      {isOwner ? (
+        <div className="share__general-controls">
+          <label className="visually-hidden" htmlFor={`${id}-who`}>
+            Who can open it
+          </label>
+          <select
+            id={`${id}-who`}
+            className="share__select"
+            value={linkRole ? 'link' : 'restricted'}
+            disabled={pending}
+            onChange={(e) => void set(e.target.value === 'link' ? 'viewer' : 'none')}
+          >
+            <option value="restricted">Restricted</option>
+            <option value="link">Anyone with the link</option>
+          </select>
+          {linkRole && (
+            <>
+              <label className="visually-hidden" htmlFor={`${id}-role`}>
+                Link role
+              </label>
+              <select
+                id={`${id}-role`}
+                className="share__select"
+                value={linkRole}
+                disabled={pending}
+                onChange={(e) => void set(e.target.value as LinkRole)}
+              >
+                <option value="viewer">Viewer</option>
+                <option value="editor">Editor</option>
+              </select>
+            </>
+          )}
+        </div>
+      ) : null}
+      <p className="share__summary">{summary}</p>
+      <button type="button" className="button" onClick={() => void copy()}>
+        Copy link
+      </button>
+      {manualCopy && (
+        <p className="share__manual">
+          <label htmlFor={`${id}-url`}>Copy this link</label>
+          <input id={`${id}-url`} className="input" readOnly value={url} onFocus={(e) => e.currentTarget.select()} autoFocus />
+        </p>
+      )}
+    </div>
+  )
+}
+
+function RequestRow({
+  request,
+  onApprove,
+  onDeny,
+}: {
+  request: AccessRequest
+  onApprove: (username: string, role: MemberRole) => void
+  onDeny: (username: string) => void
+}) {
+  const [role, setRole] = useState<MemberRole>('viewer')
+  const id = useId()
+  return (
+    <li className="share__person">
+      <span className="share__name">
+        {request.username}
+        <span className="share__added">Asked on {shortDate(request.requestedAt)}</span>
+      </span>
+      <span className="share__controls">
+        <label className="visually-hidden" htmlFor={id}>
+          Role for {request.username}
+        </label>
+        <select id={id} className="share__select" value={role} onChange={(e) => setRole(e.target.value as MemberRole)}>
+          <option value="viewer">Viewer</option>
+          <option value="editor">Editor</option>
+        </select>
+        <button type="button" className="button button--quiet" aria-label={`Approve ${request.username}`} onClick={() => onApprove(request.username, role)}>
+          Approve
+        </button>
+        <button type="button" className="button button--quiet doc-row__delete" aria-label={`Deny ${request.username}`} onClick={() => onDeny(request.username)}>
+          Deny
+        </button>
+      </span>
+    </li>
+  )
+}
+
+function ConfirmOwner({ username, onConfirm, onCancel }: { username: string; onConfirm: () => void; onCancel: () => void }) {
+  const keep = useRef<HTMLButtonElement>(null)
+  useEffect(() => keep.current?.focus(), [])
+  return (
+    <div className="doc-row__confirm share__confirm" role="group" aria-label={`Make ${username} the owner`}>
+      <p>
+        {username} becomes the owner. You become an editor: you can no longer share, transfer or delete this document.
+      </p>
+      <div className="doc-row__confirm-actions">
+        <button type="button" className="button button--danger" onClick={onConfirm}>
+          Make owner
+        </button>
+        <button ref={keep} type="button" className="button" onClick={onCancel}>
+          Keep ownership
         </button>
       </div>
     </div>

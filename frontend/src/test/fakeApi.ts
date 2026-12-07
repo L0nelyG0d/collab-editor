@@ -2,7 +2,7 @@ import type { WebSocketFactory } from '../collab/provider'
 import type { ApiService } from '../services/api'
 import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
-import type { Credentials, DocumentInfo, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
+import type { AccessRequest, Credentials, DocumentInfo, LinkRole, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
 import { FakeWebSocket } from './fakeSync'
 import { MemoryDocStore } from './memoryDocStore'
 import type { LocalDocStore } from '../collab/localStore'
@@ -12,6 +12,11 @@ interface StoredDoc {
   title: string
   owner: string
   members: Map<string, Exclude<Role, 'owner'>>
+  /** Who added each member, and when. */
+  added: Map<string, { by: string | null; at: string }>
+  linkRole: LinkRole | null
+  /** Pending access requests: username -> when. */
+  requests: Map<string, string>
   versions: VersionWithState[]
   createdAt: string
   updatedAt: string
@@ -49,7 +54,18 @@ export class FakeApi implements ApiService {
   addDoc(title: string, owner: string, members: Record<string, 'editor' | 'viewer'> = {}, updatedAt?: string): string {
     const id = `doc-${this.nextDocId++}`
     const ts = updatedAt ?? this.tick()
-    this.docs.set(id, { id, title, owner, members: new Map(Object.entries(members)), versions: [], createdAt: ts, updatedAt: ts })
+    this.docs.set(id, {
+      id,
+      title,
+      owner,
+      members: new Map(Object.entries(members)),
+      added: new Map(Object.keys(members).map((m) => [m, { by: owner, at: ts }])),
+      linkRole: null,
+      requests: new Map(),
+      versions: [],
+      createdAt: ts,
+      updatedAt: ts,
+    })
     return id
   }
 
@@ -102,15 +118,24 @@ export class FakeApi implements ApiService {
     return this.session
   }
 
+  /** plan.md: owner, else the most permissive of membership and the link role. */
   private roleOf(doc: StoredDoc, username: string): Role | null {
     if (doc.owner === username) return 'owner'
-    return doc.members.get(username) ?? null
+    const member = doc.members.get(username) ?? null
+    if (member === 'editor' || doc.linkRole === 'editor') return 'editor'
+    return member ?? doc.linkRole
+  }
+
+  private viaLink(doc: StoredDoc, username: string): boolean {
+    if (doc.owner === username) return false
+    const member = doc.members.get(username)
+    return !member || (member === 'viewer' && doc.linkRole === 'editor')
   }
 
   private view(doc: StoredDoc, username: string): DocumentInfo {
     const role = this.roleOf(doc, username)!
-    const { id, title, owner, createdAt, updatedAt } = doc
-    return { id, title, owner, role, createdAt, updatedAt }
+    const { id, title, owner, createdAt, updatedAt, linkRole } = doc
+    return { id, title, owner, role, linkRole, viaLink: this.viaLink(doc, username), createdAt, updatedAt }
   }
 
   private find(id: string): { doc: StoredDoc; user: string; role: Role } {
@@ -152,7 +177,8 @@ export class FakeApi implements ApiService {
     this.begin('listDocuments', [])
     const user = this.requireUser()
     return [...this.docs.values()]
-      .filter((d) => this.roleOf(d, user))
+      // Link visitors are not members: their dashboard does not list the document.
+      .filter((d) => d.owner === user || d.members.has(user))
       .map((d) => this.view(d, user))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
@@ -193,9 +219,9 @@ export class FakeApi implements ApiService {
     this.begin('listMembers', [id])
     const { doc } = this.find(id)
     const members = [...doc.members.entries()]
-      .map(([username, role]) => ({ username, role }) as Member)
+      .map(([username, role]) => ({ username, role, addedBy: doc.added.get(username)?.by ?? null, addedAt: doc.added.get(username)?.at ?? null }) as Member)
       .sort((a, b) => a.username.localeCompare(b.username))
-    return [{ username: doc.owner, role: 'owner' }, ...members]
+    return [{ username: doc.owner, role: 'owner', addedBy: null, addedAt: null }, ...members]
   }
 
   async setMember(id: string, username: string, role: MemberRole): Promise<Member> {
@@ -205,8 +231,12 @@ export class FakeApi implements ApiService {
     if (role !== 'editor' && role !== 'viewer') throw new ApiError(400, 'role must be editor or viewer')
     if (username === doc.owner) throw new ApiError(400, 'the owner already has full access')
     if (!this.users.has(username)) throw new ApiError(404, 'user not found')
+    const user = this.session!
+    if (!doc.members.has(username)) doc.added.set(username, { by: user, at: this.tick() })
     doc.members.set(username, role)
-    return { username, role }
+    doc.requests.delete(username)
+    const a = doc.added.get(username)!
+    return { username, role, addedBy: a.by, addedAt: a.at }
   }
 
   async removeMember(id: string, username: string): Promise<void> {
@@ -249,5 +279,70 @@ export class FakeApi implements ApiService {
     const v = doc.versions.find((x) => x.id === versionId)
     if (!v) throw new ApiError(404, 'version not found')
     return { ...v }
+  }
+
+  /** Seeds a pending request. */
+  addRequest(docId: string, username: string) {
+    this.docs.get(docId)!.requests.set(username, this.tick())
+  }
+
+  private ownerDoc(id: string) {
+    const found = this.find(id)
+    if (found.role !== 'owner') throw new ApiError(403, 'only the owner can do that')
+    return found
+  }
+
+  async setLinkAccess(id: string, role: LinkRole | 'none'): Promise<DocumentInfo> {
+    this.begin('setLinkAccess', [id, role])
+    const { doc, user } = this.ownerDoc(id)
+    if (role !== 'none' && role !== 'viewer' && role !== 'editor') throw new ApiError(400, 'role must be viewer, editor or none')
+    doc.linkRole = role === 'none' ? null : role
+    return this.view(doc, user)
+  }
+
+  async requestAccess(id: string): Promise<void> {
+    this.begin('requestAccess', [id])
+    const user = this.requireUser()
+    const doc = this.docs.get(id)
+    // Always 202; stored only for an existing document the caller is not in.
+    if (doc && doc.owner !== user && !doc.members.has(user)) doc.requests.set(user, this.tick())
+  }
+
+  async listAccessRequests(id: string): Promise<AccessRequest[]> {
+    this.begin('listAccessRequests', [id])
+    const { doc } = this.ownerDoc(id)
+    return [...doc.requests.entries()]
+      .map(([username, requestedAt]) => ({ username, requestedAt }))
+      .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt))
+  }
+
+  async approveAccessRequest(id: string, username: string, role: MemberRole): Promise<Member> {
+    this.begin('approveAccessRequest', [id, username, role])
+    const { doc } = this.ownerDoc(id)
+    if (role !== 'editor' && role !== 'viewer') throw new ApiError(400, 'role must be editor or viewer')
+    if (!doc.requests.has(username)) throw new ApiError(404, 'request not found')
+    doc.requests.delete(username)
+    doc.members.set(username, role)
+    const at = this.tick()
+    doc.added.set(username, { by: this.session, at })
+    return { username, role, addedBy: this.session, addedAt: at }
+  }
+
+  async denyAccessRequest(id: string, username: string): Promise<void> {
+    this.begin('denyAccessRequest', [id, username])
+    const { doc } = this.ownerDoc(id)
+    if (!doc.requests.delete(username)) throw new ApiError(404, 'request not found')
+  }
+
+  async transferOwnership(id: string, username: string): Promise<DocumentInfo> {
+    this.begin('transferOwnership', [id, username])
+    const { doc, user } = this.ownerDoc(id)
+    if (!doc.members.has(username)) throw new ApiError(400, 'the new owner must be a member')
+    doc.members.delete(username)
+    doc.added.delete(username)
+    doc.owner = username
+    doc.members.set(user, 'editor')
+    doc.added.set(user, { by: username, at: this.tick() })
+    return this.view(doc, user)
   }
 }

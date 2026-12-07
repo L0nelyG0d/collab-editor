@@ -1,6 +1,6 @@
 import { fromBase64, toBase64 } from '../lib/base64'
 import { ApiError, createHttpClient, type HttpClientOptions } from './http'
-import type { Credentials, DocumentInfo, Member, MemberRole, User, Version, VersionWithState } from './types'
+import type { AccessRequest, Credentials, DocumentInfo, LinkRole, Member, MemberRole, User, Version, VersionWithState } from './types'
 
 /** Every REST call the app makes goes through this interface. */
 export interface ApiService {
@@ -28,6 +28,17 @@ export interface ApiService {
   /** Owner and editors: save `state` (a full Yjs update) under `name`. */
   saveVersion(id: string, name: string, state: Uint8Array): Promise<Version>
   getVersion(id: string, versionId: number): Promise<VersionWithState>
+
+  /** Owner: general access by link ('none' makes the document restricted). */
+  setLinkAccess(id: string, role: LinkRole | 'none'): Promise<DocumentInfo>
+  /** Ask the owner for access. Always succeeds (202), so it reveals nothing about the document. */
+  requestAccess(id: string): Promise<void>
+  /** Owner: pending requests, oldest first. */
+  listAccessRequests(id: string): Promise<AccessRequest[]>
+  approveAccessRequest(id: string, username: string, role: MemberRole): Promise<Member>
+  denyAccessRequest(id: string, username: string): Promise<void>
+  /** Owner: hand the document to an existing member; returns it as the caller now sees it (as an editor). */
+  transferOwnership(id: string, username: string): Promise<DocumentInfo>
 }
 
 export function createHttpApi(options: HttpClientOptions = {}): ApiService {
@@ -74,5 +85,17 @@ export function createHttpApi(options: HttpClientOptions = {}): ApiService {
       const v = await http.request<Version & { state: string }>('GET', `${doc(id)}/versions/${encodeURIComponent(String(versionId))}`)
       return { ...v, state: fromBase64(v.state) }
     },
+
+    setLinkAccess: (id, role) => http.request<DocumentInfo>('PUT', `${doc(id)}/link-access`, { role }),
+    requestAccess: (id) => http.request<void>('POST', `${doc(id)}/access-requests`),
+    async listAccessRequests(id) {
+      const res = await http.request<{ requests: AccessRequest[] }>('GET', `${doc(id)}/access-requests`)
+      return res.requests
+    },
+    approveAccessRequest: (id, username, role) =>
+      http.request<Member>('POST', `${doc(id)}/access-requests/${encodeURIComponent(username)}/approve`, { role }),
+    denyAccessRequest: (id, username) =>
+      http.request<void>('DELETE', `${doc(id)}/access-requests/${encodeURIComponent(username)}`),
+    transferOwnership: (id, username) => http.request<DocumentInfo>('POST', `${doc(id)}/transfer`, { username }),
   }
 }

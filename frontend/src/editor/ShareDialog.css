@@ -84,3 +84,51 @@
 .share__confirm {
   margin-top: 18px;
 }
+
+.share__heading {
+  margin: 16px 0 6px;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.share__general {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.share__general-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.share__summary {
+  margin: 8px 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.share__manual {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+
+.share__via-link {
+  margin: 12px 0 0;
+  font-size: 14px;
+  color: var(--ink-soft);
+}
+
+.share__added {
+  display: block;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.share__controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
