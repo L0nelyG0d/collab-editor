@@ -114,6 +114,30 @@ describe('offline', () => {
     expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual([])
   })
 
+  it('keeps unsynced offline edits on a failed log out unless the person confirms deleting them', async () => {
+    const d = device()
+    const { user } = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('Offline only')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only'))
+    expect(syncStatus()).toHaveTextContent('Offline, changes not saved yet')
+
+    await user.click(screen.getByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Logging out needs a connection')
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
+    expect(await editorBox('Field notes')).toHaveTextContent('Offline only')
+
+    await user.click(screen.getByRole('button', { name: 'Delete them and log out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The copies on this device were removed, but the server session could not be ended.',
+    )
+    expect(d.store.data.size).toBe(0)
+  })
+
   it('clears the document’s local data when access is lost', async () => {
     const d = device()
     // amara is a member (not owner) of tomas's document here.
