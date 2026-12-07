@@ -52,3 +52,9 @@ TestVersionsRequireAuth
 TestSaveVersion
 TestListVersions
 TestGetVersion
+TestLinkAccessRoles
+TestLinkAccessSockets
+TestLinkVisitorJoiningAsMember
+TestAccessRequests
+TestTransferOwnership
+TestMembersShowWhoAddedThemAndWhen

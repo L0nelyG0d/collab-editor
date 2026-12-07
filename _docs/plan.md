@@ -4,8 +4,8 @@
 A real-time collaborative document editor. Users register, create documents, share them and edit together with live cursors.
 React + Vite + TypeScript, TipTap + Yjs; Go (`net/http`, `pgx`, `github.com/coder/websocket`); PostgreSQL.
 
-Features: accounts; document CRUD; live co-editing with cursors; sharing with roles; offline editing; version history; comments.
-Out of scope: images and file uploads, folders, public links, email, password reset, more than one server instance.
+Features: accounts; document CRUD; live co-editing with cursors; sharing with roles, link access for signed-in users, requests for access and ownership transfer; offline editing; version history; comments.
+Out of scope: images and file uploads, folders, anonymous (signed-out) access, email, password reset, more than one server instance.
 
 ## Layout
 `backend/` (Go API and sync server, `db/schema.sql`), `frontend/` (React SPA; `src/services`, `src/collab`), `e2e/` (Playwright), `scripts/`, `deploy/`, `.github/workflows/`, `_docs/`.
@@ -17,9 +17,10 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | table | columns |
 |---|---|
 | users | id bigserial pk, username text unique, password_hash text, created_at |
-| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, created_at, updated_at |
+| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, link_role text null in ('viewer','editor'), created_at, updated_at |
 | doc_updates | doc_id fk documents on delete cascade, seq bigint, data bytea, pk (doc_id, seq) |
-| doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), pk (doc_id, user_id) |
+| doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
+| access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |
 | doc_versions | id bigserial pk, doc_id fk cascade, name text, state bytea, author_id fk users, created_at |
 
 The owner is `documents.owner_id`; `doc_members` holds everyone else.
@@ -28,8 +29,11 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 - Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.
 - Session: JWT in cookie `session` (HttpOnly, SameSite=Lax, Secure in production), 7 days.
 - Writing requests with a body need `Content-Type: application/json`; a foreign `Origin` is rejected (403). Login and register are rate limited (429).
-- A user who is not a member gets 404 for a document, never 403. A member without enough rights gets 403.
-- Viewers read; editors read, edit, rename, save and restore versions, comment; the owner also shares and deletes.
+- General access: a document is restricted (default: owner and members only) or open to anyone signed in who has the link, as viewer or editor (`link_role`). There is no anonymous access.
+- The caller's role is derived on every request: owner, else the most permissive of their member role and the link role. A link role is never stored per visitor: link visitors are not members and do not see the document in their list.
+- A user with no role (not owner, not a member, no link access) gets 404 for a document, never 403. A user with a role but not enough rights gets 403.
+- Viewers read; editors read, edit, rename, save and restore versions, comment; the owner also shares, sets general access, handles access requests, transfers ownership and deletes.
+- Requesting access always answers 202 with no body, whether the document exists or not, so it reveals nothing a 404 would not.
 - Errors are `{"error":"<message>"}`.
 - Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.
 
@@ -46,15 +50,22 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | GET /api/documents/{id} | 200 Document | 401, 404 |
 | PATCH /api/documents/{id} `{title}` | 200 Document | 400, 401, 403, 404 |
 | DELETE /api/documents/{id} | 204 | 401, 403, 404 |
-| GET /api/documents/{id}/members | 200 `{members:[{username,role}]}` owner first | 401, 404 |
-| PUT /api/documents/{id}/members/{username} `{role}` | 200 `{username,role}` | 400, 401, 403, 404 |
+| GET /api/documents/{id}/members | 200 `{members:[Member]}` owner first | 401, 404 |
+| PUT /api/documents/{id}/members/{username} `{role}` | 200 Member | 400, 401, 403, 404 |
 | DELETE /api/documents/{id}/members/{username} | 204 (a member may remove themself) | 401, 403, 404 |
+| PUT /api/documents/{id}/link-access `{role}` (viewer, editor or none) | 200 Document | 400, 401, 403, 404 |
+| POST /api/documents/{id}/access-requests | 202, always (stored only for an existing document the caller is not in) | 401 |
+| GET /api/documents/{id}/access-requests | 200 `{requests:[{username,requestedAt}]}` oldest first | 401, 403, 404 |
+| POST /api/documents/{id}/access-requests/{username}/approve `{role}` | 200 Member | 400, 401, 403, 404 |
+| DELETE /api/documents/{id}/access-requests/{username} | 204 (deny) | 401, 403, 404 |
+| POST /api/documents/{id}/transfer `{username}` (an existing member) | 200 Document; the old owner becomes an editor | 400, 401, 403, 404 |
 | GET /api/documents/{id}/versions | 200 `{versions:[Version]}` newest first | 401, 404 |
 | POST /api/documents/{id}/versions `{name,state}` (state base64) | 201 Version | 400, 401, 403, 404, 413 |
 | GET /api/documents/{id}/versions/{versionId} | 200 Version with `state` | 401, 404 |
 | GET /api/documents/{id}/ws | 101 WebSocket | 401, 403 (origin), 404 |
 
-Document = `{id,title,owner,role,createdAt,updatedAt}`; role is the caller's: owner, editor or viewer.
+Document = `{id,title,owner,role,linkRole,viaLink,createdAt,updatedAt}`; role is the caller's: owner, editor or viewer; linkRole is null (restricted), viewer or editor; viaLink is true when the role comes from the link.
+Member = `{username,role,addedBy,addedAt}`; addedBy and addedAt are null for the owner.
 Version = `{id,name,author,createdAt}`.
 
 ## Sync protocol (binary WebSocket frames; integers big-endian)
@@ -74,7 +85,7 @@ The first byte is the type. The server never decodes Yjs data.
 - After SYNC_DONE the client sends, as an UPDATE, whatever it has that the server data lacks (this covers offline edits).
 - An update is committed to the database, then acked and broadcast. Each room handles joins and updates in one order, so no client misses or reorders a row.
 - Compaction: when more than 200 rows follow the snapshot, one writer is asked; the server accepts COMPACT only for the seq it asked that connection for, then replaces the snapshot and deletes rows up to it in one transaction.
-- UPDATE or COMPACT from a viewer closes the socket with 4403. A role change or removal closes that user's sockets with 4403; the client refetches the document and reconnects or leaves. Deletion closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
+- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes; the client refetches the document and reconnects or leaves. Deletion closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
 
 ## Features in the UI
 - Style: white page on light grey, one blue accent (#2563eb), system font, 6px radius, light theme, visible focus, labelled controls.

@@ -140,11 +140,21 @@ func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
 	h.closeConns(docID, func(*syncConn) bool { return true }, code, reason)
 }
 
-// closeUser closes userID's connections to docID with 4403 after a role
-// change or removal; the client refetches the document and reconnects or
-// leaves.
-func (h *hub) closeUser(docID string, userID int64, reason string) {
-	h.closeConns(docID, func(c *syncConn) bool { return c.userID == userID }, closeForbidden, reason)
+// closeUserUnlessRole closes userID's connections to docID whose role is
+// not keep, with 4403, after a role change, removal or ownership transfer;
+// the client refetches the document and reconnects with its new role or
+// leaves. Connections that keep their role stay open.
+func (h *hub) closeUserUnlessRole(docID string, userID int64, keep, reason string) {
+	h.closeConns(docID, func(c *syncConn) bool { return c.userID == userID && c.role != keep }, closeForbidden, reason)
+}
+
+// closeOnLinkChange closes, with 4403, every connection whose effective role
+// changes when the document's link role becomes linkRole ("" = restricted).
+// The owner and members whose own role is higher stay connected.
+func (h *hub) closeOnLinkChange(docID, linkRole string) {
+	h.closeConns(docID, func(c *syncConn) bool {
+		return c.role != roleOwner && effectiveRole(c.memberRole, linkRole) != c.role
+	}, closeForbidden, "access changed")
 }
 
 // closeConns closes the joined connections to docID that match. A
@@ -207,8 +217,7 @@ func (rm *room) join(c *syncConn) {
 			var snapshot []byte
 			var snapshotSeq, lastSeq int64
 			var role *string
-			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq,
-					CASE WHEN d.owner_id = $2 THEN 'owner' ELSE m.role END
+			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq, `+roleSQL("$2")+`
 				FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
 				WHERE d.id = $1::uuid`, rm.id, c.userID).
 				Scan(&snapshot, &snapshotSeq, &lastSeq, &role)
@@ -391,10 +400,13 @@ type closeInfo struct {
 // syncConn is one client connection. The room queues frames with send and
 // never blocks; a writer goroutine drains the queue in order.
 type syncConn struct {
-	ws       *websocket.Conn
-	userID   int64
-	role     string // at the handshake; join checks it is still current
-	canWrite bool
+	ws     *websocket.Conn
+	userID int64
+	role   string // effective role at the handshake; join checks it is still current
+	// memberRole is the membership role behind role ("" for a link visitor),
+	// so a change of the link role can tell whose effective role changes.
+	memberRole string
+	canWrite   bool
 	// compactSeq is the seq this connection was asked to compact at, or 0.
 	// Room goroutine only.
 	compactSeq int64
@@ -407,8 +419,8 @@ type syncConn struct {
 	wake    chan struct{} // capacity 1
 }
 
-func newSyncConn(ws *websocket.Conn, userID int64, role string) *syncConn {
-	return &syncConn{ws: ws, userID: userID, role: role, canWrite: role != roleViewer, wake: make(chan struct{}, 1)}
+func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syncConn {
+	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer, wake: make(chan struct{}, 1)}
 }
 
 func (c *syncConn) signal() {
@@ -521,7 +533,7 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 		return // Accept has answered
 	}
 	ws.SetReadLimit(maxCompactFrame)
-	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role)
+	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role, d.memberRole)
 
 	writerDone := make(chan struct{})
 	go func() {

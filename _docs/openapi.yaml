@@ -433,6 +433,271 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/link-access":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "put":
+      "operationId": "setLinkAccess"
+      "summary": "General access set (owner only)"
+      "responses":
+        "200":
+          "description": "General access set"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Document"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "role"
+              "properties":
+                "role":
+                  "type": "string"
+                  "enum":
+                    - "viewer"
+                    - "editor"
+                    - "none"
+  "/api/documents/{id}/access-requests":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "post":
+      "operationId": "requestAccess"
+      "summary": "Request recorded, or nothing to record; always 202 so nothing is revealed"
+      "responses":
+        "202":
+          "description": "Accepted"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+    "get":
+      "operationId": "listAccessRequests"
+      "summary": "Pending requests, oldest first (owner only)"
+      "responses":
+        "200":
+          "description": "Pending requests"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "requests"
+                "properties":
+                  "requests":
+                    "type": "array"
+                    "items":
+                      "$ref": "#/components/schemas/AccessRequest"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/access-requests/{username}/approve":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+      -
+        "name": "username"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "post":
+      "operationId": "approveAccessRequest"
+      "summary": "Requester made a member (owner only)"
+      "responses":
+        "200":
+          "description": "Requester made a member"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Member"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "role"
+              "properties":
+                "role":
+                  "type": "string"
+                  "enum":
+                    - "editor"
+                    - "viewer"
+  "/api/documents/{id}/access-requests/{username}":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+      -
+        "name": "username"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "delete":
+      "operationId": "denyAccessRequest"
+      "summary": "Request denied (owner only)"
+      "responses":
+        "204":
+          "description": "Request denied"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+  "/api/documents/{id}/transfer":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "post":
+      "operationId": "transferOwnership"
+      "summary": "Ownership transferred to an existing member; the old owner becomes an editor"
+      "responses":
+        "200":
+          "description": "Ownership transferred"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Document"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "username"
+              "properties":
+                "username":
+                  "type": "string"
   "/api/documents/{id}/versions":
     "parameters":
       -
@@ -624,6 +889,8 @@
         - "title"
         - "owner"
         - "role"
+        - "linkRole"
+        - "viaLink"
         - "createdAt"
         - "updatedAt"
       "properties":
@@ -640,6 +907,16 @@
             - "owner"
             - "editor"
             - "viewer"
+        "linkRole":
+          "type": "string"
+          "nullable": true
+          "description": "General access: null when restricted"
+          "enum":
+            - "viewer"
+            - "editor"
+        "viaLink":
+          "type": "boolean"
+          "description": "True when role comes from the link rather than membership"
         "createdAt":
           "type": "string"
           "format": "date-time"
@@ -651,6 +928,8 @@
       "required":
         - "username"
         - "role"
+        - "addedBy"
+        - "addedAt"
       "properties":
         "username":
           "type": "string"
@@ -660,6 +939,26 @@
             - "owner"
             - "editor"
             - "viewer"
+        "addedBy":
+          "type": "string"
+          "nullable": true
+          "description": "Who added the member; null for the owner or when that user is gone"
+        "addedAt":
+          "type": "string"
+          "format": "date-time"
+          "nullable": true
+          "description": "When the member was added; null for the owner"
+    "AccessRequest":
+      "type": "object"
+      "required":
+        - "username"
+        - "requestedAt"
+      "properties":
+        "username":
+          "type": "string"
+        "requestedAt":
+          "type": "string"
+          "format": "date-time"
     "Version":
       "type": "object"
       "required":
