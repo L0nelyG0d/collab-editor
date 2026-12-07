@@ -101,6 +101,28 @@ describe('formatting toolbar', () => {
     await waitFor(() => expect(stored(t)).toContain('https://example.com/'))
   })
 
+  it('never changes a locked document through the link dialog', async () => {
+    const t = await ready()
+    act(() => {
+      t.editor.commands.setTextSelection({ from: 1, to: 6 }) // "Hello"
+    })
+    await t.user.click(within(toolbar()).getByRole('button', { name: 'Insert link' }))
+    const dialog = screen.getByRole('dialog', { name: 'Insert link' })
+
+    // The editor locks while the dialog is open (here: the sync stopped).
+    act(() => t.server.closeAll(1002))
+    await waitFor(() => expect(t.box).toHaveAttribute('contenteditable', 'false'))
+    expect(screen.queryByRole('dialog', { name: 'Insert link' })).not.toBeInTheDocument()
+    expect(dialog).not.toBeInTheDocument()
+    expect(t.editor.getHTML()).not.toContain('<a ')
+
+    // Mod-K does not open it while locked either.
+    act(() => {
+      t.box.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, metaKey: true, bubbles: true }))
+    })
+    expect(screen.queryByRole('dialog', { name: 'Insert link' })).not.toBeInTheDocument()
+  })
+
   it('undoes and redoes through the shared undo history', async () => {
     const t = await ready()
     act(() => {

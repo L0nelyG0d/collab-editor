@@ -31,6 +31,7 @@ export type StopReason =
   | 'deleted' // 4404: the document was deleted
   | 'too-large' // 1009, or a local change over the frame limit
   | 'protocol-error' // 1002: the server could not parse a frame
+  | 'incompatible' // the document holds content this build cannot show; only a reload resumes
 
 /** The subset of the browser WebSocket the provider uses. */
 export interface WebSocketLike {
@@ -63,7 +64,7 @@ export interface CollabProviderOptions {
   random?: () => number
   /** Reconnect delays: base * 2^attempt, capped, with jitter. */
   backoff?: { baseMs: number; maxMs: number }
-  /** Where to listen for online/offline/beforeunload; null to skip. */
+  /** Where to listen for online/offline/pagehide/pageshow; null to skip. */
   windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
   /** Start connecting immediately (default true). */
   connect?: boolean
@@ -143,7 +144,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.awareness.on('update', this.onAwarenessUpdate)
     this.windowTarget?.addEventListener('online', this.onOnline)
     this.windowTarget?.addEventListener('offline', this.onOffline)
-    this.windowTarget?.addEventListener('beforeunload', this.onUnload)
+    // pagehide, not beforeunload: a leave prompt can still be cancelled after beforeunload.
+    this.windowTarget?.addEventListener('pagehide', this.onPageHide)
+    this.windowTarget?.addEventListener('pageshow', this.onPageShow)
 
     if (options.connect !== false) this.connect()
   }
@@ -176,7 +179,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   }
 
   connect() {
-    if (this.destroyed) return
+    if (this.destroyed || this.stoppedReason === 'incompatible') return
     this.wantConnection = true
     this.stoppedReason = null
     this.cancelRetry()
@@ -184,12 +187,20 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.open()
   }
 
-  /** Reconnect now, forgetting backoff and any stop reason. */
+  /** Reconnect now, forgetting backoff and any stop reason (except 'incompatible'). */
   reconnect() {
+    if (this.stoppedReason === 'incompatible') return
     this.attempt = 0
     this.closeSocket()
     this.connect()
     this.emitStatus()
+  }
+
+  /** Stop syncing for good: the document holds content this build cannot show, so nothing may be written back. */
+  stopIncompatible() {
+    if (this.destroyed) return
+    this.sendOwnAwarenessRemoval()
+    this.stop('incompatible')
   }
 
   disconnect() {
@@ -208,7 +219,8 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.awareness.off('update', this.onAwarenessUpdate)
     this.windowTarget?.removeEventListener('online', this.onOnline)
     this.windowTarget?.removeEventListener('offline', this.onOffline)
-    this.windowTarget?.removeEventListener('beforeunload', this.onUnload)
+    this.windowTarget?.removeEventListener('pagehide', this.onPageHide)
+    this.windowTarget?.removeEventListener('pageshow', this.onPageShow)
     this.awareness.destroy()
     super.destroy()
   }
@@ -526,8 +538,14 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.emitStatus()
   }
 
-  private onUnload = () => {
+  private onPageHide = () => {
     this.sendOwnAwarenessRemoval()
+  }
+
+  /** Back from the back/forward cache: show ourselves to the room again. */
+  private onPageShow = (ev: Event) => {
+    if (!(ev as PageTransitionEvent).persisted) return
+    if (this.ownAwareness !== null && this.awareness.getLocalState() === null) this.awareness.setLocalState(this.ownAwareness)
   }
 
   /** Emits 'status' when the status or "has unsaved changes" changes. */

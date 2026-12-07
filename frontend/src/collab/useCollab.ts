@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { isAwarenessUser } from './inks'
@@ -32,6 +32,9 @@ export function useCollabSession(
 ) {
   const [session, setSession] = useState<CollabSession | null>(null)
   const [local, setLocal] = useState<LocalCopy>({ ready: false, hasContent: false })
+  /** Bumped to rebuild the session from the server after discarding the local copy. */
+  const [generation, setGeneration] = useState(0)
+  const teardownRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!docId) return
@@ -45,7 +48,8 @@ export function useCollabSession(
       if (alive) setLocal({ ready: true, hasContent: Y.encodeStateVector(doc).length > 1 })
     }
     copy.whenLoaded.then(settle, settle)
-    return () => {
+    const teardown = () => {
+      if (!alive) return
       alive = false
       provider.destroy()
       copy.destroy()
@@ -53,15 +57,28 @@ export function useCollabSession(
       setSession(null)
       setLocal({ ready: false, hasContent: false })
     }
+    teardownRef.current = teardown
+    return teardown
     // readOnly is deliberately not a dependency: a role change is applied
     // below without rebuilding the document.
-  }, [docId, userId, createSocket, localStore])
+  }, [docId, userId, createSocket, localStore, generation])
+
+  /**
+   * Drops every change the server does not have (this tab's and the device's
+   * stored copy) and opens the document again from the server.
+   */
+  const discardLocal = useCallback(async () => {
+    if (!docId) return
+    teardownRef.current?.()
+    await localStore.clear(userId, docId).catch(() => undefined)
+    setGeneration((g) => g + 1)
+  }, [docId, userId, localStore])
 
   useEffect(() => {
     session?.provider.setReadOnly(readOnly)
   }, [session, readOnly])
 
-  return { session, local }
+  return { session, local, discardLocal }
 }
 
 export interface ProviderSnapshot {

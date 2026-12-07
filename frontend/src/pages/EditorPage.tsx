@@ -11,7 +11,7 @@ import { VersionPreview } from '../editor/VersionPreview'
 import { VersionsPanel } from '../editor/VersionsPanel'
 import { CommentsPanel } from '../editor/CommentsPanel'
 import type { Editor } from '@tiptap/react'
-import { docFromState, encodeDocState, restoreBody } from '../collab/versions'
+import { beforeRestoringName, docFromState, encodeDocState, restoreBody } from '../collab/versions'
 import { BODY_FIELD } from '../editor/CollabEditor'
 import type { VersionWithState } from '../services/types'
 import '../editor/SidePanel.css'
@@ -84,7 +84,7 @@ export function EditorPage() {
   }, [api, id, me.id])
 
   const readOnly = doc?.role === 'viewer'
-  const { session, local } = useCollabSession(doc ? doc.id : null, me.id, createSocket, localStore, readOnly)
+  const { session, local, discardLocal } = useCollabSession(doc ? doc.id : null, me.id, createSocket, localStore, readOnly)
   const provider = session?.provider ?? null
   const state = useProviderState(provider)
   const user = useMemo<AwarenessUser>(() => ({ id: me.id, name: me.username, color: inkFor(me.id) }), [me.id, me.username])
@@ -167,7 +167,7 @@ export function EditorPage() {
 
   /** A newer app wrote content we cannot show: stop syncing before anything is written back. */
   const onIncompatible = useCallback(() => {
-    provider?.disconnect()
+    provider?.stopIncompatible()
     setIncompatible(true)
   }, [provider])
 
@@ -181,8 +181,9 @@ export function EditorPage() {
       setPageNotice({ text: 'This version cannot be restored: its saved content is damaged. Choose another version.', error: true })
       return
     }
+    let kept: string
     try {
-      await api.saveVersion(doc.id, `Before restoring “${version.name}”`, encodeDocState(session.doc))
+      kept = (await api.saveVersion(doc.id, beforeRestoringName(version.name), encodeDocState(session.doc))).name
     } catch (err) {
       setPageNotice({ text: `Nothing was restored: the current text could not be kept first. ${describeError(err, 'create')}`, error: true })
       return
@@ -191,7 +192,7 @@ export function EditorPage() {
     setPreview(null)
     setPanel(null)
     setPageNotice({
-      text: `Restored “${version.name}”. The text it replaced is saved as “Before restoring “${version.name}””.`,
+      text: `Restored “${version.name}”. The text it replaced is saved as “${kept}”.`,
       error: false,
     })
   }
@@ -280,11 +281,12 @@ export function EditorPage() {
       {state.stopReason === 'too-large' && (
         <div className="editor-banner notice notice--error" role="alert">
           <p>
-            Your last change is too large to save (the limit is 1 MiB per change). Undo it with Ctrl+Z (⌘Z on a Mac),
-            then try again.
+            Your unsaved changes are too large to save (the limit is 1 MiB per change), and undoing them does not make
+            them smaller. Copy any text you want to keep, then discard the unsaved changes to continue from the saved
+            document.
           </p>
-          <button type="button" className="button" onClick={() => provider?.reconnect()}>
-            Try again
+          <button type="button" className="button" onClick={() => void discardLocal()}>
+            Discard unsaved changes
           </button>
         </div>
       )}
@@ -317,7 +319,7 @@ export function EditorPage() {
             preview ? (
               <VersionPreview
                 version={preview}
-                canRestore={!readOnly && !incompatible}
+                canRestore={editable}
                 onBack={() => setPreview(null)}
                 onRestore={() => void restore(preview)}
               />
@@ -339,7 +341,7 @@ export function EditorPage() {
             <aside id="side-panel" className="side-panel" aria-label={panel === 'versions' ? 'Versions' : 'Comments'}>
               <h2>{panel === 'versions' ? 'Versions' : 'Comments'}</h2>
               {panel === 'versions' ? (
-                <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly && !incompatible} onPreview={setPreview} />
+                <VersionsPanel docId={doc.id} doc={session.doc} canSave={editable} onPreview={setPreview} />
               ) : (
                 <CommentsPanel
                   doc={session.doc}

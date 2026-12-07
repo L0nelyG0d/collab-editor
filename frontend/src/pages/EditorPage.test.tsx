@@ -208,18 +208,35 @@ describe('editor page', () => {
     expect(screen.getByText('You no longer have access to “Launch plan”. Ask its owner to share it again.')).toBeInTheDocument()
   })
 
-  it('explains a change that is too large (1009) and retries on request', async () => {
-    const { server, user } = setup('owner')
-    await editorBox()
+  it('explains a change that is too large (1009) and offers to discard the unsaved changes', async () => {
+    const { server, user, net, sockets } = setup('owner', 'Saved text')
+    const box = await editorBox()
     await waitFor(() => expect(status()).toHaveTextContent('Saved'))
 
-    act(() => server.closeAll(1009))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Your last change is too large to save')
+    // An edit the server refuses as too large: undo cannot shrink it (Yjs keeps
+    // undone content for redo), so sending it again would fail forever.
+    net.down = true
+    act(() => server.closeAll(1006))
+    await waitFor(() => expect(status()).toHaveTextContent('Offline'))
+    await user.click(box)
+    await user.keyboard(' unsent words')
+    server.maxUpdateFrameBytes = 1
+    net.down = false
+    await user.click(screen.getByRole('button', { name: 'Retry now' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your unsaved changes are too large to save')
     expect(screen.queryByRole('button', { name: 'Retry now' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    server.maxUpdateFrameBytes = Infinity
+    const before = sockets.length
+    await user.click(screen.getByRole('button', { name: 'Discard unsaved changes' }))
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(before))
     await waitFor(() => expect(status()).toHaveTextContent('Saved'))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(await editorBox()).toHaveTextContent('Saved text')
+    expect(await editorBox()).not.toHaveTextContent('unsent words')
+    expect(await editorBox()).toHaveAttribute('contenteditable', 'true')
+    expect(server.storedDoc().getXmlFragment(BODY_FIELD).toString()).not.toContain('unsent words')
   })
 
   it('offers to request access without revealing anything about the document', async () => {

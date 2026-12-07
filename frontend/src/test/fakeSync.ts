@@ -115,6 +115,8 @@ export class FakeSyncServer {
   log: { seq: number; data: Uint8Array }[] = []
   lastSeq = 0
   compactAfter = Infinity
+  /** Close with 1009 on UPDATE frames over this size (tests can lower it). */
+  maxUpdateFrameBytes = Infinity
   readonly conns = new Set<Conn>()
   private queue: (() => void)[] = []
   private flushScheduled = false
@@ -182,6 +184,7 @@ export class FakeSyncServer {
   private onFrame(conn: Conn, frame: Uint8Array) {
     if (!this.conns.has(conn)) return
     if (frame.byteLength > 1024 * 1024 && frame[0] !== MsgType.COMPACT) return this.drop(conn, CloseCode.TOO_LARGE)
+    if (frame[0] === MsgType.UPDATE && frame.byteLength > this.maxUpdateFrameBytes) return this.drop(conn, CloseCode.TOO_LARGE)
     let msg: ClientMessage
     try {
       msg = decodeClientMessage(frame)

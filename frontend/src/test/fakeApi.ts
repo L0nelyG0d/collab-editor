@@ -265,7 +265,8 @@ export class FakeApi implements ApiService {
     const { doc, user, role } = this.find(id)
     if (role === 'viewer') throw new ApiError(403, 'viewers cannot save versions')
     const n = name.trim()
-    if (!n || n.length > 200) throw new ApiError(400, 'name must be 1 to 200 characters')
+    // Characters as the server counts them (code points), not UTF-16 units.
+    if (!n || [...n].length > 200) throw new ApiError(400, 'name must be 1 to 200 characters')
     if (state.length === 0) throw new ApiError(400, 'state is required')
     if (state.length > 8 << 20) throw new ApiError(413, 'state too large')
     const v = { id: this.nextVersionId++, name: n, author: user, createdAt: this.tick(), state }

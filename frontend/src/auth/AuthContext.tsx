@@ -13,6 +13,7 @@ interface AuthContextValue {
   state: AuthState
   login(credentials: Credentials): Promise<void>
   register(credentials: Credentials): Promise<void>
+  /** Always clears this device's copies; rejects if the server session could not be ended. */
   logout(): Promise<void>
   /** True while the session has ended but the page is kept open because it holds unsaved edits. */
   sessionEnded: boolean
@@ -105,10 +106,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(async () => {
-    await api.logout()
-    // Local copies of documents stay on a device only while someone is signed in.
+    let serverError: unknown = null
+    try {
+      await api.logout()
+    } catch (err) {
+      serverError = err
+    }
+    // Local copies of documents stay on a device only while someone is signed in:
+    // drop them even when the server could not end the session (offline).
     offlineProfile.clear()
     await localStore.clearAll()
+    if (serverError) throw serverError
     setSessionEnded(false)
     setState({ status: 'signed-out', expired: false })
   }, [api, localStore])

@@ -43,6 +43,21 @@ describe('share dialog (owner)', () => {
     expect(within(dialog()).getByRole('status')).toHaveTextContent('lena can now read this document.')
   })
 
+  it('invites while the list of people failed to load, then shows the reloaded list', async () => {
+    const { api, user } = setup('owner')
+    api.failNext('listMembers', 0)
+    await user.click(await screen.findByRole('button', { name: 'Share' }))
+    expect(await within(dialog()).findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    await user.type(within(dialog()).getByLabelText('Username'), 'lena{Enter}')
+
+    expect(await within(dialog()).findByLabelText('Role of lena')).toBeInTheDocument()
+    expect(rows().map((r) => r.textContent)).toEqual([
+      expect.stringMatching(/amara.*Owner/),
+      expect.stringMatching(/lena/),
+      expect.stringMatching(/tomas/),
+    ])
+  })
+
   it.each([
     { name: 'an unknown account', username: 'zed', message: 'No account is called “zed”. Check the spelling.', calls: 1 },
     { name: 'an invalid username', username: 'Zed!', message: 'Use only lowercase letters, digits, "-" and "_" in the username.', calls: 0 },

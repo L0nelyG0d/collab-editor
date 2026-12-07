@@ -63,15 +63,25 @@ export function ShareDialog({
 
   const isMember = !!members?.some((m) => m.username === me)
 
+  /** Put a new or changed member in the list (owner stays first); without a list yet, fetch it instead. */
+  function addMember(m: Member) {
+    if (!members) {
+      void load()
+      return
+    }
+    setMembers((list) => {
+      if (!list) return list
+      const [owner, ...others] = list.filter((x) => x.username !== m.username)
+      return [owner, ...[...others, m].sort((a, b) => a.username.localeCompare(b.username))]
+    })
+  }
+
   async function approve(username: string, role: MemberRole) {
     setError(null)
     try {
       const m = await api.approveAccessRequest(doc.id, username, role)
       setRequests((list) => list.filter((r) => r.username !== username))
-      setMembers((list) => {
-        const [owner, ...others] = (list ?? []).filter((x) => x.username !== m.username)
-        return [owner, ...[...others, m].sort((a, b) => a.username.localeCompare(b.username))]
-      })
+      addMember(m)
       setNotice(granted(username, role))
     } catch (err) {
       setError(describeError(err, 'share'))
@@ -133,11 +143,7 @@ export function ShareDialog({
           doc={doc}
           inputRef={usernameRef}
           onInvited={(m) => {
-            setMembers((list) => {
-              const rest = (list ?? []).filter((x) => x.username !== m.username)
-              const [owner, ...others] = rest
-              return [owner, ...[...others, m].sort((a, b) => a.username.localeCompare(b.username))]
-            })
+            addMember(m)
             setNotice(granted(m.username, m.role as MemberRole))
             setError(null)
           }}
