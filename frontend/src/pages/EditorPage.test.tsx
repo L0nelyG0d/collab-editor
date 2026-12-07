@@ -222,11 +222,36 @@ describe('editor page', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('reports a document that cannot be opened', async () => {
+  it('offers to request access without revealing anything about the document', async () => {
+    const api = new FakeApi()
+    api.addUser('amara', 'password123', true)
+    api.addUser('tomas')
+    const docId = api.addDoc('Secret merger plan', 'tomas')
+    const { user } = renderApp(api.services(), `/d/${docId}`)
+    expect(await screen.findByRole('heading', { name: 'You need access' })).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent('Secret merger plan')
+    await user.click(screen.getByRole('button', { name: 'Request access' }))
+    expect(await screen.findByText('Request sent. The owner will see it.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Request access' })).not.toBeInTheDocument()
+    expect(api.docs.get(docId)!.requests.has('amara')).toBe(true)
+  })
+
+  it('treats an unknown id like a document without access (a 404 never tells them apart)', async () => {
     const api = new FakeApi()
     api.addUser('amara', 'password123', true)
     renderApp(api.services(), '/d/missing')
-    expect(await screen.findByRole('alert')).toHaveTextContent('That document was deleted or is not shared with you. Ask its owner to share it.')
+    expect(await screen.findByRole('heading', { name: 'You need access' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to documents' })).toBeInTheDocument()
+  })
+
+  it('reports other failures to open a document', async () => {
+    const api = new FakeApi()
+    api.addUser('amara', 'password123', true)
+    const docId = api.addDoc('Plan', 'amara')
+    api.failNext('getDocument', 500)
+    renderApp(api.services(), `/d/${docId}`)
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem. Try again in a moment.')
     expect(screen.getByRole('button', { name: 'Back to documents' })).toBeInTheDocument()
   })
+
 })
