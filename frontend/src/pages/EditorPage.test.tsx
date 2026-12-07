@@ -179,7 +179,7 @@ describe('editor page', () => {
     act(() => server.closeAll(4404))
 
     expect(await screen.findByRole('heading', { name: 'Documents' })).toBeInTheDocument()
-    expect(screen.getByText('“Launch plan” was deleted by its owner.')).toBeInTheDocument()
+    expect(screen.getByText('“Launch plan” was moved to the trash or deleted by its owner.')).toBeInTheDocument()
   })
 
   it('switches to read-only when the role changes to viewer (4403)', async () => {

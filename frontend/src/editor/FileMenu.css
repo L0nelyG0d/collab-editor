@@ -1,0 +1,47 @@
+/* The File disclosure in the editor header. No shadow: the page keeps the only one (DESIGN.md). */
+.file-menu {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.file-menu__panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  background: var(--page);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+}
+
+.file-menu__item {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file-menu__item:hover:not(:disabled) {
+  background: #eef1f5;
+}
+
+.file-menu__item:disabled {
+  color: var(--ink-soft);
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .file-menu__panel {
+    right: auto;
+    left: 0;
+  }
+}

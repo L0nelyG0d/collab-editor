@@ -1,5 +1,5 @@
 import type { WebSocketFactory } from '../collab/provider'
-import type { ApiService } from '../services/api'
+import type { ApiService, ListOptions } from '../services/api'
 import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
 import type { AccessRequest, Credentials, DocumentInfo, LinkRole, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
@@ -20,6 +20,8 @@ interface StoredDoc {
   versions: VersionWithState[]
   createdAt: string
   updatedAt: string
+  /** Set while the document is in its owner's trash. */
+  trashedAt: string | null
 }
 
 /**
@@ -65,7 +67,15 @@ export class FakeApi implements ApiService {
       versions: [],
       createdAt: ts,
       updatedAt: ts,
+      trashedAt: null,
     })
+    return id
+  }
+
+  /** Seeds a trashed document. */
+  addTrashed(title: string, owner: string, trashedAt?: string): string {
+    const id = this.addDoc(title, owner)
+    this.docs.get(id)!.trashedAt = trashedAt ?? this.tick()
     return id
   }
 
@@ -134,16 +144,26 @@ export class FakeApi implements ApiService {
 
   private view(doc: StoredDoc, username: string): DocumentInfo {
     const role = this.roleOf(doc, username)!
-    const { id, title, owner, createdAt, updatedAt, linkRole } = doc
-    return { id, title, owner, role, linkRole, viaLink: this.viaLink(doc, username), createdAt, updatedAt }
+    const { id, title, owner, createdAt, updatedAt, linkRole, trashedAt } = doc
+    return { id, title, owner, role, linkRole, viaLink: this.viaLink(doc, username), createdAt, updatedAt, trashedAt }
   }
 
   private find(id: string): { doc: StoredDoc; user: string; role: Role } {
     const user = this.requireUser()
     const doc = this.docs.get(id)
     const role = doc && this.roleOf(doc, user)
-    if (!doc || !role) throw new ApiError(404, 'not found')
+    // A trashed document answers 404 to everyone, its owner included.
+    if (!doc || !role || doc.trashedAt) throw new ApiError(404, 'not found')
     return { doc, user, role }
+  }
+
+  /** The caller's own document, in the trash or not. */
+  private findOwned(id: string): StoredDoc {
+    const user = this.requireUser()
+    const doc = this.docs.get(id)
+    if (!doc || (doc.trashedAt ? doc.owner !== user : !this.roleOf(doc, user))) throw new ApiError(404, 'not found')
+    if (doc.owner !== user) throw new ApiError(403, 'forbidden')
+    return doc
   }
 
   async register(c: Credentials): Promise<User> {
@@ -173,12 +193,21 @@ export class FakeApi implements ApiService {
     return { id: this.users.get(this.session)!.id, username: this.session }
   }
 
-  async listDocuments(): Promise<DocumentInfo[]> {
-    this.begin('listDocuments', [])
+  async listDocuments(options: ListOptions = {}): Promise<DocumentInfo[]> {
+    this.begin('listDocuments', [options])
     const user = this.requireUser()
+    if (options.trashed) {
+      return [...this.docs.values()]
+        .filter((d) => d.owner === user && d.trashedAt)
+        .map((d) => this.view(d, user))
+        .sort((a, b) => b.trashedAt!.localeCompare(a.trashedAt!))
+    }
+    const q = (options.q ?? '').trim().toLowerCase()
+    if ([...q].length > 100) throw new ApiError(400, 'search must be at most 100 characters')
     return [...this.docs.values()]
       // Link visitors are not members: their dashboard does not list the document.
-      .filter((d) => d.owner === user || d.members.has(user))
+      .filter((d) => !d.trashedAt && (d.owner === user || d.members.has(user)))
+      .filter((d) => d.title.toLowerCase().includes(q))
       .map((d) => this.view(d, user))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
@@ -208,11 +237,27 @@ export class FakeApi implements ApiService {
     return this.view(doc, user)
   }
 
-  async deleteDocument(id: string): Promise<void> {
-    this.begin('deleteDocument', [id])
-    const { doc, role } = this.find(id)
-    if (role !== 'owner') throw new ApiError(403, 'forbidden')
-    this.docs.delete(doc.id)
+  async deleteDocument(id: string, options: { permanent?: boolean } = {}): Promise<void> {
+    this.begin('deleteDocument', [id, options])
+    const doc = this.findOwned(id)
+    if (options.permanent) this.docs.delete(doc.id)
+    else if (doc.trashedAt) throw new ApiError(404, 'not found')
+    else doc.trashedAt = this.tick()
+  }
+
+  async restoreDocument(id: string): Promise<DocumentInfo> {
+    this.begin('restoreDocument', [id])
+    const doc = this.findOwned(id)
+    if (!doc.trashedAt) throw new ApiError(409, 'document is not in the trash')
+    doc.trashedAt = null
+    return this.view(doc, doc.owner)
+  }
+
+  async duplicateDocument(id: string): Promise<DocumentInfo> {
+    this.begin('duplicateDocument', [id])
+    const { doc, user } = this.find(id)
+    const copy = this.addDoc([...`Copy of ${doc.title}`].slice(0, 200).join(''), user)
+    return this.view(this.docs.get(copy)!, user)
   }
 
   async listMembers(id: string): Promise<Member[]> {

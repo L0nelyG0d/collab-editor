@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { AppHeader } from '../components/AppHeader'
+import { fullTime, relativeTime } from '../lib/time'
+import { describeError } from '../services/messages'
+import { useApi } from '../services/ServicesContext'
+import type { DocumentInfo } from '../services/types'
+import './DashboardPage.css'
+
+type ListState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; docs: DocumentInfo[] }
+
+/** The caller's trashed documents: restore them or delete them for good. */
+export function TrashPage() {
+  const api = useApi()
+  const [list, setList] = useState<ListState>({ status: 'loading' })
+  const [announcement, setAnnouncement] = useState('')
+  const headingRef = useRef<HTMLHeadingElement>(null)
+
+  const load = useCallback(async () => {
+    setList({ status: 'loading' })
+    try {
+      setList({ status: 'ready', docs: await api.listDocuments({ trashed: true }) })
+    } catch (err) {
+      setList({ status: 'error', message: describeError(err, 'list') })
+    }
+  }, [api])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const removeDoc = (doc: DocumentInfo, message: string) => {
+    setList((s) => (s.status === 'ready' ? { ...s, docs: s.docs.filter((d) => d.id !== doc.id) } : s))
+    setAnnouncement(message)
+    headingRef.current?.focus()
+  }
+
+  return (
+    <div className="app">
+      <AppHeader />
+      <main className="dashboard">
+        <div className="dashboard__sheet">
+          <div className="dashboard__head">
+            <h1 ref={headingRef} tabIndex={-1}>
+              Trash
+            </h1>
+            <Link to="/">Back to documents</Link>
+          </div>
+          <p className="dashboard__quiet">Documents in the trash are deleted for good after 30 days.</p>
+
+          <p className="visually-hidden" role="status">
+            {announcement}
+          </p>
+
+          {list.status === 'loading' && <p className="dashboard__quiet">Loading the trash…</p>}
+
+          {list.status === 'error' && (
+            <div className="notice notice--error" role="alert">
+              <p className="dashboard__error-text">{list.message}</p>
+              <button type="button" className="button" onClick={() => void load()}>
+                Try again
+              </button>
+            </div>
+          )}
+
+          {list.status === 'ready' && list.docs.length === 0 && (
+            <div className="dashboard__empty">
+              <p>The trash is empty.</p>
+            </div>
+          )}
+
+          {list.status === 'ready' && list.docs.length > 0 && (
+            <table className="doc-table">
+              <caption className="visually-hidden">Your trashed documents, most recently trashed first</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Title</th>
+                  <th scope="col">Moved to trash</th>
+                  <th scope="col">
+                    <span className="visually-hidden">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.docs.map((doc) => (
+                  <TrashRow
+                    key={doc.id}
+                    doc={doc}
+                    onRestored={() => removeDoc(doc, `Restored “${doc.title}”. It is back in your documents.`)}
+                    onDeleted={() => removeDoc(doc, `Deleted “${doc.title}” for good.`)}
+                  />
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </main>
+    </div>
+  )
+}
+
+function TrashRow({ doc, onRestored, onDeleted }: { doc: DocumentInfo; onRestored: () => void; onDeleted: () => void }) {
+  const api = useApi()
+  const id = useId()
+  const [confirming, setConfirming] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const deleteButtonRef = useRef<HTMLButtonElement>(null)
+  const keepButtonRef = useRef<HTMLButtonElement>(null)
+  const wasConfirming = useRef(false)
+
+  // Open the question on "Keep it"; closing it returns focus to the button that asked.
+  useEffect(() => {
+    if (confirming) keepButtonRef.current?.focus()
+    else if (wasConfirming.current) deleteButtonRef.current?.focus()
+    wasConfirming.current = confirming
+  }, [confirming])
+
+  async function run(action: () => Promise<unknown>, done: () => void, kind: 'restore' | 'delete') {
+    setPending(true)
+    setError(null)
+    try {
+      await action()
+      done()
+    } catch (err) {
+      setError(describeError(err, kind))
+      setPending(false)
+    }
+  }
+
+  const trashedAt = doc.trashedAt ?? doc.updatedAt
+
+  return (
+    <tr className="doc-row">
+      <td className="doc-row__title" data-label="Title">
+        <span className="doc-row__name">{doc.title}</span>
+        {confirming && (
+          <div className="doc-row__confirm" role="group" aria-label={`Delete “${doc.title}” forever`}>
+            <p>Delete this document for good? Its text, versions and sharing go with it. This can't be undone.</p>
+            <div className="doc-row__confirm-actions">
+              <button
+                type="button"
+                className="button button--danger"
+                disabled={pending}
+                onClick={() => void run(() => api.deleteDocument(doc.id, { permanent: true }), onDeleted, 'delete')}
+              >
+                {pending ? 'Deleting…' : 'Delete forever'}
+              </button>
+              <button
+                ref={keepButtonRef}
+                type="button"
+                className="button"
+                disabled={pending}
+                onClick={() => {
+                  setError(null)
+                  setConfirming(false)
+                }}
+              >
+                Keep it
+              </button>
+            </div>
+          </div>
+        )}
+        {error && (
+          <p className="field__error doc-row__error" id={`${id}-error`} role="alert">
+            {error}
+          </p>
+        )}
+      </td>
+      <td className="doc-row__meta" data-label="Moved to trash">
+        <time dateTime={trashedAt} title={fullTime(trashedAt)}>
+          {relativeTime(trashedAt)}
+        </time>
+      </td>
+      <td className="doc-row__actions">
+        {!confirming && (
+          <>
+            <button
+              type="button"
+              className="button button--quiet"
+              aria-label={`Restore “${doc.title}”`}
+              disabled={pending}
+              onClick={() => void run(() => api.restoreDocument(doc.id), onRestored, 'restore')}
+            >
+              Restore
+            </button>
+            <button
+              ref={deleteButtonRef}
+              type="button"
+              className="button button--quiet doc-row__delete"
+              aria-label={`Delete “${doc.title}” forever`}
+              disabled={pending}
+              onClick={() => setConfirming(true)}
+            >
+              Delete forever
+            </button>
+          </>
+        )}
+      </td>
+    </tr>
+  )
+}

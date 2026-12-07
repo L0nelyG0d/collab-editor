@@ -9,7 +9,10 @@ import { useApi } from '../services/ServicesContext'
 import type { DocumentInfo, Role } from '../services/types'
 import './DashboardPage.css'
 
-type ListState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; docs: DocumentInfo[] }
+type ListState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; docs: DocumentInfo[]; query: string }
+
+/** Wait this long after the last keystroke before searching. */
+export const SEARCH_DELAY_MS = 250
 
 const ROLE_LABEL: Record<Role, string> = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' }
 
@@ -28,6 +31,11 @@ export function DashboardPage() {
   const headingRef = useRef<HTMLHeadingElement>(null)
   const newButtonRef = useRef<HTMLButtonElement>(null)
   const wasCreating = useRef(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const searchId = useId()
+  const [search, setSearch] = useState('')
+  /** Only the newest request may fill the list (an older, slower search must not win). */
+  const requestSeq = useRef(0)
 
   // Closing the new-document form returns focus to the button that opened it.
   useEffect(() => {
@@ -35,25 +43,44 @@ export function DashboardPage() {
     wasCreating.current = creating
   }, [creating])
 
-  const load = useCallback(async () => {
-    setList({ status: 'loading' })
-    try {
-      setList({ status: 'ready', docs: sortNewestFirst(await api.listDocuments()) })
-    } catch (err) {
-      setList({ status: 'error', message: describeError(err, 'list') })
-    }
-  }, [api])
+  const load = useCallback(
+    async (query: string, quiet = false) => {
+      const seq = ++requestSeq.current
+      if (!quiet) setList({ status: 'loading' })
+      try {
+        const q = query.trim()
+        const docs = sortNewestFirst(await api.listDocuments(q ? { q } : {}))
+        if (seq === requestSeq.current) setList({ status: 'ready', docs, query: q })
+      } catch (err) {
+        if (seq === requestSeq.current) setList({ status: 'error', message: describeError(err, 'list') })
+      }
+    },
+    [api],
+  )
 
+  // The first load at once; searches once typing pauses, keeping the current list meanwhile.
+  const firstLoad = useRef(true)
   useEffect(() => {
-    void load()
-  }, [load])
+    if (firstLoad.current) {
+      firstLoad.current = false
+      void load(search)
+      return
+    }
+    const timer = setTimeout(() => void load(search, true), SEARCH_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [load, search])
+
+  function clearSearch() {
+    setSearch('')
+    searchRef.current?.focus()
+  }
 
   const replaceDoc = (doc: DocumentInfo) =>
     setList((s) => (s.status === 'ready' ? { ...s, docs: sortNewestFirst(s.docs.map((d) => (d.id === doc.id ? doc : d))) } : s))
 
   const removeDoc = (doc: DocumentInfo) => {
     setList((s) => (s.status === 'ready' ? { ...s, docs: s.docs.filter((d) => d.id !== doc.id) } : s))
-    setAnnouncement(`Deleted “${doc.title}”.`)
+    setAnnouncement(`Moved “${doc.title}” to the trash.`)
     headingRef.current?.focus()
   }
 
@@ -90,6 +117,27 @@ export function DashboardPage() {
             />
           )}
 
+          <div className="dashboard__tools">
+            <div className="dashboard__search" role="search">
+              <label className="visually-hidden" htmlFor={`${searchId}-search`}>
+                Search documents
+              </label>
+              <input
+                ref={searchRef}
+                id={`${searchId}-search`}
+                type="search"
+                className="input"
+                placeholder="Search by title"
+                maxLength={100}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Link to="/trash" className="dashboard__trash-link">
+              Trash
+            </Link>
+          </div>
+
           <p className="visually-hidden" role="status">
             {announcement}
           </p>
@@ -99,13 +147,22 @@ export function DashboardPage() {
           {list.status === 'error' && (
             <div className="notice notice--error" role="alert">
               <p className="dashboard__error-text">{list.message}</p>
-              <button type="button" className="button" onClick={() => void load()}>
+              <button type="button" className="button" onClick={() => void load(search)}>
                 Try again
               </button>
             </div>
           )}
 
-          {list.status === 'ready' && list.docs.length === 0 && !creating && (
+          {list.status === 'ready' && list.docs.length === 0 && list.query && (
+            <div className="dashboard__empty">
+              <p>No documents match “{list.query}”.</p>
+              <button type="button" className="button" onClick={clearSearch}>
+                Clear search
+              </button>
+            </div>
+          )}
+
+          {list.status === 'ready' && list.docs.length === 0 && !list.query && !creating && (
             <div className="dashboard__empty">
               <p>No documents yet. Start the first one and invite people to write in it with you.</p>
               <button type="button" className="button button--primary" onClick={() => setCreating(true)}>
@@ -116,7 +173,9 @@ export function DashboardPage() {
 
           {list.status === 'ready' && list.docs.length > 0 && (
             <table className="doc-table">
-              <caption className="visually-hidden">Your documents, most recently edited first</caption>
+              <caption className="visually-hidden">
+                {list.query ? `Documents matching “${list.query}”` : 'Your documents'}, most recently edited first
+              </caption>
               <thead>
                 <tr>
                   <th scope="col">Title</th>
@@ -212,8 +271,10 @@ function DocumentRow({
 }) {
   const api = useApi()
   const me = useUser()
+  const navigate = useNavigate()
   const id = useId()
   const [mode, setMode] = useState<RowMode>('view')
+  const [copying, setCopying] = useState(false)
   const [draft, setDraft] = useState(doc.title)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -276,6 +337,18 @@ function DocumentRow({
     }
   }
 
+  async function onCopy() {
+    setCopying(true)
+    setError(null)
+    try {
+      const copy = await api.duplicateDocument(doc.id)
+      navigate(`/d/${copy.id}`)
+    } catch (err) {
+      setError(describeError(err, 'copy'))
+      setCopying(false)
+    }
+  }
+
   const owner = doc.owner === me.username ? 'You' : doc.owner
 
   return (
@@ -309,11 +382,14 @@ function DocumentRow({
           </Link>
         )}
         {mode === 'confirm-delete' && (
-          <div className="doc-row__confirm" role="group" aria-label={`Delete “${doc.title}”`}>
-            <p>Delete this document? Everyone it is shared with loses it too. This can't be undone.</p>
+          <div className="doc-row__confirm" role="group" aria-label={`Move “${doc.title}” to the trash`}>
+            <p>
+              Move this document to the trash? Everyone it is shared with loses access until you restore it. It is
+              deleted for good after 30 days.
+            </p>
             <div className="doc-row__confirm-actions">
               <button type="button" className="button button--danger" onClick={() => void onDelete()} disabled={pending}>
-                {pending ? 'Deleting…' : 'Delete document'}
+                {pending ? 'Moving…' : 'Move to trash'}
               </button>
               <button
                 ref={keepButtonRef}
@@ -361,15 +437,24 @@ function DocumentRow({
                 Rename
               </button>
             )}
+            <button
+              type="button"
+              className="button button--quiet"
+              aria-label={`Make a copy of “${doc.title}”`}
+              onClick={() => void onCopy()}
+              disabled={copying}
+            >
+              {copying ? 'Copying…' : 'Make a copy'}
+            </button>
             {canDelete && (
               <button
                 ref={deleteButtonRef}
                 type="button"
                 className="button button--quiet doc-row__delete"
-                aria-label={`Delete “${doc.title}”`}
+                aria-label={`Move “${doc.title}” to the trash`}
                 onClick={() => setMode('confirm-delete')}
               >
-                Delete
+                Move to trash
               </button>
             )}
           </>

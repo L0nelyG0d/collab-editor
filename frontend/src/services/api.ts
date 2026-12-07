@@ -10,11 +10,17 @@ export interface ApiService {
   /** The signed-in user, or null when there is no valid session. */
   me(): Promise<User | null>
 
-  listDocuments(): Promise<DocumentInfo[]>
+  /** Documents the caller owns or is a member of; `q` searches titles, `trashed` lists the caller's trash instead. */
+  listDocuments(options?: ListOptions): Promise<DocumentInfo[]>
   createDocument(title: string): Promise<DocumentInfo>
   getDocument(id: string): Promise<DocumentInfo>
   renameDocument(id: string, title: string): Promise<DocumentInfo>
-  deleteDocument(id: string): Promise<void>
+  /** Owner: moves the document to the trash, or deletes it for good with `permanent`. */
+  deleteDocument(id: string, options?: { permanent?: boolean }): Promise<void>
+  /** Owner: takes a document out of the trash (409 if it is not there). */
+  restoreDocument(id: string): Promise<DocumentInfo>
+  /** Anyone who can read: a copy owned by the caller, titled "Copy of <title>". */
+  duplicateDocument(id: string): Promise<DocumentInfo>
 
   /** Owner first, then members by username. Any member may list. */
   listMembers(id: string): Promise<Member[]>
@@ -41,6 +47,13 @@ export interface ApiService {
   transferOwnership(id: string, username: string): Promise<DocumentInfo>
 }
 
+export interface ListOptions {
+  /** Title search (trimmed, case-insensitive, at most 100 characters). */
+  q?: string
+  /** List the caller's trashed documents instead. */
+  trashed?: boolean
+}
+
 export function createHttpApi(options: HttpClientOptions = {}): ApiService {
   const http = createHttpClient(options)
   const doc = (id: string) => `/api/documents/${encodeURIComponent(id)}`
@@ -58,14 +71,20 @@ export function createHttpApi(options: HttpClientOptions = {}): ApiService {
       }
     },
 
-    async listDocuments() {
-      const res = await http.request<{ documents: DocumentInfo[] }>('GET', '/api/documents')
+    async listDocuments(options = {}) {
+      const params = new URLSearchParams()
+      if (options.q) params.set('q', options.q)
+      if (options.trashed) params.set('trashed', '1')
+      const query = params.toString()
+      const res = await http.request<{ documents: DocumentInfo[] }>('GET', `/api/documents${query ? `?${query}` : ''}`)
       return res.documents
     },
     createDocument: (title) => http.request<DocumentInfo>('POST', '/api/documents', { title }),
     getDocument: (id) => http.request<DocumentInfo>('GET', doc(id)),
     renameDocument: (id, title) => http.request<DocumentInfo>('PATCH', doc(id), { title }),
-    deleteDocument: (id) => http.request<void>('DELETE', doc(id)),
+    deleteDocument: (id, options = {}) => http.request<void>('DELETE', `${doc(id)}${options.permanent ? '?permanent=1' : ''}`),
+    restoreDocument: (id) => http.request<DocumentInfo>('POST', `${doc(id)}/restore`),
+    duplicateDocument: (id) => http.request<DocumentInfo>('POST', `${doc(id)}/duplicate`),
 
     async listMembers(id) {
       const res = await http.request<{ members: Member[] }>('GET', `${doc(id)}/members`)

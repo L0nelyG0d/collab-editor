@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { FakeApi } from '../test/fakeApi'
 import { renderApp } from '../test/renderApp'
@@ -149,46 +149,118 @@ describe('dashboard', () => {
     })
   })
 
-  describe('delete', () => {
-    it('asks first, then deletes and announces it', async () => {
+  describe('move to trash', () => {
+    it('asks first, then moves the document to the trash and announces it', async () => {
       const api = signedIn()
-      api.addDoc('Plan', 'amara')
+      const id = api.addDoc('Plan', 'amara')
       api.addDoc('Keep me', 'amara')
       const { user } = renderApp(api.services())
 
-      await user.click(await screen.findByRole('button', { name: 'Delete “Plan”' }))
-      expect(screen.getByText(/Delete this document\?/)).toBeInTheDocument()
+      await user.click(await screen.findByRole('button', { name: 'Move “Plan” to the trash' }))
+      expect(screen.getByText(/Move this document to the trash\?/)).toHaveTextContent('deleted for good after 30 days')
       expect(screen.getByRole('button', { name: 'Keep it' })).toHaveFocus()
-      await user.click(screen.getByRole('button', { name: 'Delete document' }))
+      await user.click(screen.getByRole('button', { name: 'Move to trash' }))
 
-      expect(await screen.findByText('Deleted “Plan”.')).toBeInTheDocument()
+      expect(await screen.findByText('Moved “Plan” to the trash.')).toBeInTheDocument()
       expect(screen.queryByRole('link', { name: 'Plan' })).not.toBeInTheDocument()
       expect(screen.getByRole('link', { name: 'Keep me' })).toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Documents' })).toHaveFocus()
-      expect(api.docs.size).toBe(1)
+      expect(api.docs.get(id)?.trashedAt).toBeTruthy()
+      expect(api.calls.find((c) => c.method === 'deleteDocument')?.args).toEqual([id, {}])
     })
 
     it('keeps the document when the user changes their mind', async () => {
       const api = signedIn()
-      api.addDoc('Plan', 'amara')
+      const id = api.addDoc('Plan', 'amara')
       const { user } = renderApp(api.services())
-      await user.click(await screen.findByRole('button', { name: 'Delete “Plan”' }))
+      await user.click(await screen.findByRole('button', { name: 'Move “Plan” to the trash' }))
       await user.click(screen.getByRole('button', { name: 'Keep it' }))
 
       expect(screen.getByRole('link', { name: 'Plan' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Delete “Plan”' })).toHaveFocus()
-      expect(api.docs.size).toBe(1)
+      expect(screen.getByRole('button', { name: 'Move “Plan” to the trash' })).toHaveFocus()
+      expect(api.docs.get(id)?.trashedAt).toBeNull()
     })
 
-    it('explains a failed delete', async () => {
+    it('explains a failed move', async () => {
       const api = signedIn()
       api.addDoc('Plan', 'amara')
       api.failNext('deleteDocument', 404)
       const { user } = renderApp(api.services())
-      await user.click(await screen.findByRole('button', { name: 'Delete “Plan”' }))
-      await user.click(screen.getByRole('button', { name: 'Delete document' }))
+      await user.click(await screen.findByRole('button', { name: 'Move “Plan” to the trash' }))
+      await user.click(screen.getByRole('button', { name: 'Move to trash' }))
 
       expect(await screen.findByRole('alert')).toHaveTextContent('That document was deleted or is not shared with you.')
+    })
+  })
+
+  describe('search', () => {
+    const searchCalls = (api: FakeApi) => api.calls.filter((c) => c.method === 'listDocuments' && (c.args[0] as { q?: string })?.q)
+
+    it('filters by title through the API once typing pauses', async () => {
+      const api = signedIn()
+      api.addDoc('Launch plan', 'amara')
+      api.addDoc('Budget', 'amara')
+      api.addDoc('Shared Plan', 'tomas', { amara: 'viewer' })
+      const { user } = renderApp(api.services())
+      await screen.findByRole('link', { name: 'Budget' })
+
+      await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'plan')
+      await waitFor(() => expect(screen.queryByRole('link', { name: 'Budget' })).not.toBeInTheDocument())
+      expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Shared Plan', 'Launch plan'])
+      // One request for the whole word, not one per letter.
+      expect(searchCalls(api).map((c) => c.args)).toEqual([[{ q: 'plan' }]])
+    })
+
+    it('invites clearing a search that matches nothing', async () => {
+      const api = signedIn()
+      api.addDoc('Plan', 'amara')
+      const { user } = renderApp(api.services())
+      await screen.findByRole('link', { name: 'Plan' })
+
+      const box = screen.getByRole('searchbox', { name: 'Search documents' })
+      await user.type(box, 'zebra')
+      expect(await screen.findByText('No documents match “zebra”.')).toBeInTheDocument()
+      expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Clear search' }))
+      expect(await screen.findByRole('link', { name: 'Plan' })).toBeInTheDocument()
+      expect(box).toHaveValue('')
+      expect(box).toHaveFocus()
+    })
+
+    it('explains a rejected search', async () => {
+      const api = signedIn()
+      api.addDoc('Plan', 'amara')
+      const { user } = renderApp(api.services())
+      await screen.findByRole('link', { name: 'Plan' })
+      api.failNext('listDocuments', 400, 'search must be at most 100 characters')
+      await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'x')
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Search must be at most 100 characters. Fix it and try again.')
+    })
+  })
+
+  describe('make a copy', () => {
+    it('copies a shared document and opens the copy', async () => {
+      const api = signedIn()
+      api.addDoc('Plan', 'tomas', { amara: 'viewer' })
+      const { user } = renderApp(api.services())
+      await user.click(await screen.findByRole('button', { name: 'Make a copy of “Plan”' }))
+
+      expect(await screen.findByRole('heading', { name: 'Copy of Plan' })).toBeInTheDocument()
+      const copy = [...api.docs.values()].find((d) => d.title === 'Copy of Plan')
+      expect(copy?.owner).toBe('amara')
+    })
+
+    it('explains a failed copy', async () => {
+      const api = signedIn()
+      api.addDoc('Plan', 'amara')
+      api.failNext('duplicateDocument', 500)
+      const { user } = renderApp(api.services())
+      await user.click(await screen.findByRole('button', { name: 'Make a copy of “Plan”' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem.')
+      expect(screen.getByRole('button', { name: 'Make a copy of “Plan”' })).toBeEnabled()
     })
   })
 
@@ -202,7 +274,8 @@ describe('dashboard', () => {
     await screen.findByRole('link', { name: 'Shared' })
 
     expect(!!screen.queryByRole('button', { name: 'Rename “Shared”' })).toBe(rename)
-    expect(!!screen.queryByRole('button', { name: 'Delete “Shared”' })).toBe(del)
+    expect(!!screen.queryByRole('button', { name: 'Move “Shared” to the trash' })).toBe(del)
+    expect(screen.getByRole('button', { name: 'Make a copy of “Shared”' })).toBeInTheDocument()
   })
 })
 

@@ -227,3 +227,55 @@ textarea {
   padding: 48px 24px;
   color: var(--ink-soft);
 }
+
+/* Printing a document shows the page only: no header, toolbar, margin, panels or notices. */
+@media print {
+  html,
+  body,
+  .app,
+  .desk {
+    background: #fff !important;
+  }
+  .app-header,
+  .format-bar,
+  .margin,
+  .side-panel,
+  .editor-banner,
+  .preview-bar,
+  .notice,
+  .collaboration-carets__caret {
+    display: none !important;
+  }
+  .desk,
+  .desk__layout,
+  .sheet-row {
+    display: block;
+    max-width: none;
+    padding: 0;
+    margin: 0;
+  }
+  .page {
+    min-height: 0;
+    padding: 0;
+    box-shadow: none;
+    border-radius: 0;
+  }
+  .doc-prose .comment-mark,
+  .collaboration-carets__selection {
+    background: none !important;
+    border: 0 !important;
+  }
+  .doc-prose a {
+    color: inherit;
+  }
+  .doc-prose h1,
+  .doc-prose h2,
+  .doc-prose h3 {
+    break-after: avoid;
+  }
+  .doc-prose pre,
+  .doc-prose blockquote,
+  .doc-prose li {
+    break-inside: avoid;
+  }
+}
