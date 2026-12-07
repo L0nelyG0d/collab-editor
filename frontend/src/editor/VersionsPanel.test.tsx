@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { MsgType } from '../collab/protocol'
 import { bodyState, bodyText, editorBox, setupEditor, syncStatus } from '../test/editorSetup'
@@ -104,6 +104,19 @@ describe('versions panel', () => {
     t.api.addVersion(t.docId, 'First draft', 'tomas', bodyState('Old text'))
     const p = await openPanel(t.user)
     expect(within(p).queryByLabelText('Version name')).not.toBeInTheDocument()
+    await t.user.click(await within(p).findByRole('button', { name: 'Preview “First draft”' }))
+    await screen.findByRole('textbox', { name: 'Preview of “First draft”' })
+    expect(screen.queryByRole('button', { name: 'Restore this version' })).not.toBeInTheDocument()
+  })
+
+  it('offers neither saving nor restoring while the document cannot be edited (sync stopped)', async () => {
+    const t = setupEditor('owner', 'Current text')
+    t.api.addVersion(t.docId, 'First draft', 'tomas', bodyState('Old text'))
+    const p = await openPanel(t.user)
+    expect(within(p).getByLabelText('Version name')).toBeInTheDocument()
+
+    act(() => t.server.closeAll(1002))
+    await waitFor(() => expect(within(p).queryByLabelText('Version name')).not.toBeInTheDocument())
     await t.user.click(await within(p).findByRole('button', { name: 'Preview “First draft”' }))
     await screen.findByRole('textbox', { name: 'Preview of “First draft”' })
     expect(screen.queryByRole('button', { name: 'Restore this version' })).not.toBeInTheDocument()

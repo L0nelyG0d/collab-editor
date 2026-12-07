@@ -319,7 +319,7 @@ export function EditorPage() {
             preview ? (
               <VersionPreview
                 version={preview}
-                canRestore={!readOnly && !incompatible}
+                canRestore={editable}
                 onBack={() => setPreview(null)}
                 onRestore={() => void restore(preview)}
               />
@@ -341,7 +341,7 @@ export function EditorPage() {
             <aside id="side-panel" className="side-panel" aria-label={panel === 'versions' ? 'Versions' : 'Comments'}>
               <h2>{panel === 'versions' ? 'Versions' : 'Comments'}</h2>
               {panel === 'versions' ? (
-                <VersionsPanel docId={doc.id} doc={session.doc} canSave={!readOnly && !incompatible} onPreview={setPreview} />
+                <VersionsPanel docId={doc.id} doc={session.doc} canSave={editable} onPreview={setPreview} />
               ) : (
                 <CommentsPanel
                   doc={session.doc}
