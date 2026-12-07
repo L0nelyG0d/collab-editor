@@ -167,7 +167,7 @@ export function EditorPage() {
 
   /** A newer app wrote content we cannot show: stop syncing before anything is written back. */
   const onIncompatible = useCallback(() => {
-    provider?.disconnect()
+    provider?.stopIncompatible()
     setIncompatible(true)
   }, [provider])
 

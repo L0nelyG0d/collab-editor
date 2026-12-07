@@ -40,4 +40,15 @@ describe('content from a newer version of the app', () => {
     expect(t.server.log).toEqual([{ seq: 1, data: row }])
     expect(t.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).toContain('Commented by a newer app')
   })
+
+  it('never offers to reconnect once stopped for newer content', async () => {
+    const t = setupEditor('owner')
+    t.server.log.push({ seq: 1, data: newerContent('node') })
+    t.server.lastSeq = 1
+
+    await screen.findByText('This document was changed by a newer version of the app. Reload to continue.')
+    await waitFor(() => expect(screen.getByTestId('sync-status')).toHaveTextContent('Offline'))
+    expect(screen.queryByRole('button', { name: 'Retry now' })).not.toBeInTheDocument()
+    expect(t.sockets).toHaveLength(1)
+  })
 })

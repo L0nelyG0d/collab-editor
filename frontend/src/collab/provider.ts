@@ -31,6 +31,7 @@ export type StopReason =
   | 'deleted' // 4404: the document was deleted
   | 'too-large' // 1009, or a local change over the frame limit
   | 'protocol-error' // 1002: the server could not parse a frame
+  | 'incompatible' // the document holds content this build cannot show; only a reload resumes
 
 /** The subset of the browser WebSocket the provider uses. */
 export interface WebSocketLike {
@@ -178,7 +179,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   }
 
   connect() {
-    if (this.destroyed) return
+    if (this.destroyed || this.stoppedReason === 'incompatible') return
     this.wantConnection = true
     this.stoppedReason = null
     this.cancelRetry()
@@ -186,12 +187,20 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.open()
   }
 
-  /** Reconnect now, forgetting backoff and any stop reason. */
+  /** Reconnect now, forgetting backoff and any stop reason (except 'incompatible'). */
   reconnect() {
+    if (this.stoppedReason === 'incompatible') return
     this.attempt = 0
     this.closeSocket()
     this.connect()
     this.emitStatus()
+  }
+
+  /** Stop syncing for good: the document holds content this build cannot show, so nothing may be written back. */
+  stopIncompatible() {
+    if (this.destroyed) return
+    this.sendOwnAwarenessRemoval()
+    this.stop('incompatible')
   }
 
   disconnect() {

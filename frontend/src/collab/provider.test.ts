@@ -451,6 +451,17 @@ describe('CollabProvider: awareness', () => {
     expect(provider.awareness.getLocalState()).toMatchObject({ user: { name: 'amara' } })
   })
 
+  it('stays stopped after stopIncompatible: reconnect and online do nothing', () => {
+    const { sockets, provider, win, stopped } = setup()
+    sync(sockets.last)
+    provider.stopIncompatible()
+    expect(stopped).toEqual(['incompatible'])
+    provider.reconnect()
+    win.dispatchEvent(new Event('online'))
+    expect(sockets.sockets).toHaveLength(1)
+    expect(provider.stopReason).toBe('incompatible')
+  })
+
   it('announces the local user when the socket opens', () => {
     const { sockets, provider } = setup({ connect: false })
     provider.awareness.setLocalStateField('user', { name: 'amara', color: '#C2255C' })
