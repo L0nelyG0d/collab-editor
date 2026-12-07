@@ -95,4 +95,6 @@ The first byte is the type. The server never decodes Yjs data.
 - Style: white page on light grey, one blue accent (#2563eb), system font, 6px radius, light theme, visible focus, labelled controls.
 - Versions: save a named state; preview read-only; restore applies its content as a new edit.
 - Comments: a TipTap mark stores the thread id; threads live in a `Y.Map` named `comments`.
+- Dashboard: title search (debounced, through `?q=`); owners move documents to the trash after confirming; the Trash page (`/trash`) restores or deletes for good (confirmed) and says items go after 30 days; "Make a copy" on each row and in the editor's File menu opens the copy.
+- Downloads: the editor's File menu writes the open document as Markdown or HTML in the browser from the editor JSON (text escaped, links only http/https/mailto); a print stylesheet prints the page alone.
 - Offline: `y-indexeddb` per document and a PWA app shell; status shows offline, syncing or saved. Local data is cleared on logout and on lost access.

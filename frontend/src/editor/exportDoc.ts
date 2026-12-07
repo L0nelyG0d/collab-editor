@@ -258,7 +258,6 @@ function listStart(node: JSONContent): number {
 /** A file name from the title, safe on every desktop system. */
 export function exportFileName(title: string, ext: 'md' | 'html'): string {
   const base = title
-    // eslint-disable-next-line no-control-regex
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
     .trim()
     .replace(/^\.+/, '')

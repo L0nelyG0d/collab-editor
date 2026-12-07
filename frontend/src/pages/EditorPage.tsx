@@ -10,6 +10,8 @@ import { ShareDialog } from '../editor/ShareDialog'
 import { VersionPreview } from '../editor/VersionPreview'
 import { VersionsPanel } from '../editor/VersionsPanel'
 import { CommentsPanel } from '../editor/CommentsPanel'
+import { docToHtml, docToMarkdown, downloadFile, exportFileName } from '../editor/exportDoc'
+import { FileMenu } from '../editor/FileMenu'
 import type { Editor } from '@tiptap/react'
 import { beforeRestoringName, docFromState, encodeDocState, restoreBody } from '../collab/versions'
 import { BODY_FIELD } from '../editor/CollabEditor'
@@ -44,6 +46,7 @@ export function EditorPage() {
   const [incompatible, setIncompatible] = useState(false)
   const [preview, setPreview] = useState<VersionWithState | null>(null)
   const [pageNotice, setPageNotice] = useState<{ text: string; error: boolean } | null>(null)
+  const [copying, setCopying] = useState(false)
 
   const leave = useCallback(
     (notice: string) => navigate('/', { replace: true, state: { notice } satisfies LeaveNotice }),
@@ -121,7 +124,7 @@ export function EditorPage() {
       // keeps refusing a role the API grants, stop instead of looping.
       if (reason === 'forbidden' && ++forbiddenInARow <= 2) void recheckAccess(true)
       else if (reason === 'forbidden') setAccessError(true)
-      if (reason === 'deleted') loseAccess(`“${titleRef.current}” was deleted by its owner.`)
+      if (reason === 'deleted') loseAccess(`“${titleRef.current}” was moved to the trash or deleted by its owner.`)
     }
     // The upgrade was refused or the server is down: find out which.
     const onConnectFailed = () => void recheckAccess(false)
@@ -197,6 +200,28 @@ export function EditorPage() {
     })
   }
 
+  /** A copy owned by me (any reader may copy); opens it. */
+  async function makeCopy() {
+    if (!doc) return
+    setCopying(true)
+    setPageNotice(null)
+    try {
+      const copy = await api.duplicateDocument(doc.id)
+      navigate(`/d/${copy.id}`)
+    } catch (err) {
+      setPageNotice({ text: `No copy was made. ${describeError(err, 'copy')}`, error: true })
+    } finally {
+      setCopying(false)
+    }
+  }
+
+  function download(format: 'md' | 'html') {
+    if (!editor || !doc) return
+    const json = editor.getJSON()
+    if (format === 'md') downloadFile(exportFileName(doc.title, 'md'), docToMarkdown(json), 'text/markdown;charset=utf-8')
+    else downloadFile(exportFileName(doc.title, 'html'), docToHtml(json, doc.title), 'text/html;charset=utf-8')
+  }
+
   if (noAccess) return <NeedAccess docId={id} />
 
   return (
@@ -232,6 +257,15 @@ export function EditorPage() {
           >
             Versions
           </button>
+        )}
+        {doc && (
+          <FileMenu
+            canDownload={!!editor && !preview}
+            copying={copying}
+            onCopy={() => void makeCopy()}
+            onDownload={download}
+            onPrint={() => window.print()}
+          />
         )}
         {doc && (
           <button type="button" className="button editor-share" onClick={() => setSharing(true)}>
