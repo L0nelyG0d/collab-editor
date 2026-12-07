@@ -141,7 +141,8 @@ function longestRun(s: string, ch: string): number {
 }
 
 function mdText(node: JSONContent): string {
-  const raw = node.text ?? ''
+  // A line ending inside a paragraph could end a code span or start a block: keep it on one line.
+  const raw = (node.text ?? '').replace(/\r\n?|\n/g, ' ')
   let core: string
   if (markOf(node, 'code')) {
     const fence = '`'.repeat(longestRun(raw, '`') + 1)
@@ -169,10 +170,17 @@ function mdInline(node: JSONContent): string[] {
   const lines = ['']
   for (const child of node.content ?? []) {
     if (child.type === 'hardBreak') lines.push('')
-    else if (child.type === 'text') lines[lines.length - 1] += mdText(child)
-    else lines[lines.length - 1] += mdInline(child).join(' ')
+    else if (child.type === 'text') append(lines, mdText(child))
+    else append(lines, mdInline(child).join(' '))
   }
   return lines
+}
+
+/** Adds to the last line; a "!" right before a link would make it an image, so it is escaped. */
+function append(lines: string[], s: string): void {
+  const last = lines.length - 1
+  if (s.startsWith('[') && lines[last].endsWith('!')) lines[last] = `${lines[last].slice(0, -1)}\\!`
+  lines[last] += s
 }
 
 function indent(text: string, first: string, rest: string): string {

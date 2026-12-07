@@ -69,6 +69,18 @@ describe('docToMarkdown', () => {
   it('returns an empty string for an empty document', () => {
     expect(docToMarkdown(doc())).toBe('')
   })
+
+  it('does not turn a "!" before a link into an image', () => {
+    expect(docToMarkdown(doc(p(text('Wow!'), text('docs', [link('https://example.com/a')]))))).toBe(
+      'Wow\\![docs](https://example.com/a)\n',
+    )
+    expect(docToMarkdown(doc(p(text('Wow!'))))).toBe('Wow!\n')
+  })
+
+  it('keeps inline code on one line so it cannot leak raw HTML', () => {
+    const md = docToMarkdown(doc(p(text('x\n\n<img src=x onerror=alert(1)>``', [{ type: 'code' }]))))
+    expect(md).toBe('``` x  <img src=x onerror=alert(1)>`` ```\n')
+  })
 })
 
 describe('docToHtml', () => {
