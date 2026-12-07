@@ -35,6 +35,8 @@ export function CollabEditor({ session, user, editable, title, onEditor, onIncom
   // Keyboard shortcuts open the dialogs only where the toolbar is offered.
   const formatRef = useRef(canFormat)
   formatRef.current = canFormat
+  const editableRef = useRef(editable)
+  editableRef.current = editable
   const onIncompatibleRef = useRef(onIncompatible)
   onIncompatibleRef.current = onIncompatible
   const { doc, provider } = session
@@ -44,7 +46,7 @@ export function CollabEditor({ session, user, editable, title, onEditor, onIncom
     {
       extensions: [
         ...documentExtensions({
-          onLink: () => formatRef.current && setDialog('link'),
+          onLink: () => formatRef.current && editableRef.current && setDialog('link'),
           onShortcuts: () => formatRef.current && setDialog('shortcuts'),
         }),
         Collaboration.configure({ document: doc, field: BODY_FIELD }),
@@ -77,6 +79,11 @@ export function CollabEditor({ session, user, editable, title, onEditor, onIncom
     return () => onEditor?.(null)
   }, [editor, onEditor])
 
+  // The link dialog changes the text: close it when the editor locks.
+  useEffect(() => {
+    if (!editable) setDialog((d) => (d === 'link' ? null : d))
+  }, [editable])
+
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable)
     editor?.view.dom.setAttribute('aria-readonly', String(!editable))
@@ -106,7 +113,7 @@ export function CollabEditor({ session, user, editable, title, onEditor, onIncom
           <EditorContent editor={editor} />
         </article>
       </div>
-      {editor && dialog === 'link' && <LinkDialog editor={editor} onClose={() => setDialog(null)} />}
+      {editor && editable && dialog === 'link' && <LinkDialog editor={editor} onClose={() => setDialog(null)} />}
       {dialog === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
     </div>
   )
