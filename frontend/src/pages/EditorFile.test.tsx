@@ -1,6 +1,6 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { editorBox, setupEditor, syncStatus } from '../test/editorSetup'
+import { bodyState, editorBox, setupEditor, syncStatus } from '../test/editorSetup'
 
 /** Captures what the page hands to the browser's download. */
 function captureDownloads() {
@@ -53,6 +53,24 @@ describe('editor file menu', () => {
 
     expect(await screen.findByRole('heading', { name: 'Copy of Launch plan' })).toBeInTheDocument()
     expect([...api.docs.values()].find((d) => d.title === 'Copy of Launch plan')?.owner).toBe('amara')
+  })
+
+  it('opens the copy fresh, without the preview, panel or Restore of the original', async () => {
+    const { user, api, docId } = setupEditor('owner', 'Hello')
+    api.addVersion(docId, 'Draft 1', 'tomas', bodyState('Old text'))
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    await user.click(screen.getByRole('button', { name: 'Versions' }))
+    const p = screen.getByRole('complementary', { name: 'Versions' })
+    await user.click(await within(p).findByRole('button', { name: 'Preview “Draft 1”' }))
+    await screen.findByRole('button', { name: 'Restore this version' })
+
+    await openFileMenu(user)
+    await user.click(screen.getByRole('button', { name: 'Make a copy' }))
+
+    expect(await screen.findByRole('heading', { name: 'Copy of Launch plan' })).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Preview of “Draft 1”' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Restore this version' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Versions' })).not.toBeInTheDocument()
   })
 
   it('explains a failed copy', async () => {

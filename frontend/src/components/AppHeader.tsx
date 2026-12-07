@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { useAuth, useUser } from '../auth/AuthContext'
+import { UnsyncedChangesError, useAuth, useUser } from '../auth/AuthContext'
 import { describeError } from '../services/messages'
 import './AppHeader.css'
 
@@ -10,14 +10,24 @@ export function AppHeader({ children }: { children?: ReactNode }) {
   const { logout } = useAuth()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
+  /** Offline with unsynced edits: log out only if the person confirms deleting them. */
+  const [confirmForce, setConfirmForce] = useState(false)
 
-  async function onLogout() {
+  async function onLogout(force = false) {
     setError(null)
+    setConfirmForce(false)
     setPending(true)
     try {
-      await logout()
+      await logout({ force })
     } catch (err) {
-      setError(`The copies on this device were removed, but the server session could not be ended. ${describeError(err, 'logout')}`)
+      if (err instanceof UnsyncedChangesError) {
+        setError(
+          `Logging out needs a connection: some changes are not saved to the server yet and are kept on this device. ${describeError(err.serverError, 'logout')}`,
+        )
+        setConfirmForce(true)
+      } else {
+        setError(`The copies on this device were removed, but the server session could not be ended. ${describeError(err, 'logout')}`)
+      }
       setPending(false)
     }
   }
@@ -34,7 +44,7 @@ export function AppHeader({ children }: { children?: ReactNode }) {
             <span className="visually-hidden">Signed in as </span>
             {user.username}
           </span>
-          <button type="button" className="button" onClick={onLogout} disabled={pending}>
+          <button type="button" className="button" onClick={() => onLogout()} disabled={pending}>
             {pending ? 'Logging out…' : 'Log out'}
           </button>
         </div>
@@ -42,6 +52,14 @@ export function AppHeader({ children }: { children?: ReactNode }) {
       {error && (
         <p className="notice notice--error app-header__error" role="alert">
           {error}
+          {confirmForce && (
+            <>
+              {' '}
+              <button type="button" className="button button--danger" onClick={() => onLogout(true)} disabled={pending}>
+                Delete them and log out
+              </button>
+            </>
+          )}
         </p>
       )}
     </header>
