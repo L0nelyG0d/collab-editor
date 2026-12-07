@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState, type ReactNode } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { AuthPage } from './pages/AuthPage'
@@ -37,10 +37,16 @@ function AppRoutes() {
       <Route path="/register" element={<SignedOutOnly><AuthPage mode="register" /></SignedOutOnly>} />
       <Route path="/" element={<RequireAuth><DashboardPage /></RequireAuth>} />
       <Route path="/trash" element={<RequireAuth><TrashPage /></RequireAuth>} />
-      <Route path="/d/:id" element={<RequireAuth><ErrorBoundary><Suspense fallback={<Loading />}><EditorPage /></Suspense></ErrorBoundary></RequireAuth>} />
+      <Route path="/d/:id" element={<RequireAuth><ErrorBoundary><Suspense fallback={<Loading />}><EditorForId /></Suspense></ErrorBoundary></RequireAuth>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
+}
+
+/** A new editor for each document, so nothing (a version preview, an open panel) carries over to the next one. */
+function EditorForId() {
+  const { id = '' } = useParams()
+  return <EditorPage key={id} />
 }
 
 function Loading() {
