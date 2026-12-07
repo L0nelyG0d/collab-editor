@@ -1,13 +1,12 @@
 import Collaboration from '@tiptap/extension-collaboration'
 import { EditorContent, useEditor } from '@tiptap/react'
-import StarterKit from '@tiptap/starter-kit'
 import { useEffect, useMemo } from 'react'
 import type * as Y from 'yjs'
 import { docFromState } from '../collab/versions'
 import { fullTime } from '../lib/time'
 import type { VersionWithState } from '../services/types'
 import { BODY_FIELD } from './CollabEditor'
-import { CommentMark } from './commentMark'
+import { documentExtensions } from './extensions'
 
 function decode(state: Uint8Array): Y.Doc | null {
   try {
@@ -67,7 +66,7 @@ export function VersionPreview({
 function PreviewText({ doc, name }: { doc: Y.Doc; name: string }) {
   const editor = useEditor(
     {
-      extensions: [StarterKit.configure({ undoRedo: false }), CommentMark, Collaboration.configure({ document: doc, field: BODY_FIELD })],
+      extensions: [...documentExtensions(), Collaboration.configure({ document: doc, field: BODY_FIELD })],
       editable: false,
       shouldRerenderOnTransaction: false,
       editorProps: {
