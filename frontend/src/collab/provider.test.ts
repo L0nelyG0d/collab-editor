@@ -434,6 +434,23 @@ describe('CollabProvider: awareness', () => {
     expect(ws.messages.filter((m) => m.type === MsgType.AWARENESS).length).toBeGreaterThan(sentBefore)
   })
 
+  it('stays visible when a leave prompt is cancelled and leaves the room only when the page goes away', () => {
+    const { sockets, provider, win } = setup()
+    sync(sockets.last)
+    provider.awareness.setLocalStateField('user', { name: 'amara', color: '#C2255C' })
+
+    // beforeunload can be cancelled ("Leave site?" -> Stay): never remove ourselves there.
+    win.dispatchEvent(new Event('beforeunload'))
+    expect(provider.awareness.getLocalState()).toMatchObject({ user: { name: 'amara' } })
+
+    win.dispatchEvent(new Event('pagehide'))
+    expect(provider.awareness.getLocalState()).toBeNull()
+
+    // Back from the back/forward cache: show ourselves again.
+    win.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    expect(provider.awareness.getLocalState()).toMatchObject({ user: { name: 'amara' } })
+  })
+
   it('announces the local user when the socket opens', () => {
     const { sockets, provider } = setup({ connect: false })
     provider.awareness.setLocalStateField('user', { name: 'amara', color: '#C2255C' })

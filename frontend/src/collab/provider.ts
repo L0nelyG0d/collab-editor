@@ -63,7 +63,7 @@ export interface CollabProviderOptions {
   random?: () => number
   /** Reconnect delays: base * 2^attempt, capped, with jitter. */
   backoff?: { baseMs: number; maxMs: number }
-  /** Where to listen for online/offline/beforeunload; null to skip. */
+  /** Where to listen for online/offline/pagehide/pageshow; null to skip. */
   windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
   /** Start connecting immediately (default true). */
   connect?: boolean
@@ -143,7 +143,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.awareness.on('update', this.onAwarenessUpdate)
     this.windowTarget?.addEventListener('online', this.onOnline)
     this.windowTarget?.addEventListener('offline', this.onOffline)
-    this.windowTarget?.addEventListener('beforeunload', this.onUnload)
+    // pagehide, not beforeunload: a leave prompt can still be cancelled after beforeunload.
+    this.windowTarget?.addEventListener('pagehide', this.onPageHide)
+    this.windowTarget?.addEventListener('pageshow', this.onPageShow)
 
     if (options.connect !== false) this.connect()
   }
@@ -208,7 +210,8 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.awareness.off('update', this.onAwarenessUpdate)
     this.windowTarget?.removeEventListener('online', this.onOnline)
     this.windowTarget?.removeEventListener('offline', this.onOffline)
-    this.windowTarget?.removeEventListener('beforeunload', this.onUnload)
+    this.windowTarget?.removeEventListener('pagehide', this.onPageHide)
+    this.windowTarget?.removeEventListener('pageshow', this.onPageShow)
     this.awareness.destroy()
     super.destroy()
   }
@@ -526,8 +529,14 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.emitStatus()
   }
 
-  private onUnload = () => {
+  private onPageHide = () => {
     this.sendOwnAwarenessRemoval()
+  }
+
+  /** Back from the back/forward cache: show ourselves to the room again. */
+  private onPageShow = (ev: Event) => {
+    if (!(ev as PageTransitionEvent).persisted) return
+    if (this.ownAwareness !== null && this.awareness.getLocalState() === null) this.awareness.setLocalState(this.ownAwareness)
   }
 
   /** Emits 'status' when the status or "has unsaved changes" changes. */
