@@ -17,7 +17,7 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | table | columns |
 |---|---|
 | users | id bigserial pk, username text unique, password_hash text, created_at |
-| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, link_role text null in ('viewer','editor'), created_at, updated_at |
+| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, link_role text null in ('viewer','editor'), trashed_at null, created_at, updated_at |
 | doc_updates | doc_id fk documents on delete cascade, seq bigint, data bytea, pk (doc_id, seq) |
 | doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
 | access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |
@@ -34,6 +34,8 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 - A user with no role (not owner, not a member, no link access) gets 404 for a document, never 403. A user with a role but not enough rights gets 403.
 - Viewers read; editors read, edit, rename, save and restore versions, comment; the owner also shares, sets general access, handles access requests, transfers ownership and deletes.
 - Requesting access always answers 202 with no body, whether the document exists or not, so it reveals nothing a 404 would not.
+- Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour.
+- Duplicating is open to anyone who can read a document: the copy belongs to the caller, is titled "Copy of <title>" (cut to 200 characters), is restricted, and takes the snapshot and update rows as they are (no members, versions or requests).
 - Errors are `{"error":"<message>"}`.
 - Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.
 
@@ -45,11 +47,13 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | POST /api/login `{username,password}` | 200 `{id,username}` + cookie | 400, 401, 429 |
 | POST /api/logout | 204 | 403 |
 | GET /api/me | 200 `{id,username}` | 401 |
-| GET /api/documents | 200 `{documents:[Document]}` newest `updatedAt` first | 401 |
+| GET /api/documents `?q=` (title search, at most 100 characters) `?trashed=1` (own trash) | 200 `{documents:[Document]}` newest `updatedAt` first (trash: most recently trashed first) | 400, 401 |
 | POST /api/documents `{title}` | 201 Document | 400, 401 |
 | GET /api/documents/{id} | 200 Document | 401, 404 |
 | PATCH /api/documents/{id} `{title}` | 200 Document | 400, 401, 403, 404 |
-| DELETE /api/documents/{id} | 204 | 401, 403, 404 |
+| DELETE /api/documents/{id} `?permanent=1` | 204; moves to the trash, or deletes for good with permanent=1 (also from the trash) | 401, 403, 404 |
+| POST /api/documents/{id}/restore | 200 Document (owner, from the trash) | 401, 404, 409 |
+| POST /api/documents/{id}/duplicate | 201 Document (a copy owned by the caller) | 401, 404 |
 | GET /api/documents/{id}/members | 200 `{members:[Member]}` owner first | 401, 404 |
 | PUT /api/documents/{id}/members/{username} `{role}` | 200 Member | 400, 401, 403, 404 |
 | DELETE /api/documents/{id}/members/{username} | 204 (a member may remove themself) | 401, 403, 404 |
@@ -64,7 +68,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | GET /api/documents/{id}/versions/{versionId} | 200 Version with `state` | 401, 404 |
 | GET /api/documents/{id}/ws | 101 WebSocket | 401, 403 (origin), 404 |
 
-Document = `{id,title,owner,role,linkRole,viaLink,createdAt,updatedAt}`; role is the caller's: owner, editor or viewer; linkRole is null (restricted), viewer or editor; viaLink is true when the role comes from the link.
+Document = `{id,title,owner,role,linkRole,viaLink,createdAt,updatedAt,trashedAt}`; role is the caller's: owner, editor or viewer; linkRole is null (restricted), viewer or editor; viaLink is true when the role comes from the link; trashedAt is null except in the owner's trash.
 Member = `{username,role,addedBy,addedAt}`; addedBy and addedAt are null for the owner.
 Version = `{id,name,author,createdAt}`.
 
@@ -85,7 +89,7 @@ The first byte is the type. The server never decodes Yjs data.
 - After SYNC_DONE the client sends, as an UPDATE, whatever it has that the server data lacks (this covers offline edits).
 - An update is committed to the database, then acked and broadcast. Each room handles joins and updates in one order, so no client misses or reorders a row.
 - Compaction: when more than 200 rows follow the snapshot, one writer is asked; the server accepts COMPACT only for the seq it asked that connection for, then replaces the snapshot and deletes rows up to it in one transaction.
-- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes; the client refetches the document and reconnects or leaves. Deletion closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
+- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes; the client refetches the document and reconnects or leaves. Deletion (to the trash or for good) closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
 
 ## Features in the UI
 - Style: white page on light grey, one blue accent (#2563eb), system font, 6px radius, light theme, visible focus, labelled controls.

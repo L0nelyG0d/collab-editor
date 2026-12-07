@@ -58,3 +58,7 @@ TestLinkVisitorJoiningAsMember
 TestAccessRequests
 TestTransferOwnership
 TestMembersShowWhoAddedThemAndWhen
+TestSearchDocuments
+TestDuplicateDocument
+TestTrash
+TestPurgeTrash
