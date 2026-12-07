@@ -1,6 +1,6 @@
 import { ApiError } from './http'
 
-export type Action = 'login' | 'register' | 'logout' | 'list' | 'create' | 'rename' | 'delete' | 'open' | 'share'
+export type Action = 'login' | 'register' | 'logout' | 'list' | 'create' | 'rename' | 'delete' | 'open' | 'share' | 'restore' | 'copy'
 
 /**
  * Turns an API failure into a sentence that says what happened and how to fix it.
@@ -22,9 +22,9 @@ export function describeError(err: unknown, action: Action): string {
     case 404:
       return 'That document was deleted or is not shared with you. Ask its owner to share it.'
     case 409:
-      return action === 'register'
-        ? 'That username is taken. Pick another one.'
-        : 'Someone else changed this at the same time. Reload and try again.'
+      if (action === 'register') return 'That username is taken. Pick another one.'
+      if (action === 'restore') return 'That document is no longer in the trash. Reload to see where it is.'
+      return 'Someone else changed this at the same time. Reload and try again.'
     case 413:
       return 'That is too large to save. Shorten it and try again.'
     case 429:

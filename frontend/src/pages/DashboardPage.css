@@ -80,6 +80,28 @@
   padding-top: 27px;
 }
 
+/* Search and the way to the trash */
+.dashboard__tools {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.dashboard__search {
+  flex: 1 1 auto;
+  max-width: 420px;
+}
+
+.dashboard__search .input {
+  width: 100%;
+}
+
+.dashboard__trash-link {
+  margin-left: auto;
+  font-size: 15px;
+}
+
 /* Document table */
 .doc-table {
   width: 100%;
@@ -105,7 +127,8 @@
   width: 48%;
 }
 
-.doc-row__link {
+.doc-row__link,
+.doc-row__name {
   font-family: var(--font-doc);
   font-size: 18px;
   line-height: 1.4;
@@ -130,6 +153,10 @@
   text-align: right;
   white-space: nowrap;
   padding-right: 0 !important;
+}
+
+.doc-row__actions .button + .button {
+  margin-left: 4px;
 }
 
 .doc-row__delete {

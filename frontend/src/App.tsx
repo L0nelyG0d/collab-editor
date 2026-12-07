@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './auth/AuthContext'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { AuthPage } from './pages/AuthPage'
 import { DashboardPage } from './pages/DashboardPage'
+import { TrashPage } from './pages/TrashPage'
 import { createBrowserServices, ServicesProvider, type Services } from './services/ServicesContext'
 
 // The editor brings TipTap and Yjs; load it only when a document is opened.
@@ -35,6 +36,7 @@ function AppRoutes() {
       <Route path="/login" element={<SignedOutOnly><AuthPage mode="login" /></SignedOutOnly>} />
       <Route path="/register" element={<SignedOutOnly><AuthPage mode="register" /></SignedOutOnly>} />
       <Route path="/" element={<RequireAuth><DashboardPage /></RequireAuth>} />
+      <Route path="/trash" element={<RequireAuth><TrashPage /></RequireAuth>} />
       <Route path="/d/:id" element={<RequireAuth><ErrorBoundary><Suspense fallback={<Loading />}><EditorPage /></Suspense></ErrorBoundary></RequireAuth>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

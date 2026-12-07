@@ -22,6 +22,8 @@ export interface DocumentInfo {
   createdAt: string
   /** ISO 8601 timestamp. */
   updatedAt: string
+  /** ISO 8601; set only in the owner's trash. */
+  trashedAt?: string | null
 }
 
 export type LinkRole = 'viewer' | 'editor'
