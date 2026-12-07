@@ -47,7 +47,7 @@ func (s *Server) setLinkAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tag, err := s.DB.Exec(r.Context(),
-		"UPDATE documents SET link_role = $2 WHERE id = $1::uuid AND owner_id = $3", d.ID, link, userFrom(r.Context()).ID)
+		"UPDATE documents SET link_role = $2 WHERE id = $1::uuid AND owner_id = $3 AND trashed_at IS NULL", d.ID, link, userFrom(r.Context()).ID)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -71,7 +71,7 @@ func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) {
 		_, err := s.DB.Exec(r.Context(), `
 			INSERT INTO access_requests (doc_id, user_id)
 			SELECT d.id, $2 FROM documents d
-			WHERE d.id = $1::uuid AND d.owner_id <> $2
+			WHERE d.id = $1::uuid AND d.owner_id <> $2 AND d.trashed_at IS NULL
 				AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = d.id AND m.user_id = $2)
 			ON CONFLICT (doc_id, user_id) DO NOTHING`, id, userFrom(r.Context()).ID)
 		if err != nil {

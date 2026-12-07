@@ -219,7 +219,7 @@ func (rm *room) join(c *syncConn) {
 			var role *string
 			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq, `+roleSQL("$2")+`
 				FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
-				WHERE d.id = $1::uuid`, rm.id, c.userID).
+				WHERE d.id = $1::uuid AND d.trashed_at IS NULL`, rm.id, c.userID).
 				Scan(&snapshot, &snapshotSeq, &lastSeq, &role)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errNotFound
@@ -275,7 +275,7 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	var seq, snapshotSeq int64
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx,
-			"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid RETURNING last_seq, snapshot_seq",
+			"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid AND trashed_at IS NULL RETURNING last_seq, snapshot_seq",
 			rm.id).Scan(&seq, &snapshotSeq)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound

@@ -99,7 +99,7 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	err := s.DB.QueryRow(r.Context(), `
 		INSERT INTO doc_versions (doc_id, name, state, author_id)
 		SELECT d.id, $2, $3, $4 FROM documents d
-		WHERE d.id = $1::uuid AND (d.owner_id = $4 OR d.link_role = 'editor' OR EXISTS (
+		WHERE d.id = $1::uuid AND d.trashed_at IS NULL AND (d.owner_id = $4 OR d.link_role = 'editor' OR EXISTS (
 			SELECT 1 FROM doc_members WHERE doc_id = d.id AND user_id = $4 AND role = 'editor'))
 		RETURNING id, created_at`, d.ID, name, req.State, u.ID).Scan(&v.ID, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {

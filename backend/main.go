@@ -116,6 +116,9 @@ func run() error {
 		return err
 	}
 
+	// Trashed documents older than 30 days: purged now and every hour.
+	go purgeTrashLoop(ctx, pool)
+
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
 	srv.StaticDir = cfg.StaticDir
 	httpSrv := &http.Server{

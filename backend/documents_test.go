@@ -285,6 +285,10 @@ func TestDeleteDocument(t *testing.T) {
 	if r := s.owner.do("DELETE", "/api/documents/"+s.id, nil); r.Code != 404 {
 		t.Fatalf("second delete = %d, want 404", r.Code)
 	}
+	// Deleting moves to the trash; only a permanent delete removes the rows.
+	if r := s.owner.do("DELETE", "/api/documents/"+s.id+"?permanent=1", nil); r.Code != http.StatusNoContent {
+		t.Fatalf("permanent delete = %d %s, want 204", r.Code, r.Raw)
+	}
 	var n int
 	if err := db.QueryRow(context.Background(),
 		"SELECT (SELECT count(*) FROM doc_members WHERE doc_id = $1::uuid) + (SELECT count(*) FROM doc_updates WHERE doc_id = $1::uuid)",
