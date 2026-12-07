@@ -19,8 +19,9 @@ var schemaSQL string
 const schemaLockID = 7_243_001
 
 var (
-	errNotFound = errors.New("not found")
-	errConflict = errors.New("conflict")
+	errNotFound  = errors.New("not found")
+	errConflict  = errors.New("conflict")
+	errForbidden = errors.New("forbidden")
 )
 
 // applySchema runs db/schema.sql in one transaction under an advisory lock.

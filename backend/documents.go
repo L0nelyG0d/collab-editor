@@ -22,14 +22,42 @@ const (
 	roleViewer = "viewer"
 )
 
-// documentJSON is the API's Document; Role is the caller's role.
+// documentJSON is the API's Document; Role is the caller's effective role.
 type documentJSON struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Owner     string    `json:"owner"`
-	Role      string    `json:"role"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Owner string `json:"owner"`
+	Role  string `json:"role"`
+	// LinkRole is the general access: nil (restricted), "viewer" or "editor".
+	LinkRole *string `json:"linkRole"`
+	// ViaLink is true when Role comes from the link rather than membership.
+	ViaLink   bool      `json:"viaLink"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	memberRole string // the caller's membership role, "" if none
+}
+
+// roleRank orders roles; the effective role is the highest that applies.
+func roleRank(role string) int {
+	switch role {
+	case roleOwner:
+		return 3
+	case roleEditor:
+		return 2
+	case roleViewer:
+		return 1
+	}
+	return 0
+}
+
+// effectiveRole is the most permissive of membership and link role for a
+// non-owner, "" when neither applies.
+func effectiveRole(memberRole, linkRole string) string {
+	if roleRank(linkRole) > roleRank(memberRole) {
+		return linkRole
+	}
+	return memberRole
 }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -51,19 +79,34 @@ func validTitle(title string) (string, bool) {
 	return title, n >= 1 && n <= maxTitle
 }
 
+// roleSQL is the caller's effective role on document d, given the caller id
+// parameter p and the caller's membership row m (LEFT JOIN): owner, else the
+// most permissive of member role and link role, else NULL (no access).
+func roleSQL(p string) string {
+	return `CASE WHEN d.owner_id = ` + p + ` THEN 'owner'
+		WHEN m.role = 'editor' OR d.link_role = 'editor' THEN 'editor'
+		WHEN m.role = 'viewer' OR d.link_role = 'viewer' THEN 'viewer' END`
+}
+
+// viaLinkSQL is true when the effective role comes from the link.
+func viaLinkSQL(p string) string {
+	return `(d.owner_id <> ` + p + ` AND d.link_role IS NOT NULL
+		AND (m.role IS NULL OR (m.role = 'viewer' AND d.link_role = 'editor')))`
+}
+
 // docColumns selects a documentJSON for caller $2; the query must join
 // users u (owner) and LEFT JOIN doc_members m for the caller.
-const docColumns = `d.id::text, d.title, u.username,
-	CASE WHEN d.owner_id = $2 THEN 'owner' ELSE m.role END,
+var docColumns = `d.id::text, d.title, u.username, ` + roleSQL("$2") + `,
+	d.link_role, ` + viaLinkSQL("$2") + `, COALESCE(m.role, ''),
 	d.created_at, d.updated_at`
 
-const docFrom = `FROM documents d
+var docFrom = `FROM documents d
 	JOIN users u ON u.id = d.owner_id
 	LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2`
 
 func scanDocument(row pgx.Row) (documentJSON, error) {
 	var d documentJSON
-	err := row.Scan(&d.ID, &d.Title, &d.Owner, &d.Role, &d.CreatedAt, &d.UpdatedAt)
+	err := row.Scan(&d.ID, &d.Title, &d.Owner, &d.Role, &d.LinkRole, &d.ViaLink, &d.memberRole, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, errNotFound
 	}
@@ -71,14 +114,16 @@ func scanDocument(row pgx.Row) (documentJSON, error) {
 }
 
 // documentFor returns document id as seen by userID, or errNotFound when it
-// does not exist or the user is neither its owner nor a member.
+// does not exist or the user has no role on it (not owner, not a member, and
+// no link access).
 func documentFor(ctx context.Context, db *pgxpool.Pool, id string, userID int64) (documentJSON, error) {
 	return scanDocument(db.QueryRow(ctx,
 		`SELECT `+docColumns+` `+docFrom+`
-		WHERE d.id = $1::uuid AND (d.owner_id = $2 OR m.user_id IS NOT NULL)`, id, userID))
+		WHERE d.id = $1::uuid AND `+roleSQL("$2")+` IS NOT NULL`, id, userID))
 }
 
-// listDocuments handles GET /api/documents.
+// listDocuments handles GET /api/documents: documents the caller owns or is
+// a member of. Documents reached only through a link are not listed.
 func (s *Server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
 	rows, err := s.DB.Query(r.Context(),
@@ -177,7 +222,7 @@ func (s *Server) renameDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	err := s.DB.QueryRow(r.Context(),
 		`UPDATE documents SET title = $2, updated_at = now()
-		WHERE id = $1::uuid AND (owner_id = $3 OR EXISTS (
+		WHERE id = $1::uuid AND (owner_id = $3 OR link_role = 'editor' OR EXISTS (
 			SELECT 1 FROM doc_members WHERE doc_id = $1::uuid AND user_id = $3 AND role = 'editor'))
 		RETURNING updated_at`,
 		d.ID, title, userFrom(r.Context()).ID).Scan(&d.UpdatedAt)
