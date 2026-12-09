@@ -135,7 +135,7 @@ _docs/             plan, API spec, design, backlog, process, questions
   - Right after an offline reload the status says "not saved yet" until the server has confirmed the local copy.
   - When a session expires with unsent edits, the page keeps them and asks you to log in again in place.
 - **Rate limits are per client address**, IPv6 grouped by /64. Behind a reverse proxy every client shares the proxy's address; trusting a proxy header is decided with the deployment (#11).
-- **Hosting.** The image and Compose file run the app anywhere Docker runs. The public deployment target is still an open question (Q1).
+- **Hosting.** The image and Compose file run the app anywhere Docker runs. The public deployment target is AWS (`ap-southeast-2`); the detailed architecture is pending approval (Q1, `_docs/rules.md`, #11).
 
 ## Documents
 

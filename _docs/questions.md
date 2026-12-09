@@ -2,7 +2,7 @@
 
 | # | Question | Default used | Status |
 |---|---|---|---|
-| Q1 | Hosting for the live URL | Render free web service (Docker) + Neon Postgres, single instance | open, needed before task 11 applies anything |
+| Q1 | Hosting for the live URL | AWS, region `ap-southeast-2` (user decision 2026-12-09). Target architecture (ECR + EKS per `_docs/rules.md`, database, ingress, observability) is a proposal pending the user's approval | AWS and region confirmed; architecture pending |
 | Q2 | Visual style | `DESIGN.md`, from the frontend design skill (user decision 2026-12-05) | answered |
 | Q3 | Cursor identity: a member can pose as another in awareness data. A full fix means the server reads or stamps awareness, which changes the protocol | Server keeps relaying unread; the client validates colours and never lets remote data overwrite your own entry | open |
 | Q5 | Comment authors are written by the client, so a member can post a comment as someone else (same root as Q3: the server never reads Yjs) | Trusted editors; documented in the README limits | open |
