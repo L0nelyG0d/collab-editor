@@ -1,0 +1,119 @@
+# App namespaces and the rights of the GitHub Actions deploy role inside them.
+# The role's EKS access entry maps it to the group "collab-deployers"
+# (infra/environments/prod/oidc.tf); this file is the only place that grants
+# that group anything. Cluster-scoped objects (namespaces, Traefik) stay
+# with a cluster admin, so apply this file as an admin:
+#
+#   kubectl apply -f deploy/k8s/deployer-rbac.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: collab-dev
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: collab-prod
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: collab-deployer
+  namespace: collab-dev
+rules:
+  # Helm keeps release state in Secrets; the runtime Secret is applied too.
+  - apiGroups: [""]
+    resources: [secrets, configmaps, services, serviceaccounts, pods]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log, events, endpoints]
+    verbs: [get, list, watch]
+  # Smoke test of the in-cluster Service.
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [get, create]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # One-off database init Job for the dev namespace.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: collab-deployer
+  namespace: collab-prod
+rules:
+  # Same rules as collab-dev.
+  # Helm keeps release state in Secrets; the runtime Secret is applied too.
+  - apiGroups: [""]
+    resources: [secrets, configmaps, services, serviceaccounts, pods]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log, events, endpoints]
+    verbs: [get, list, watch]
+  # Smoke test of the in-cluster Service.
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [get, create]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # One-off database init Job for the dev namespace.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: collab-deployer
+  namespace: collab-dev
+subjects:
+  - kind: Group
+    name: collab-deployers
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: collab-deployer
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: collab-deployer
+  namespace: collab-prod
+subjects:
+  - kind: Group
+    name: collab-deployers
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: collab-deployer
+  apiGroup: rbac.authorization.k8s.io

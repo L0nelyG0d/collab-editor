@@ -72,22 +72,13 @@ resource "aws_iam_role_policy" "github_deploy" {
   })
 }
 
+# CI gets no EKS access policy: its rights come from Kubernetes RBAC bound to
+# this group, one Role per app namespace (deploy/k8s/deployer-rbac.yaml).
+# AmazonEKSAdminPolicy does not cover CRDs such as traefik.io Middleware,
+# which the Helm chart creates.
 resource "aws_eks_access_entry" "github_deploy" {
-  cluster_name  = aws_eks_cluster.main.name
-  principal_arn = aws_iam_role.github_deploy.arn
-  type          = "STANDARD"
-}
-
-resource "aws_eks_access_policy_association" "github_dev" {
-  cluster_name  = aws_eks_cluster.main.name
-  principal_arn = aws_iam_role.github_deploy.arn
-  policy_arn    = "arn:${data.aws_partition.current.partition}:eks::aws:cluster-access-policy/AmazonEKSAdminPolicy"
-
-  access_scope {
-    type       = "namespace"
-    namespaces = ["collab-dev", "collab-prod"]
-  }
-
-  # The association fails with 404 if it races ahead of the access entry.
-  depends_on = [aws_eks_access_entry.github_deploy]
+  cluster_name      = aws_eks_cluster.main.name
+  principal_arn     = aws_iam_role.github_deploy.arn
+  type              = "STANDARD"
+  kubernetes_groups = ["collab-deployers"]
 }
