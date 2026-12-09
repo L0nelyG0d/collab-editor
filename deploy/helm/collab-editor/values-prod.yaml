@@ -1,0 +1,4 @@
+# TEMPORARY: no .kz domain yet, so the only endpoint is the HTTP ALB URL and a
+# Secure cookie would never be stored. Switch to "production" in the same
+# change that adds the domain and the HTTPS listener (#11).
+appEnv: development

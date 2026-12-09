@@ -10,3 +10,13 @@ bin/
 .playwright-mcp/
 test-results/
 playwright-report/
+
+# Terraform: provider caches, state (contains secrets), plans, local variable files
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+*.tfvars
+!*.tfvars.example
+crash.log

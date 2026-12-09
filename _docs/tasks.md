@@ -14,7 +14,7 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 8 | Dockerfile and docker-compose; server serves the built frontend | 7 | devops |
 | 9 | Playwright end-to-end tests and E2E workflow | 8 | devops |
 | 10 | Sharing and roles (API and UI) | 7 | mvp, ui |
-| 11 | Deployment: hosting config, deploy workflow, live check (host needs the user's decision) | 9 | devops |
+| 11 | AWS deployment: Terraform, ECR/EKS, managed PostgreSQL, CI/CD and live verification | 2, 8, 9, 23 | devops |
 | 12 | Offline editing and PWA app shell | 7 | ui |
 | 13 | Update log compaction | 7 | |
 | 14 | Version history | 10 | ui |

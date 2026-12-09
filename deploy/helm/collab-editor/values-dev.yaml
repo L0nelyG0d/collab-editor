@@ -1,0 +1,14 @@
+# Dev namespace (collab-dev): same image as prod, its own database
+# (collab_dev, created by scripts/deploy-eks.sh) and smaller footprint.
+appEnv: development
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 192Mi
+# No public route until the .kz domain exists: with an empty host this Ingress
+# would compete with prod for every request on the shared ALB. CI smoke-tests
+# dev through the in-cluster Service instead. Enable with host dev.<domain>.kz.
+ingress:
+  enabled: false

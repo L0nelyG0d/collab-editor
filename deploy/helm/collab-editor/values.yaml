@@ -1,0 +1,52 @@
+# Defaults shared by every environment. Override per environment in
+# values-dev.yaml / values-prod.yaml, and the image tag at deploy time:
+#   --set image.tag=<git sha>
+
+image:
+  repository: ""   # ECR repository URL (terraform output ecr_repository_url)
+  tag: ""          # immutable: the git commit SHA the image was built from
+  pullPolicy: IfNotPresent
+
+# Collaboration rooms and rate limits live in process memory
+# (backend/sync.go, backend/ratelimit.go). More than one replica splits
+# editors of one document across pods. Keep 1 until cross-pod sync exists.
+replicaCount: 1
+
+# "production" sets the Secure attribute on the session cookie; a browser
+# drops a Secure cookie on plain HTTP, so an HTTP-only endpoint needs
+# "development" until TLS is in front.
+appEnv: production
+
+# Kubernetes Secret with DATABASE_URL and JWT_SECRET, created by the deploy
+# step from AWS Secrets Manager. Never in values or in git.
+runtimeSecretName: collab-editor-runtime
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+ingress:
+  enabled: true
+  className: traefik
+  # Empty host matches any Host (the temporary ALB DNS name). Set the .kz
+  # name once DNS and TLS exist.
+  host: ""
+  # Per-client-IP rate limit at the edge (Traefik middleware).
+  rateLimit:
+    average: 50
+    burst: 100
+
+# Only meaningful with replicaCount > 1 (see above); a PDB that requires 1 of
+# 1 pod would block node drains forever.
+pdb:
+  minAvailable: 1
+
+autoscaling:
+  # Off while rooms are process-local; turning it on needs the cross-pod issue.
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
