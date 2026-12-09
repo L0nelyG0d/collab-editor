@@ -251,7 +251,9 @@ resource "aws_db_instance" "main" {
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.database.id]
 
-  backup_retention_period    = 7
+  # Free plan rejects longer retention (FreeTierRestrictionError). 1 day still
+  # takes an automated backup every day; longer retention needs the Paid plan.
+  backup_retention_period    = 1
   backup_window              = "15:00-16:00"
   maintenance_window         = "sun:16:30-sun:17:30"
   auto_minor_version_upgrade = true

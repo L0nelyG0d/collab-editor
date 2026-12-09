@@ -87,4 +87,7 @@ resource "aws_eks_access_policy_association" "github_dev" {
     type       = "namespace"
     namespaces = ["collab-dev", "collab-prod"]
   }
+
+  # The association fails with 404 if it races ahead of the access entry.
+  depends_on = [aws_eks_access_entry.github_deploy]
 }
