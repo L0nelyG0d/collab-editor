@@ -4,7 +4,7 @@
 #   scripts/deploy-eks.sh <git-sha> [namespace] [values-file]
 #
 # Steps: kubeconfig -> Traefik (pinned chart) -> runtime Secret from AWS
-# Secrets Manager -> helm upgrade --atomic of the app -> wait for rollout.
+# Secrets Manager -> helm upgrade --rollback-on-failure of the app -> wait for rollout.
 # The image <ecr-repo>:<git-sha> must already be in ECR.
 #
 # Needs: aws (profile or OIDC credentials), kubectl, helm, jq, terraform
@@ -39,7 +39,7 @@ helm repo add traefik https://traefik.github.io/charts >/dev/null 2>&1 || true
 helm repo update traefik >/dev/null
 helm upgrade --install traefik traefik/traefik --version "$traefik_chart_version" \
   --namespace traefik --create-namespace \
-  -f deploy/k8s/traefik-values.yaml --atomic --wait --timeout 5m
+  -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
 
 kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
@@ -54,7 +54,7 @@ echo "deploy: runtime secret applied"
 helm upgrade --install collab-editor deploy/helm/collab-editor \
   --namespace "$namespace" -f "$values" \
   --set image.repository="$repo" --set image.tag="$sha" \
-  --atomic --wait --timeout 10m
+  --rollback-on-failure --wait --timeout 10m
 
 kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m
 echo "deploy: done ($sha)"
