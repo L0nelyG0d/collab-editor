@@ -1,0 +1,55 @@
+# Traefik (chart traefik/traefik 43.1.0, Traefik v3.8) as the ingress
+# controller. ingress-nginx was retired in March 2026 (no security fixes).
+#   helm upgrade --install traefik traefik/traefik --version 43.1.0 \
+#     -n traefik --create-namespace -f deploy/k8s/traefik-values.yaml
+#
+# The Terraform ALB forwards to NodePort 30080 on the nodes. The Service must
+# stay NodePort: type LoadBalancer would create a second, billed load balancer.
+
+deployment:
+  replicas: 1
+
+service:
+  spec:
+    type: NodePort
+
+gateway:
+  enabled: false
+
+providers:
+  kubernetesGateway:
+    enabled: false
+  kubernetesIngress:
+    enabled: true
+  kubernetesCRD:
+    enabled: true
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+
+ports:
+  web:
+    nodePort: 30080
+    forwardedHeaders:
+      # Only the ALB inside the VPC may set X-Forwarded-*.
+      trustedIPs: ["10.42.0.0/16"]
+    transport:
+      respondingTimeouts:
+        # The default 60 s read timeout cuts collaboration WebSockets.
+        readTimeout: 0
+        idleTimeout: 3600s
+  websecure:
+    # TLS ends at the ALB (ACM) once the .kz domain exists.
+    expose:
+      default: false
+
+log:
+  format: json
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 192Mi

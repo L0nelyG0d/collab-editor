@@ -1,0 +1,9 @@
+# Dev namespace: same image, smaller footprint. Needs its own database before
+# it is enabled (the prod RDS instance hosts only the "collab" database).
+appEnv: development
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 192Mi

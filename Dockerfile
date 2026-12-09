@@ -7,7 +7,9 @@
 # environment at run time (see docker-compose.yml and .dockerignore).
 
 # --- frontend: npm ci, then the Vite build, plus .gz copies for the server ---
-FROM node:22-alpine AS web
+# Build stages run on the build machine's platform; only the runtime image
+# is TARGETPLATFORM (EKS nodes are linux/amd64, a Mac builds on arm64).
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -17,12 +19,13 @@ RUN npm run build \
       -exec gzip -9 -k {} \;
 
 # --- backend: a static binary ---
-FROM golang:1.26-alpine AS api
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS api
+ARG TARGETOS TARGETARCH
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/server .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags='-s -w' -o /out/server .
 
 # --- runtime: no shell, no package manager, non-root ---
 FROM gcr.io/distroless/static-debian12:nonroot
