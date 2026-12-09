@@ -39,9 +39,13 @@ variable "db_instance_class" {
   default = "db.t4g.micro"
 }
 
-variable "github_repository" {
+# GitHub OIDC subject prefix. The repo uses immutable subjects
+# (owner@owner_id/repo@repo_id), so a renamed or re-created repository with
+# the same name cannot assume the deploy role. Read it with:
+#   gh api repos/L0nelyG0d/collab-editor/actions/oidc/customization/sub
+variable "github_oidc_subject_prefix" {
   type    = string
-  default = "L0nelyG0d/collab-editor"
+  default = "repo:L0nelyG0d@161339364/collab-editor@1485008150"
 }
 
 variable "domain_name" {

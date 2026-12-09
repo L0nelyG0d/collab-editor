@@ -22,8 +22,8 @@ resource "aws_iam_role" "github_deploy" {
         }
         StringLike = {
           "token.actions.githubusercontent.com:sub" = [
-            "repo:${var.github_repository}:ref:refs/heads/main",
-            "repo:${var.github_repository}:environment:production",
+            "${var.github_oidc_subject_prefix}:ref:refs/heads/main",
+            "${var.github_oidc_subject_prefix}:environment:production",
           ]
         }
       }
@@ -48,6 +48,8 @@ resource "aws_iam_role_policy" "github_deploy" {
         Effect = "Allow"
         Action = [
           "ecr:BatchCheckLayerAvailability",
+          # docker push checks the pushed manifest with a HEAD request.
+          "ecr:BatchGetImage",
           "ecr:CompleteLayerUpload",
           "ecr:DescribeImages",
           "ecr:GetDownloadUrlForLayer",
