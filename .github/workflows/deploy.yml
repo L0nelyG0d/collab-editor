@@ -76,11 +76,16 @@ jobs:
         run: |
           # Tags are immutable: a re-run for the same commit reuses the image
           # that was scanned when it was first pushed.
-          if aws ecr describe-images --region "$AWS_REGION" --repository-name "$ECR_REPOSITORY" \
-               --image-ids imageTag="${{ steps.meta.outputs.sha }}" >/dev/null 2>&1; then
+          # Only "image not found" means build; any other error (access,
+          # throttling) fails the job instead of a doomed rebuild.
+          if out="$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="${{ steps.meta.outputs.sha }}" 2>&1 >/dev/null)"; then
             echo "found=true" >> "$GITHUB_OUTPUT"
-          else
+          elif grep -q ImageNotFoundException <<<"$out"; then
             echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out" >&2
+            exit 1
           fi
       - name: Build image
         if: steps.exists.outputs.found == 'false'
@@ -111,6 +116,11 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+      # deploy-eks.sh uses Helm 4 flags (--rollback-on-failure); the runner
+      # image ships Helm 3.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
       - name: Deploy to collab-dev
         env:
           DEPLOY_APP_ONLY: "1"
@@ -160,6 +170,11 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+      # deploy-eks.sh uses Helm 4 flags (--rollback-on-failure); the runner
+      # image ships Helm 3.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
       - name: Deploy to collab-prod
         env:
           DEPLOY_APP_ONLY: "1"
