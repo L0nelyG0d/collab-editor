@@ -11,7 +11,7 @@ The main session is the orchestrator. It launches the roles below as subagents a
 - Engineer - implements one groomed task, follows `_docs/team/software-engineer.md`
 - QA - checks the result against the acceptance criteria, follows `_docs/team/qa-engineer.md`
 - Code reviewer - reviews the code after QA PASS, then merges into `main` and pushes, follows `_docs/team/code-reviewer.md`
-- DevOps engineer - deploys and runs the app (CI, hosting, observability, incident response, security checks); prepares and dry-runs but does not apply cloud changes without approval, follows `_docs/team/devops.md`
+- DevOps engineer - deploys and runs the app (CI, hosting, observability, incident response, security checks); prepares and dry-runs but does not apply cloud changes without approval, follows `_docs/team/devops.md` and `_docs/rules.md`
 - Architect - tracks the project structure, reviews changes for structural fit, records decisions, follows `_docs/team/architect.md`
 
 ## Models
@@ -64,6 +64,7 @@ The orchestrator is a controller: it assigns issues to branches, launches engine
 - Only the code reviewer merges into `main` and pushes. The review starts only after a QA PASS comment, and any new commit on the branch needs a new QA PASS
 - Close an issue only after QA outputs PASS, the reviewer APPROVED and merged, and the tests are green: the full test suite for the parts the work touches
 - If an issue is unclear or conflicts with `_docs/plan.md`, ask the user before building
+- Deployment, CI/CD and infrastructure work follows `_docs/rules.md` (AWS, Free Plan only, approval before cloud changes)
 - If a decision needs the user (architecture, data model, stack, endpoint set) and they are away, do not wait: append the question to `_docs/questions.md` with the default you used, take the simplest reversible default, comment on the issue, and keep going. The user reviews that file on return
 - When a user decision is pending and the user is present, ask and wait about one minute. No answer: stash the question as above and keep working. Never stop the pipeline to wait
 

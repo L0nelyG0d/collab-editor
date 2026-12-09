@@ -20,3 +20,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 14 | Version history | 10 | ui |
 | 15 | Comments | 10 | ui |
 | 16 | README, polish, accessibility pass, redeploy | all | ui |
+| 23 | Agent rules for AWS deployment work (`_docs/rules.md`, root `AGENTS.md`) | - | devops |
