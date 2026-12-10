@@ -32,4 +32,6 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 30 | Login and register limits are shared by all users behind the proxy | 11 (live check) | bug, devops |
 | 31 | Compaction can delete updates while two pods overlap during a deploy | - | bug |
 | 32 | Logging out deletes unsynced offline edits of closed documents | - | bug, ui |
-| 33 | No storage limits per user (limits need the user's decision) | - | bug |
+| 33 | No storage limits per user: one account can fill the database | - | bug |
+| 43 | Delete saved versions (postponed) | 33 | enhancement, ui |
+| 44 | Separate dev and prod deploy access and database users | 11 (PR #42) | devops |

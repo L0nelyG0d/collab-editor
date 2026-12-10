@@ -17,10 +17,11 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
 | P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
-| P-05 | P1 | The deploy role and the dev database user can reach production | #11 | blocked: the user decides on the estimate in #11; script guard in review | PR #42, `issue-11-aws-deployment` |
+| P-05 | P1 | The deploy role and the dev database user can reach production | #44, #11 | blocked: the user approves the Terraform plan in #44 | draft PR #45, `issue-44-separate-dev-prod` (contains PR #42) |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | Q3, Q4, Q5 in `questions.md` | blocked: protocol decision | - |
+| P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | open, postponed by the user | - |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 
 ## Details
@@ -53,7 +54,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Effect:** one IAM role serves dev and prod, so only GitHub's approval protects prod. Dev pods hold the RDS master user. 
 - **Done:** the deploy stops if dev would use the prod database URL (PR #42).
 - **Cost:** none needed. IAM roles, RBAC and a second database user run on the existing cluster and RDS instance; the estimate is in #11.
-- **Left:** separate roles; a `collab_dev` login. The repository owner restricts the `production` environment to `main` and forbids self-review.
+- **Prepared, not applied:** two roles, rights per namespace, the `collab_dev` user. Plan: 6 to add, 3 to change, 0 to destroy.
+- **Left:** approval, then the steps listed in #44. Do not merge PR #45 before the apply. The repository owner restricts the `production` environment to `main` and forbids self-review.
 
 ### P-06 Log out deletes unsynced edits of closed documents
 - **Where:** `logout` in `frontend/src/auth/AuthContext.tsx`; only an open `EditorPage` registers a guard
@@ -64,11 +66,16 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `saveVersion` in `backend/versions.go`, `createDocument` and `duplicateDocument` in `backend/documents.go`
 - **Decision (2026-12-10):** temporary, configurable: 100 documents per user, 50 versions per document, plus a limit on total storage. To be reviewed later.
 - **Done:** the limits through environment variables and Helm values, 200 MB per owner as the proposed total, live edits included.
-- **Left:** QA and review; the user confirms 200 MB and answers Q8 (deleting versions). The number of accounts is not limited, so many accounts together can still fill the database.
+- **Left:** QA and review. The user confirmed 200 MB for now. The number of accounts is not limited, so many accounts together can still fill the database.
 
 ### P-08 Forged names and broken Yjs data
 - **Where:** `readLoop` in `backend/sync.go` (relays awareness unread), `frontend/src/collab/comments.ts`
 - **Now:** editors are trusted; the client protects only the user's own entry. A fix makes the server read Yjs or awareness, which changes the architecture.
+
+### P-10 Saved versions cannot be deleted
+- **Where:** `backend/versions.go` has no delete; `restore` in `frontend/src/pages/EditorPage.tsx` saves a version first
+- **Now:** after #33 the message suggests making a copy, which starts without versions.
+- **Left:** everything in #43. Start only after #33 is merged and the user resumes it.
 
 ### P-09 Docs behind the code
 - README says the AWS architecture is pending and leaves out link access, trash and the toolbar. `questions.md` Q1 also says pending. `_docs/deploy.md` is in PR #42. `plan.md` names the accent `#2563eb`, `DESIGN.md` `#2142C4`.
