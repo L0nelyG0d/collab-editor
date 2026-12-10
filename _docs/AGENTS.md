@@ -26,6 +26,7 @@ Documents - look these up when relevant, don't load them all up front
 - `_docs/architecture-map.md` - which file does what and where a change goes. Read it instead of scanning the repository
 - `_docs/e2e.md` - how a request, an edit and a deploy pass through all layers
 - `_docs/tasks.md` - the backlog, one task per GitHub issue
+- `_docs/updates.md` - proposals: course requirements not met yet and optional improvements. Nothing in it starts without approval
 - `_docs/testing-guidelines.md` - read before writing tests
 - `_docs/DESIGN.md` - read before anything touching the UI
 - `_docs/rules.md` - deploy, infra and cloud rules (AWS). Read before any deploy, infra or ops task
