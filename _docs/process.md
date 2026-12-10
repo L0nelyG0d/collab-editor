@@ -2,6 +2,16 @@
 
 Tasks are GitHub issues in `L0nelyG0d/collab-editor`. `_docs/tasks.md` is the backlog and the source of truth: issue numbers match task numbers (task 4 = issue #4). If the two disagree, tell the user and update the issue with `gh issue edit`.
 
+## Labels
+
+Every issue and PR has a type label and an area label. A change without them does not count. A PR inherits its issue's labels. Keep existing labels when adding course labels.
+
+- **Type:** `feature` for new functionality, `bug` for defects, `spec` for specifications (OpenAPI, PRDs, or ADRs), `product` for validation, customer development, or metrics, and `documentation` for docs.
+- **Area:** `frontend` for UI and client behavior, `backend` for APIs, services, and data, `infra` for Terraform, AWS, and Kubernetes, `ci-cd` for integration and delivery automation, `security` for access and data protection, and `observability` for logs, metrics, traces, and alerts.
+- **Tests:** `unit-test` for individual units, `integration-test` for interactions between components, `e2e-test` for complete user or system flows, and `load-test` for performance under load.
+- **AI-native:** `ai-agent` for the orchestrator, agent roles, or prompts, `skills` for `SKILL.md`, `phone-triggered` for tasks sent from a phone, and `finops` for cloud cost management.
+- **Status:** `blocked` for work waiting on a dependency and `needs-decision` for work waiting on a decision.
+
 ## Roles
 
 The main session is the orchestrator. It launches the roles below as subagents and does not groom, implement, or test itself.
