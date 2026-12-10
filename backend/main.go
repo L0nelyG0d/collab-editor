@@ -9,6 +9,8 @@
 //	              cookie (plain-HTTP localhost); any other value keeps it
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
+//	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front;
+//	              only they may name the client in X-Forwarded-For (optional)
 //
 // "server healthcheck" exits 0 when GET /healthz on PORT answers 200; the
 // container image has no shell or curl, so its health check runs this.
@@ -21,6 +23,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -37,6 +40,8 @@ type config struct {
 	JWTSecret    string
 	CookieSecure bool
 	StaticDir    string
+	// TrustedProxies: see Server.TrustedProxies.
+	TrustedProxies []netip.Prefix
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -55,6 +60,10 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	}
 	if len(c.JWTSecret) < minJWTSecret {
 		return c, fmt.Errorf("JWT_SECRET is required and must be at least %d bytes", minJWTSecret)
+	}
+	var err error
+	if c.TrustedProxies, err = parseTrustedProxies(getenv("TRUSTED_PROXIES")); err != nil {
+		return c, err
 	}
 	return c, nil
 }
@@ -121,6 +130,7 @@ func run() error {
 
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
 	srv.StaticDir = cfg.StaticDir
+	srv.TrustedProxies = cfg.TrustedProxies
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),
 		Handler:           srv.Handler(),

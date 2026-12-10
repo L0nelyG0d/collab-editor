@@ -7,6 +7,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -34,6 +35,9 @@ type Server struct {
 	// StaticDir, when set, holds the built frontend served for every GET
 	// outside /api and /healthz (see static.go).
 	StaticDir string
+	// TrustedProxies are the peers whose X-Forwarded-For is believed when
+	// finding the client address for rate limits (see clientIP).
+	TrustedProxies []netip.Prefix
 
 	limiter *limiter
 	hub     *hub

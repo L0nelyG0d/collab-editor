@@ -134,7 +134,7 @@ func (s *Server) startSession(w http.ResponseWriter, status int, u userJSON) {
 
 // register handles POST /api/register.
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	if wait := s.limiter.take([]string{"register\x00" + clientIP(r)}, []int{registerPerIP}); wait > 0 {
+	if wait := s.limiter.take([]string{"register\x00" + clientIP(r, s.TrustedProxies)}, []int{registerPerIP}); wait > 0 {
 		tooMany(w, wait)
 		return
 	}
@@ -185,7 +185,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	knownDevice := s.isKnownDevice(r, req.Username)
-	keys, limits := loginKeys(clientIP(r), req.Username, knownDevice)
+	keys, limits := loginKeys(clientIP(r, s.TrustedProxies), req.Username, knownDevice)
 	if wait := s.limiter.take(keys, limits); wait > 0 {
 		tooMany(w, wait)
 		return
