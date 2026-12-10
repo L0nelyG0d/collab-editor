@@ -49,7 +49,7 @@ jobs:
           cache: npm
           cache-dependency-path: .github/quality/eslint/package-lock.json
       - run: npm ci --ignore-scripts --prefix .github/quality/eslint
-      - name: Check complexity in changed TypeScript files
+      - name: Check new lint violations in changed TypeScript files
         run: node .github/quality/eslint/lint.mjs
 
   dead-code:
@@ -96,6 +96,7 @@ jobs:
           baseline=$(git merge-base "$BASE_SHA" HEAD)
           git ls-files -z -- 'backend/*.go' 'frontend/src/*.ts' 'frontend/src/*.tsx' |
             xargs -0 -r "$RUNNER_TEMP/semgrep/bin/semgrep" scan --config .github/quality/semgrep.yml \
+              --config p/golang --config p/typescript --config p/react --config p/owasp-top-ten \
               --baseline-commit "$baseline" --severity ERROR --error --strict --metrics off
 
   pr-metadata:

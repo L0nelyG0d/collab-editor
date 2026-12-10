@@ -1,9 +1,8 @@
+import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
-export default [
-  {
-    files: ['frontend/src/**/*.{ts,tsx}'],
-    languageOptions: { parser: tseslint.parser },
-    rules: { complexity: ['error', 15] },
-  },
-];
+export default defineConfig({
+  files: ['frontend/src/**/*.{ts,tsx}'],
+  extends: [tseslint.configs.recommended],
+  rules: { complexity: ['error', 15] },
+});
