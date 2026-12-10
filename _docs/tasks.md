@@ -23,7 +23,7 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 17 | Formatting toolbar: fonts, sizes, colours, alignment, lists | - | mvp, ui |
 | 18 | Access control: link sharing, request access, transfer ownership | - | mvp |
 | 19 | Document features: duplicate, trash and restore, download, search, print | - | mvp, ui |
-| - | Full code review and fixes | 1-19 | mvp |
+| 20 | Full code review and fixes | 1-19 | mvp |
 | 21 | Review round 2 fixes | - | mvp |
 | 23 | Agent rules for AWS deployment work (`_docs/rules.md`, root `AGENTS.md`) | - | devops |
 | 27 | Architecture map and end-to-end logic docs | - | documentation |
@@ -35,3 +35,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 33 | No storage limits per user: one account can fill the database | - | bug |
 | 43 | Delete saved versions (postponed) | 33 | enhancement, ui |
 | 44 | Separate dev and prod deploy access and database users | 11 (PR #42) | devops |
+| 46 | Members can forge cursor and comment names, or store broken Yjs data (needs a decision) | - | bug, question |

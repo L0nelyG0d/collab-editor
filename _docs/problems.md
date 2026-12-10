@@ -20,7 +20,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-05 | P1 | The deploy role and the dev database user can reach production | #44, #11 | blocked: the user approves the Terraform plan in #44 | draft PR #45, `issue-44-separate-dev-prod` (contains PR #42) |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
-| P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | Q3, Q4, Q5 in `questions.md` | blocked: protocol decision | - |
+| P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | #46 (Q3, Q4, Q5 in `questions.md`) | blocked: protocol decision | - |
 | P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | open, postponed by the user | - |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 
@@ -51,7 +51,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 ### P-05 The deploy role and the dev database user can reach production
 - **Where:** `infra/environments/prod/oidc.tf`, `deploy/k8s/deployer-rbac.yaml`, `scripts/deploy-eks.sh`
-- **Effect:** one IAM role serves dev and prod, so only GitHub's approval protects prod. Dev pods hold the RDS master user. 
+- **Effect:** one IAM role serves dev and prod, so only GitHub's approval protects prod. Dev pods hold the RDS master user.
 - **Done:** the deploy stops if dev would use the prod database URL (PR #42).
 - **Cost:** none needed. IAM roles, RBAC and a second database user run on the existing cluster and RDS instance; the estimate is in #11.
 - **Prepared, not applied:** two roles, rights per namespace, the `collab_dev` user. Plan: 6 to add, 3 to change, 0 to destroy.
