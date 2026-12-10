@@ -1,0 +1,195 @@
+name: Deploy
+
+# main is green in CI -> build the image once -> Trivy -> push to ECR ->
+# deploy to collab-dev automatically -> promote the same image to
+# collab-prod only after a human approves the "production" environment.
+#
+# AWS access is GitHub OIDC only (role collab-editor-prod-github-deploy,
+# trusted for this repo's main branch and the production environment). The
+# repo owner must set, once:
+#   - secret AWS_DEPLOY_ROLE_ARN (terraform output github_deploy_role_arn)
+#   - environment "production" with required reviewers; the prod job
+#     refuses to run while that rule is missing.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-2
+  CLUSTER_NAME: collab-editor-prod
+  ECR_REPOSITORY: collab-editor
+  RUNTIME_SECRET_ID: collab-editor-prod/runtime
+  # Temporary public endpoint until the .kz domain and HTTPS exist.
+  PROD_URL: http://collab-editor-prod-795315448.ap-southeast-2.elb.amazonaws.com
+
+jobs:
+  build:
+    # Only a successful CI run of a push to this repo's main, or a manual run
+    # from main. A fork's pull_request on a branch named "main" also matches
+    # the branches filter, hence the event and repository checks.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+    steps:
+      - name: Resolve commit
+        id: meta
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: echo "sha=${RUN_SHA:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.meta.outputs.sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Log in to ECR
+        id: ecr
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com"
+          echo "::add-mask::${registry%%.*}"
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$registry"
+          echo "image=$registry/$ECR_REPOSITORY:${{ steps.meta.outputs.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Check whether the tag already exists
+        id: exists
+        run: |
+          # Tags are immutable: a re-run for the same commit reuses the image
+          # that was scanned when it was first pushed.
+          # Only "image not found" means build; any other error (access,
+          # throttling) fails the job instead of a doomed rebuild.
+          if out="$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$ECR_REPOSITORY" \
+               --image-ids imageTag="${{ steps.meta.outputs.sha }}" 2>&1 >/dev/null)"; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          elif grep -q ImageNotFoundException <<<"$out"; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+      - name: Build image
+        if: steps.exists.outputs.found == 'false'
+        run: docker build -t "${{ steps.ecr.outputs.image }}" .
+      - name: Scan image (fail on fixable HIGH/CRITICAL)
+        if: steps.exists.outputs.found == 'false'
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --no-progress --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            "${{ steps.ecr.outputs.image }}"
+      - name: Push image
+        if: steps.exists.outputs.found == 'false'
+        run: docker push "${{ steps.ecr.outputs.image }}"
+
+  deploy-dev:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      # deploy-eks.sh uses Helm 4 flags (--rollback-on-failure); the runner
+      # image ships Helm 3.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Deploy to collab-dev
+        env:
+          DEPLOY_APP_ONLY: "1"
+        run: |
+          ECR_REPOSITORY_URL="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com/$ECR_REPOSITORY"
+          echo "::add-mask::${ECR_REPOSITORY_URL%%.*}"
+          export ECR_REPOSITORY_URL
+          scripts/deploy-eks.sh "${{ needs.build.outputs.sha }}" collab-dev deploy/helm/collab-editor/values-dev.yaml
+      - name: Smoke test collab-dev
+        run: |
+          kubectl -n collab-dev port-forward svc/collab-editor 18080:80 >/dev/null 2>&1 &
+          trap 'kill $!' EXIT
+          for _ in $(seq 1 20); do
+            curl -fsS -o /dev/null http://127.0.0.1:18080/healthz && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18080/healthz
+          curl -fsS -o /dev/null http://127.0.0.1:18080/
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/me)" = 401
+          echo "dev smoke test passed"
+
+  deploy-prod:
+    needs: [build, deploy-dev]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ env.PROD_URL }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Require a reviewer on the production environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rules="$(gh api "repos/$GITHUB_REPOSITORY/environments/production" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')"
+          if [ "$rules" = "0" ]; then
+            echo "::error::Environment 'production' has no required reviewers, so nothing approved this promotion. Add reviewers in Settings > Environments > production, then re-run this job."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      # deploy-eks.sh uses Helm 4 flags (--rollback-on-failure); the runner
+      # image ships Helm 3.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Deploy to collab-prod
+        env:
+          DEPLOY_APP_ONLY: "1"
+        run: |
+          ECR_REPOSITORY_URL="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.${AWS_REGION}.amazonaws.com/$ECR_REPOSITORY"
+          echo "::add-mask::${ECR_REPOSITORY_URL%%.*}"
+          export ECR_REPOSITORY_URL
+          scripts/deploy-eks.sh "${{ needs.build.outputs.sha }}" collab-prod deploy/helm/collab-editor/values-prod.yaml
+      - name: Smoke test production
+        run: |
+          for _ in $(seq 1 20); do
+            curl -fsS -o /dev/null "$PROD_URL/healthz" && break
+            sleep 3
+          done
+          curl -fsS "$PROD_URL/healthz"
+          curl -fsS -o /dev/null "$PROD_URL/"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$PROD_URL/api/me")" = 401
+          echo "prod smoke test passed"

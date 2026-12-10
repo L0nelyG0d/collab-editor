@@ -1,0 +1,6 @@
+apiVersion: v2
+name: collab-editor
+description: collab-editor (Go API + WebSocket sync + React SPA in one image) on EKS
+type: application
+version: 0.1.0
+appVersion: "main"
