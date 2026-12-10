@@ -18,7 +18,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-03 | P1 | Production runs on plain HTTP without a Secure cookie | #11 | blocked: needs a `.kz` domain | `issue-11-aws-deployment` |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-05 | P1 | The deploy role and the dev database user can reach production | #11 | open, needs approval (AWS) | `issue-11-aws-deployment` |
-| P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | open | - |
+| P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
 | P-07 | P2 | No storage limits per user | #33 | blocked: the user decides the limits | - |
 | P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | Q3, Q4, Q5 in `questions.md` | blocked: protocol decision | - |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
@@ -54,7 +54,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 ### P-06 Log out deletes unsynced edits of closed documents
 - **Where:** `logout` in `frontend/src/auth/AuthContext.tsx`; only an open `EditorPage` registers a guard
-- **Left:** remember unsynced documents across pages and ask before clearing.
+- **Done:** unsynced documents are noted in `localStorage`; log out asks before clearing, online too.
+- **Left:** QA (including a real browser) and review.
 
 ### P-07 No storage limits per user
 - **Where:** `saveVersion` in `backend/versions.go`, `createDocument` and `duplicateDocument` in `backend/documents.go`
