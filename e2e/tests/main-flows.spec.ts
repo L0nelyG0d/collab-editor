@@ -1,6 +1,22 @@
-import { expect, test, type Browser, type Page } from '@playwright/test'
+import { expect, test, type Browser, type Locator, type Page } from '@playwright/test'
 
 const password = 'correct-horse-battery-staple'
+
+/** A new name every run, so the specs also work against a database that keeps its users. */
+const uniqueName = (role: string) => `e2e-${role}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+
+/** The document's own text: collaborators' carets put their names inside the paragraphs. */
+async function expectText(editor: Locator, text: string) {
+  await expect
+    .poll(() =>
+      editor.evaluate((el) => {
+        const copy = el.cloneNode(true) as HTMLElement
+        copy.querySelectorAll('.collaboration-carets__caret').forEach((caret) => caret.remove())
+        return copy.textContent
+      }),
+    )
+    .toBe(text)
+}
 
 async function register(page: Page, username: string) {
   await page.goto('/register')
@@ -24,8 +40,8 @@ async function newUser(browser: Browser, username: string) {
   return { context, page }
 }
 
-test('registers, creates a document, writes, reloads, and keeps the text', async ({ page }, testInfo) => {
-  await register(page, `e2e-owner-${testInfo.retry}`)
+test('registers, creates a document, writes, reloads, and keeps the text', async ({ page }) => {
+  await register(page, uniqueName('owner'))
   await createDocument(page, 'Release notes')
 
   const editor = page.getByRole('textbox', { name: 'Text of “Release notes”' })
@@ -39,10 +55,9 @@ test('registers, creates a document, writes, reloads, and keeps the text', async
   )
 })
 
-test('two signed-in users co-edit the same document over WebSocket', async ({ browser }, testInfo) => {
-  const ownerName = `e2e-writer-${testInfo.retry}`
-  const guestName = `e2e-guest-${testInfo.retry}`
-  const owner = await newUser(browser, ownerName)
+test('two signed-in users co-edit the same document over WebSocket', async ({ browser }) => {
+  const guestName = uniqueName('guest')
+  const owner = await newUser(browser, uniqueName('writer'))
   const guest = await newUser(browser, guestName)
 
   try {
@@ -71,12 +86,13 @@ test('two signed-in users co-edit the same document over WebSocket', async ({ br
     await expect(guestEditor).toHaveAttribute('contenteditable', 'true')
 
     await ownerEditor.fill('Owner writes first.')
-    await expect(guestEditor).toContainText('Owner writes first.')
-    await guestEditor.press('End')
-    await guestEditor.type(' Guest writes live.')
+    await expectText(guestEditor, 'Owner writes first.')
+    // End of the document: plain End does not move the caret on macOS.
+    await guestEditor.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End')
+    await guestEditor.pressSequentially(' Guest writes live.')
 
-    await expect(ownerEditor).toContainText('Owner writes first. Guest writes live.')
-    await expect(guestEditor).toContainText('Owner writes first. Guest writes live.')
+    await expectText(ownerEditor, 'Owner writes first. Guest writes live.')
+    await expectText(guestEditor, 'Owner writes first. Guest writes live.')
     await expect(owner.page.getByText('Saved', { exact: true })).toBeVisible()
     await expect(guest.page.getByText('Saved', { exact: true })).toBeVisible()
   } finally {

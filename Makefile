@@ -4,7 +4,7 @@
 #   make testdb  start the throwaway PostgreSQL 16 cluster in .pgtest/ (port PGTEST_PORT)
 #   make test    run the backend tests with the race detector against it, then the frontend tests
 #   make dev     run the backend on PORT (default 8080) and the Vite dev server
-#   make e2e     run browser flows against a fresh throwaway database
+#   make e2e     run the browser flows (Playwright) against the throwaway database
 #   make testdb-stop / testdb-reset  stop or wipe the local cluster
 #   make test-scripts  test the scripts above (uses its own cluster on port 54339)
 #   make up / down     run the app image and PostgreSQL with docker compose

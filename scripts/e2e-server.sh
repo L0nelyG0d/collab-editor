@@ -9,7 +9,7 @@ if [ -n "${E2E_DATABASE_URL:-}" ]; then
 	export DATABASE_URL="$E2E_DATABASE_URL"
 else
 	export PGTEST_PORT="${PGTEST_PORT:-54341}"
-	scripts/testdb.sh reset
+	scripts/testdb.sh start # keeps existing data; the specs use new names
 	export DATABASE_URL="postgres://test@localhost:${PGTEST_PORT}/collab?sslmode=disable"
 fi
 
