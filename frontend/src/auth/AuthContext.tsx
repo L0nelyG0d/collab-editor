@@ -15,8 +15,8 @@ interface AuthContextValue {
   register(credentials: Credentials): Promise<void>
   /**
    * Clears this device's copies; rejects if the server session could not be ended.
-   * When the server cannot be reached and a page holds unsynced edits, keeps
-   * everything and rejects with UnsyncedChangesError, unless `force` is set.
+   * When this device holds edits the server has not acked, in an open or a closed
+   * document, does nothing and rejects with UnsyncedChangesError, unless `force` is set.
    */
   logout(options?: { force?: boolean }): Promise<void>
   /** True while the session has ended but the page is kept open because it holds unsaved edits. */
@@ -27,9 +27,10 @@ interface AuthContextValue {
   confirmSessionEnded(): void
 }
 
-/** Log out could not reach the server, and clearing this device would delete edits the server never got. */
+/** Nothing was done yet: logging out clears this device, which would delete edits the server never got. */
 export class UnsyncedChangesError extends Error {
-  constructor(readonly serverError: unknown) {
+  /** Titles of the signed-in user's documents with such edits, as far as known. */
+  constructor(readonly titles: string[]) {
     super('Unsynced changes would be lost')
   }
 }
@@ -116,16 +117,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [api],
   )
 
+  const userId = state.status === 'signed-in' ? state.user.id : 0
   const logout = useCallback(async ({ force = false }: { force?: boolean } = {}) => {
+    // The local copy may be the only one of some edits: keep it unless the person said otherwise.
+    if (!force) {
+      const { any, titles } = offlineProfile.unsynced(userId)
+      if (any || [...guards.current].some((hasUnsaved) => hasUnsaved())) throw new UnsyncedChangesError(titles)
+    }
     let serverError: unknown = null
     try {
       await api.logout()
     } catch (err) {
       serverError = err
-    }
-    // Offline, the local copy may be the only one of some edits: keep it unless the person said otherwise.
-    if (serverError && !force && [...guards.current].some((hasUnsaved) => hasUnsaved())) {
-      throw new UnsyncedChangesError(serverError)
     }
     // Local copies of documents stay on a device only while someone is signed in:
     // drop them even when the server could not end the session (offline).
@@ -134,7 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (serverError) throw serverError
     setSessionEnded(false)
     setState({ status: 'signed-out', expired: false })
-  }, [api, localStore])
+  }, [api, localStore, userId])
 
   const value = useMemo(
     () => ({ state, login, register, logout, sessionEnded, registerUnsavedGuard, confirmSessionEnded }),

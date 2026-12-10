@@ -2,12 +2,15 @@ import type { DocumentInfo, User } from '../services/types'
 
 /**
  * What the app needs to reopen a document without a connection: who is
- * signed in and the document's title and role. Everything is under the
+ * signed in, the document's title and role, and which documents hold edits
+ * the server lacks. Everything is under the
  * "collab:" prefix and is removed on log out.
  */
 const PREFIX = 'collab:'
 const ME = `${PREFIX}me`
 const docKey = (userId: number, docId: string) => `${PREFIX}doc:${userId}:${docId}`
+const UNSYNCED = `${PREFIX}unsynced:`
+const unsyncedKey = (userId: number, docId: string) => `${UNSYNCED}${userId}:${docId}`
 
 function read<T>(key: string, valid: (v: unknown) => v is T): T | null {
   try {
@@ -33,7 +36,25 @@ export const offlineProfile = {
   loadMe: () => read(ME, isUser),
   saveDoc: (userId: number, d: DocumentInfo) => localStorage.setItem(docKey(userId, d.id), JSON.stringify(d)),
   loadDoc: (userId: number, docId: string) => read(docKey(userId, docId), isDoc),
-  forgetDoc: (userId: number, docId: string) => localStorage.removeItem(docKey(userId, docId)),
+  forgetDoc(userId: number, docId: string) {
+    localStorage.removeItem(docKey(userId, docId))
+    localStorage.removeItem(unsyncedKey(userId, docId))
+  },
+  /** Remembers, across pages and reloads, that the local copy holds edits the server has not acked. */
+  setUnsynced(userId: number, docId: string, unsynced: boolean) {
+    if (unsynced) localStorage.setItem(unsyncedKey(userId, docId), '1')
+    else localStorage.removeItem(unsyncedKey(userId, docId))
+  },
+  /** Whether anyone has unsynced edits on this device (log out clears every local copy), and the titles of this user's. */
+  unsynced(userId: number): { any: boolean; titles: string[] } {
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith(UNSYNCED))
+    const own = `${UNSYNCED}${userId}:`
+    const titles = keys
+      .filter((k) => k.startsWith(own))
+      .map((k) => read(docKey(userId, k.slice(own.length)), isDoc)?.title)
+      .filter((t) => t !== undefined)
+    return { any: keys.length > 0, titles }
+  },
   clear() {
     for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) localStorage.removeItem(k)
   },
