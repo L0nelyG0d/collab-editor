@@ -23,6 +23,8 @@ Documents - look these up when relevant, don't load them all up front
 
 - `_docs/process.md` - how work is organized: roles and the task lifecycle. Read before starting or closing any task
 - `_docs/plan.md` - what the app does: features, endpoints, tables, rules
+- `_docs/architecture-map.md` - which file does what and where a change goes. Read it instead of scanning the repository
+- `_docs/e2e.md` - how a request, an edit and a deploy pass through all layers
 - `_docs/tasks.md` - the backlog, one task per GitHub issue
 - `_docs/testing-guidelines.md` - read before writing tests
 - `_docs/DESIGN.md` - read before anything touching the UI
