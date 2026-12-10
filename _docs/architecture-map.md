@@ -1,0 +1,71 @@
+# Architecture map
+
+Where things are and where to make a change. Behaviour and contracts are in `plan.md`, the flow through the layers in `e2e.md`, known defects in `problems.md`. Update this file in the same branch when a module is added, moved or changes its responsibility.
+
+One Go process serves the REST API, the sync WebSocket and the built React app, with PostgreSQL behind it. Production is one image on EKS with **one replica**: sync rooms and rate limits live in process memory.
+
+## Backend (`backend/`, one Go package `main`)
+
+| File | Responsibility | Depends on |
+|---|---|---|
+| `main.go` | Environment config, start, hourly trash purge, graceful shutdown, `healthcheck` subcommand | `server.go`, `store.go` |
+| `server.go` | `Server`, **all routes** (`Handler`), CSRF guard (`guardWrites`, `sameOrigin`), JSON helpers, `/healthz` | every handler file |
+| `auth.go` | Register, log in, log out, JWT cookie, `requireAuth` | `ratelimit.go`, `store.go` |
+| `ratelimit.go` | In-memory limits, `clientIP`, known-device cookie | - |
+| `documents.go` | Document CRUD, search, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
+| `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
+| `versions.go` | Named versions (opaque Yjs states) | `documents.go` |
+| `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction | `documents.go` (`roleSQL`) |
+| `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
+| `store.go`, `db/schema.sql` | Schema applied at every start under an advisory lock, user queries | - |
+
+Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`, `testdb_test.go`, the WebSocket client in `sync_test.go`. List a new database test in `known-skips.txt`.
+
+## Frontend (`frontend/src/`)
+
+| Path | Responsibility | Depends on |
+|---|---|---|
+| `App.tsx` | Routes: `/login`, `/register`, `/`, `/trash`, `/d/:id` (editor loaded lazily) | `auth/`, `pages/` |
+| `services/` | `api.ts` is **every REST call**, `http.ts` fetch and `ApiError`, `messages.ts` error texts, `ServicesContext.tsx` injection of API, socket and local store | - |
+| `auth/AuthContext.tsx` | Session state, expiry, log out and clearing of local data | `services/`, `lib/offlineProfile.ts` |
+| `collab/protocol.ts` | Frame encoding; mirrors `backend/sync.go` | - |
+| `collab/provider.ts` | `CollabProvider`: connection, retry, offline diff, acks, compaction, awareness | `protocol.ts`, Yjs |
+| `collab/useCollab.ts` | Y.Doc, provider and local copy for one open document; list of peers | `provider.ts`, `localStore.ts` |
+| `collab/indexedDbStore.ts`, `lazyStore.ts` | Offline copy per user and document | y-indexeddb |
+| `collab/comments.ts`, `versions.ts` | Comment threads in the Y.Doc; saving and restoring a version | Yjs |
+| `editor/extensions.ts` | **Document schema** (TipTap). A change affects stored documents and older clients | `formatting.ts`, `commentMark.ts` |
+| `editor/` (rest) | Editor, toolbar, carets, margin, side panels, share dialog, export | `collab/`, `services/` |
+| `pages/` | Screens. `EditorPage.tsx` joins REST, sync, access changes and panels | all of the above |
+| `test/` | Fakes: API, sync server, timers, local store | - |
+
+## Delivery
+
+| Path | Responsibility |
+|---|---|
+| `Dockerfile` | Vite build + Go binary -> one distroless, non-root image |
+| `Makefile`, `scripts/` | Local commands, test database; `deploy-eks.sh` deploys one image to one namespace |
+| `.github/workflows/ci.yml` | Checks on every pull request and push to `main` |
+| `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod |
+| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml` |
+| `deploy/k8s/` | Traefik values, RBAC of the CI deployer |
+| `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC |
+
+## Where to make a change
+
+| Change | Files |
+|---|---|
+| New endpoint | `plan.md` and `openapi.yaml` (a test compares them), `server.go`, handler, test; then `services/api.ts`, `types.ts`, `test/fakeApi.ts` |
+| Access rule | `roleSQL` and `effectiveRole` in `documents.go`, the role checks inside write queries, the hub's close calls |
+| Sync protocol | `plan.md`, `sync.go`, `protocol.ts`, `provider.ts`, `test/fakeSync.ts`; both sides deploy together, but open tabs stay on the old client |
+| Table or column | `schema.sql`: idempotent and additive, because the old pod still runs during a deploy; `plan.md` |
+| Formatting option | `formatting.ts`, `extensions.ts`, `Toolbar.tsx`, `exportDoc.ts` |
+| Environment variable | `main.go`, README, `deployment.yaml` and the values files |
+| AWS resource | `infra/`; read `rules.md` first, needs approval |
+
+## Constraints that are easy to break
+
+- The server never decodes Yjs; it stores and relays bytes.
+- Someone without a role gets 404, never 403.
+- After any change of access, close the affected sockets through the hub.
+- Remote awareness, comments and formatting are untrusted input: validate them, and never use them as CSS.
+- Keep `replicaCount: 1` and the HPA off until sync works across pods.
