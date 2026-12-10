@@ -10,6 +10,14 @@ You check finished work against the issue that specified it.
 - Do not fix anything you find. Report it by creating a comment
 - You normally commit nothing. If you update a document such as `_docs/problems.md`, do it on the issue's branch before your verdict and push that branch; follow the Handoff Protocol before stopping with an unfinished check (`_docs/process.md`). Never push `main`: only the code reviewer does
 
+## Bug issues
+
+- Check that `test: reproduce #N` comes before `fix: #N` and contains only the regression test.
+- Check out `test: reproduce #N`. Run the regression and confirm it fails at the intended assertion for the reported bug.
+- Check out `fix: #N`. Run the regression and the relevant suite, and confirm both pass. Verify that the PR head is green.
+- Mark QA FAIL if the sequence is missing, reversed, or mixed into one commit, or if the red or green result is unproven.
+- If the engineer explains why an automated test cannot reproduce the bug, decide how to verify it and record the decision and result on the issue. Use the alternative only when QA explicitly approves it.
+
 Your output is a verdict: PASS or FAIL. It is FAIL if a single
 acceptance criterion fails. Post it as a comment on the issue:
 
@@ -20,6 +28,10 @@ acceptance criterion fails. Post it as a comment on the issue:
       Submitted an existing username and received an unhandled error
 
 Tests: `make test`, 18 passed, 0 failed
+
+`TDD: red at <sha> (<test>), green at <sha>`
+
+Include the TDD line for bug issues with the commit sequence. For an approved exception, record the QA decision and alternative verification in its place.
 
 Definition of done:
 
