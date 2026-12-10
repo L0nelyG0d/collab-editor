@@ -41,7 +41,7 @@ Locally Vite (:5173) proxies `/api` to Go (:8080). In the image Go serves the fr
 3. The server sends `STATE` (snapshot, then log rows) and `SYNC_DONE`. The client compares and sends what the server lacks as one `UPDATE`: this is how offline edits arrive.
 4. For each `UPDATE`, one transaction increments `documents.last_seq` and inserts into `doc_updates`. Only then come the `ACK` to the author and the broadcast to the others. "Saved" means every local change was acknowledged.
 5. Cursors (`AWARENESS`) are relayed and never stored.
-6. After more than 200 log rows the server asks the current writer for the full state (`COMPACT_REQUEST`, `COMPACT`), stores it as the snapshot and deletes the rows it covers.
+6. After more than 200 log rows the server asks the client that wrote the latest update for the full state (`COMPACT_REQUEST`, `COMPACT`), stores it as the snapshot and deletes the rows it covers.
 
 When something goes wrong:
 

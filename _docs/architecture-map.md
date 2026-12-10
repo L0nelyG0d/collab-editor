@@ -40,15 +40,15 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 
 ## Delivery
 
-| Path | Responsibility |
-|---|---|
-| `Dockerfile` | Vite build + Go binary -> one distroless, non-root image |
-| `Makefile`, `scripts/` | Local commands, test database; `deploy-eks.sh` deploys one image to one namespace |
-| `.github/workflows/ci.yml` | Checks on every pull request and push to `main` |
-| `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod |
-| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml` |
-| `deploy/k8s/` | Traefik values, RBAC of the CI deployer |
-| `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC |
+| Path | Responsibility | Depends on |
+|---|---|---|
+| `Dockerfile` | Vite build + Go binary -> one distroless, non-root image | `frontend/`, `backend/` |
+| `Makefile`, `scripts/` | Local commands, test database; `deploy-eks.sh` deploys one image to one namespace | Local PostgreSQL 16; for the deploy script the Helm chart, ECR, EKS and Secrets Manager |
+| `.github/workflows/ci.yml` | Checks on every pull request and push to `main` | `backend/`, `frontend/`, `openapi.yaml`, `Dockerfile` |
+| `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod | `ci.yml`, `Dockerfile`, `scripts/deploy-eks.sh`, the OIDC role from `infra/` |
+| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml` | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
+| `deploy/k8s/` | Traefik values, RBAC of the CI deployer | The EKS cluster and deploy role from `infra/` |
+| `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC | AWS; `environments/prod` keeps its state in the bucket from `bootstrap` |
 
 ## Where to make a change
 
