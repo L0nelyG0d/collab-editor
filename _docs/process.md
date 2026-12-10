@@ -16,7 +16,7 @@ The main session is the orchestrator. It launches the roles below as subagents a
 
 ## Models
 
-The orchestrator rates each issue when handing it out and picks the model from this table. At most 5 subagents at once.
+The orchestrator rates each issue when handing it out and picks the model from this table. Use at most one subagent at a time; more than one requires explicit user approval.
 
 - **Simple:** one file or a few, clear pattern to follow (copy, docs, config values, renames)
 - **Normal:** a typical feature or bug fix with clear acceptance criteria
@@ -38,11 +38,21 @@ The orchestrator rates each issue when handing it out and picks the model from t
 - `fable` is the most expensive: use it only where the table or the escalation rule says so
 - The orchestrator names the level and model in the issue comment when it assigns the work
 
+### Codex model and escalation policy
+
+The Claude table above does not override this cost-saving policy for Codex:
+
+- Simple: smallest available Codex/Luna model, reasoning effort `low`
+- Normal: standard Codex/Sol model, reasoning effort `low`
+- Hard: standard Codex/Sol model, reasoning effort `medium`
+- Astra, the strongest model, or `high` reasoning requires explicit user approval.
+- After two failed attempts at the same step, do not automatically change model or reasoning effort; ask the user first.
+
 ## Lifecycle
 
-1. Pick the next open issue from the backlog, in order (later tasks depend on earlier ones)
+1. Read `_docs/problems.md`, check that nobody holds the task (see Teamwork and handoff), then pick: open P1 problems first, then the backlog in order (later tasks depend on earlier ones)
 2. PM grooms it
-3. Engineer creates the branch `issue-<N>-<slug>` from `main`, implements it there, commits on that branch only, and hands over to QA by commenting the branch name and head commit on the issue
+3. Engineer creates the branch `issue-<N>-<slug>` from `main`, implements it there, commits and pushes on that branch only, and hands over to QA by commenting the branch name and head commit on the issue
 4. If the task contradicts itself or `plan.md`, work with the system analyst and the PM to find a suitable solution (architectural changes go to the user). If the solution was not found leave it at the mock stage comment on the issue and continue working
 5. QA checks out the issue's branch and verifies it against the acceptance criteria there (tests run on the branch, not on `main`)
 6. On FAIL, back to step 3 with the QA comment as input
@@ -53,15 +63,66 @@ The orchestrator rates each issue when handing it out and picks the model from t
 11. Repeat until the backlog is empty
 
 
+## Teamwork and handoff
+
+Several people and agents work here. Everything the next one needs is in the repository or on the issue, never only in a chat.
+
+**Before starting**
+1. `git fetch`, then read the newest `_docs/problems.md`. Use `architecture-map.md` and `e2e.md` instead of scanning the project again
+2. Check who holds the task: the register, the issue's assignee and last comments, remote branches and open PRs. If someone holds it, take another task or agree on the split in the issue
+3. Claim it with a comment: name or agent, branch, what you will change. A task someone holds becomes free only through a `HANDOFF` comment (below) or when its holder says so
+
+**While working**
+- Commit each step that passes its checks, and push the issue branch after it. Do not wait for the end of the session or the limit
+- A new problem: search the open issues, then create a labeled issue and add a row to `problems.md` in the same session. If the issue exists, add to it. Optional ideas go to `updates.md`
+- Update `problems.md` on your issue branch, only the rows you work on. If it conflicts, keep both sides
+
+**Handoff Protocol (mandatory)**
+
+Every agent does this before its tokens or limits run out, and at the end of a session with unfinished work. Keep enough room for it; stop starting new steps in time.
+
+1. Save and commit the current changes. If the state does not build or pass its tests, commit as `WIP:` and name what fails. Never commit secrets
+2. Update the row in `problems.md`: status `handoff`, what is done, what is left
+3. Push the issue branch. Never push `main`, never force-push
+4. Comment on the GitHub issue:
+
+```
+HANDOFF: this task must be continued
+Branch / last commit: issue-N-slug, <sha>
+Done: ...
+Left: ...
+Progress: about N%
+Checks: <command> -> <result>; not run: <what and why>
+Known problems: ...
+Next step: <one concrete action, with the file>
+```
+
+This comment is the signal: anyone may continue at once, without waiting or asking. Work that is complete and waits for QA or review gets the usual engineer's comment, not a `HANDOFF`.
+
+**Continuing a task**
+1. Read the issue with its latest comments, the current `problems.md` (on `main` and on the branch) and the existing changes: `git log` and `git diff origin/main...origin/<branch>`
+2. Claim it with a comment, so that two people do not continue at once
+3. Work on the same branch. Add to the previous work and bring it up to date; do not overwrite it or start again
+
+**Unfinished stays open:** never mark an unfinished task as done or solved, tick criteria that were not checked, or close its issue. Use `Refs #N`, not `Closes #N`, while anything is left.
+
+**When it is solved**
+- After the engineer's part: `in review`. After the merge and QA's confirmation: `solved`, with the merge commit
+- Update `architecture-map.md` or `e2e.md` if the change made them wrong
+
+**Other people's work**
+- Do not overwrite, delete, reset or rebase a branch, worktree or document of someone else. Extend and improve it, and keep what is done and the useful context
+- Continue an existing branch instead of starting a second implementation. If tasks touch the same files, agree on the order in the issues; the later branch merges `main` in
+
 ## Controller role
 
-The orchestrator is a controller: it assigns issues to branches, launches engineers, QA and the code reviewer, and keeps `_docs/questions.md`. It does not write feature code, verify features, review code, merge or push itself; the code reviewer merges and pushes, QA closes. Independent issues may run in parallel, each on its own branch (at most 5 agents at once); issues that touch the same files or depend on each other run in order. The reviewer merges one branch at a time, and the waiting branches are updated from `main` before QA re-checks them.
+The orchestrator is a controller: it assigns issues to branches, launches engineers, QA and the code reviewer, and keeps `_docs/questions.md`. It does not write feature code, verify features, review code, merge or push `main` itself; the code reviewer merges and pushes `main`, QA closes. Independent issues may run in parallel, each on its own branch (one subagent at a time; more only with the user's explicit approval); issues that touch the same files or depend on each other run in order. The reviewer merges one branch at a time, and the waiting branches are updated from `main` before QA re-checks them.
 
 ## Rules
 
 - Do not skip step 2. A dependent issue starts only after its dependency is merged and closed; independent issues may run in parallel on separate branches
 - The engineer does not close the issue and does not merge. QA does not fix code, it only outputs PASS or FAIL. The code reviewer does not fix code, it only outputs APPROVE or CHANGES REQUESTED
-- Only the code reviewer merges into `main` and pushes. The review starts only after a QA PASS comment, and any new commit on the branch needs a new QA PASS
+- Only the code reviewer merges into `main` and pushes `main`; everyone pushes their own issue branch. The review starts only after a QA PASS comment, and any new commit on the branch needs a new QA PASS
 - Close an issue only after QA outputs PASS, the reviewer APPROVED and merged, and the tests are green: the full test suite for the parts the work touches
 - If an issue is unclear or conflicts with `_docs/plan.md`, ask the user before building
 - Deployment, CI/CD and infrastructure work follows `_docs/rules.md` (AWS, Free Plan only, approval before cloud changes)
