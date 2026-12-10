@@ -16,7 +16,7 @@ The main session is the orchestrator. It launches the roles below as subagents a
 
 ## Models
 
-The orchestrator rates each issue when handing it out and picks the model from this table. At most 5 subagents at once.
+The orchestrator rates each issue when handing it out and picks the model from this table. Use at most one subagent at a time; more than one requires explicit user approval.
 
 - **Simple:** one file or a few, clear pattern to follow (copy, docs, config values, renames)
 - **Normal:** a typical feature or bug fix with clear acceptance criteria
@@ -37,6 +37,16 @@ The orchestrator rates each issue when handing it out and picks the model from t
 - QA and the code reviewer never run on a weaker model than their row says, even if the engineer finished easily
 - `fable` is the most expensive: use it only where the table or the escalation rule says so
 - The orchestrator names the level and model in the issue comment when it assigns the work
+
+### Codex model and escalation policy
+
+The Claude table above does not override this cost-saving policy for Codex:
+
+- Simple: smallest available Codex/Luna model, reasoning effort `low`
+- Normal: standard Codex/Sol model, reasoning effort `low`
+- Hard: standard Codex/Sol model, reasoning effort `medium`
+- Astra, the strongest model, or `high` reasoning requires explicit user approval.
+- After two failed attempts at the same step, do not automatically change model or reasoning effort; ask the user first.
 
 ## Lifecycle
 
