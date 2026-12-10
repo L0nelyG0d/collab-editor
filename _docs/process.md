@@ -66,8 +66,7 @@ The Claude table above does not override this cost-saving policy for Codex:
 4. If the task contradicts itself or `plan.md`, work with the system analyst and the PM to find a suitable solution (architectural changes go to the user). If the solution was not found leave it at the mock stage comment on the issue and continue working
 5. QA checks out the issue's branch and verifies it against the acceptance criteria there (tests run on the branch, not on `main`)
 6. On FAIL, back to step 3 with the QA comment as input
-   After QA PASS the red-team runs on that head (_docs/team/red-team.md) and posts its result before code review.
-7. On QA PASS, the orchestrator hands the issue to the code reviewer (the QA comment names the branch and commit). The reviewer reviews the diff and posts APPROVE or CHANGES REQUESTED
+7. On QA PASS, the red-team runs on that head (`_docs/team/red-team.md`) and posts its result; then the orchestrator hands the issue to the code reviewer (the QA comment names the branch and commit). The reviewer reviews the diff and posts APPROVE or CHANGES REQUESTED
 8. On CHANGES REQUESTED, back to step 3 with the review comment as input; because the code changed, QA re-checks (step 5) before the reviewer looks again
 9. On APPROVE, the reviewer merges the branch into `main` (`git merge --no-ff issue-<N>-<slug>`, message `Merge #<N>`), runs the suite once on `main`, deletes the branch, pushes `main`, and comments the merge commit on the issue. If the merge conflicts or the suite goes red on `main`, the merge is undone and the issue goes back to the engineer to rebase the branch on `main`; QA and the reviewer then check again
 10. QA confirms the merge on `main` and closes the issue (`mvp` and `user-test-bug` issues are closed by QA)
