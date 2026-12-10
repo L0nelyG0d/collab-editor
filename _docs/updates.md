@@ -24,7 +24,6 @@ Not defects, but `final-project-requirements.md` asks for them by 17 December 20
 
 | Proposal | Why | Effort |
 |---|---|---|
-| Test the Go routes against `openapi.yaml` | `openapi_test.go` compares the spec with `plan.md` only, so a route can differ from both unnoticed | Small |
 | Show the commit SHA in `/healthz` | The smoke test cannot prove which version answers | Small |
 | Static checks of Terraform and the Helm chart in CI (`terraform validate`, `helm lint`) | `ci.yml` checks neither; errors show only at deploy time | Small |
 | Pin the base images in `Dockerfile` by digest | Tags such as `node:22-alpine` change; workflows already pin by SHA | Small |

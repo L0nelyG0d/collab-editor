@@ -37,3 +37,10 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 44 | Separate dev and prod deploy access and database users | 11 (PR #42) | devops |
 | 46 | Members can forge cursor and comment names, or store broken Yjs data (needs a decision) | - | bug, question |
 | 47 | Add course labels and tag all issues and pull requests | - | documentation, ci-cd |
+| 49 | Plan section 2.7: advanced AI-native challenges | - | spec, ai-agent, ci-cd |
+| 50 | Anti-slop quality gates in CI | - | feature, ci-cd, security |
+| 51 | Zero-drift contract gates | - | feature, ci-cd, spec, frontend, backend |
+| 52 | TDD bug-to-regression loop | - | feature, ai-agent, unit-test, ci-cd |
+| 53 | Red-team QA subagent and skill | 52 (merged and closed) | feature, ai-agent, skills, security |
+| 54 | AI agent FinOps dashboard | Orchestrator with persisted run logs and read-only access | feature, finops, ai-agent, observability, blocked |
+| 55 | Deterministic evals for AI features | Implemented AI feature and approved eval criteria | feature, ai-agent, needs-decision, blocked, ci-cd |
