@@ -28,11 +28,11 @@ Locally Vite (:5173) proxies `/api` to Go (:8080). In the image Go serves the fr
 
 ## Authorization
 
-1. `guardWrites` (`server.go`) rejects writes from a foreign `Origin` (403) or with a body that is not JSON (415). With the SameSite=Lax cookie this is the CSRF defence.
+1. `guardWrites` (`server.go`) rejects writes from a foreign `Origin` (403) or with a body whose `Content-Type` is not `application/json` (415). Handlers decode the body themselves and answer malformed JSON with 400. With the SameSite=Lax cookie this is the CSRF defence.
 2. `requireAuth` (`auth.go`) checks the JWT in the `session` cookie (HS256, 7 days) and that the user exists. Tokens cannot be revoked: log out only clears the cookie.
 3. `loadDocument` derives the role on each request: owner, else the higher of the member role and the link role. No role gives 404; too low a role gives 403.
-4. Writes check the role again inside the SQL statement, so a change between check and write cannot slip through.
-5. The WebSocket handshake runs the same checks plus `sameOrigin`. `room.join` reads the role again.
+4. Some writes check the right again in the database, so a change after step 3 cannot slip through: `renameDocument`, `saveVersion`, trash, restore and link access in the SQL condition, transfer and approving an access request under a row lock. `setMember` and `removeMember` do not: they rely on the check in the handler.
+5. The WebSocket handshake checks the session, the document access and the `Origin`. `room.join` reads the role again and refuses the connection if it changed. After that each `UPDATE` is checked against the connection's own write permission (`canWrite`), not the database; when a role changes, the hub closes the affected sockets.
 
 ## Live editing
 
@@ -60,7 +60,7 @@ When something goes wrong:
 1. **Pull request:** `ci.yml` runs gofmt, vet, Go tests with PostgreSQL, frontend tests and build, OpenAPI lint, actionlint, gitleaks and an image build. There is no browser test on `main` yet (#9).
 2. **Merge to `main`:** the same CI, then `deploy.yml` starts if it is green.
 3. **Build:** one image tagged with the commit SHA; Trivy blocks fixable HIGH and CRITICAL findings; push to ECR (tags are immutable). AWS access is GitHub OIDC only.
-4. **Dev:** `scripts/deploy-eks.sh` writes the runtime Secret from Secrets Manager and runs Helm in `collab-dev` (database `collab_dev`, no public address), then a smoke test.
+4. **Dev:** `scripts/deploy-eks.sh` writes the runtime Secret from Secrets Manager and runs Helm in `collab-dev` (database `collab_dev`, no public address), then a smoke test. Dev is separated from prod by namespace and database name only: its database URL keeps the shared RDS credentials, and both deploy jobs assume the same AWS role. Separate roles and database users are pending in #44.
 5. **Prod:** a person approves the `production` environment, then the same image goes to `collab-prod`. Helm rolls back if the pod does not become ready.
 6. **Start:** the server applies `schema.sql`, then `/healthz` (database ping) opens it for traffic.
 
