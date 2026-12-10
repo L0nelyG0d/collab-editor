@@ -1,0 +1,110 @@
+name: Quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+
+jobs:
+  go-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.3
+      - name: Check new Go violations
+        working-directory: backend
+        run: golangci-lint run --config ../.github/quality/.golangci.yml --new-from-merge-base "$BASE_SHA" ./...
+
+  ts-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.0
+          cache: npm
+          cache-dependency-path: .github/quality/eslint/package-lock.json
+      - run: npm ci --ignore-scripts --prefix .github/quality/eslint
+      - name: Check complexity in changed TypeScript files
+        run: node .github/quality/eslint/lint.mjs
+
+  dead-code:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.0
+          cache: npm
+          cache-dependency-path: |
+            .github/quality/eslint/package-lock.json
+            frontend/package-lock.json
+      - run: npm ci --ignore-scripts --prefix .github/quality/eslint
+      - run: npm ci --ignore-scripts --prefix frontend
+      - name: Report unused files and exports
+        run: |
+          # Knip needs the full import graph, so existing findings are report-only.
+          .github/quality/eslint/node_modules/.bin/knip --directory frontend \
+            --config "$PWD/.github/quality/knip.json" --include files,exports,types --no-exit-code
+
+  sast:
+    runs-on: ubuntu-latest
+    env:
+      SEMGREP_SEND_METRICS: "off"
+      SEMGREP_ENABLE_VERSION_CHECK: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Semgrep
+        run: |
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install 'semgrep==1.156.0'
+      - name: Check new ERROR findings
+        run: |
+          "$RUNNER_TEMP/semgrep/bin/semgrep" scan --config .github/quality/semgrep.yml \
+            --baseline-commit "$(git merge-base "$BASE_SHA" HEAD)" --severity ERROR \
+            --error --strict --metrics off backend frontend/src
+
+  pr-metadata:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.0
+      - run: node --test .github/quality/pr-metadata.test.mjs
+      - name: Validate issue references and labels
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/quality/pr-metadata.mjs
