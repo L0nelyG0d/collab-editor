@@ -18,8 +18,9 @@ type schemaContract struct {
 }
 
 type schemaColumn struct {
-	kind     string
-	nullable bool
+	kind            string
+	nullable        bool
+	sequenceDefault bool
 }
 
 func TestSchemaMatchesPlan(t *testing.T) {
@@ -68,6 +69,9 @@ func compareSchemaColumns(t *testing.T, want, got map[string]schemaColumn) {
 		if expected.kind != "" && actual.kind != expected.kind {
 			t.Errorf("%s type = %s, plan requires %s", name, actual.kind, expected.kind)
 		}
+		if expected.sequenceDefault && !actual.sequenceDefault {
+			t.Errorf("%s is documented as bigserial but has no owned sequence default", name)
+		}
 	}
 	for name := range got {
 		if _, ok := want[name]; !ok {
@@ -78,7 +82,6 @@ func compareSchemaColumns(t *testing.T, want, got map[string]schemaColumn) {
 
 var (
 	planFields = regexp.MustCompile(`[^,()]+(?:\([^()]*\)[^,()]*)*`)
-	sqlType    = regexp.MustCompile(`^\w+ (bigserial|bigint|uuid|text|bytea|timestamptz)\b`)
 	enumValues = regexp.MustCompile(`'([^']+)'`)
 	enumCheck  = regexp.MustCompile(`^CHECK \(\(?([a-z_][a-z_0-9]*) = ANY \(ARRAY\[((?:'[a-z_]+'::text)(?:, '[a-z_]+'::text)*)\]\)\)?\)$`)
 )
@@ -86,6 +89,7 @@ var (
 var postgresTypes = map[string]string{
 	"bigserial": "bigint", "bigint": "bigint", "uuid": "uuid", "text": "text",
 	"bytea": "bytea", "timestamptz": "timestamp with time zone",
+	"timestamp with time zone": "timestamp with time zone", "boolean": "boolean", "integer": "integer",
 }
 
 func planSchema(t *testing.T) schemaContract {
@@ -132,15 +136,70 @@ func addPlanField(t *testing.T, contract schemaContract, table, field string) {
 		return
 	}
 	name := words[0]
-	kind := ""
-	if match := sqlType.FindStringSubmatch(field); match != nil {
-		kind = postgresTypes[match[1]]
+	kind, sequenceDefault, err := documentedColumnType(table, name, words[1:])
+	if err != nil {
+		t.Fatal(err)
 	}
 	// The Tables list uses "null" for nullable columns. Ignore the FK's
 	// separate ON DELETE SET NULL clause when reading column nullability.
 	columnText, _, _ := strings.Cut(field, "(on delete ")
-	contract.columns[table+"."+name] = schemaColumn{kind, slices.Contains(strings.Fields(columnText), "null")}
+	contract.columns[table+"."+name] = schemaColumn{
+		kind: kind, nullable: slices.Contains(strings.Fields(columnText), "null"), sequenceDefault: sequenceDefault,
+	}
 	addPlanConstraints(t, contract.keys, table, name, field, words)
+}
+
+// The plan omits types for users.created_at; documents.owner_id, trashed_at,
+// created_at and updated_at; doc_updates.doc_id; doc_members.doc_id, user_id,
+// added_by and added_at; access_requests.doc_id, user_id and created_at; and
+// doc_versions.doc_id, author_id and created_at. Their other constraints still apply.
+func documentedColumnType(table, column string, words []string) (string, bool, error) {
+	if len(words) == 0 {
+		return "", false, nil
+	}
+	token := words[0]
+	switch token {
+	case "fk", "null", "pk", "unique", "default", "in", "not":
+		return "", false, nil
+	case "timestamp":
+		if len(words) >= 4 && strings.Join(words[:4], " ") == "timestamp with time zone" {
+			token = "timestamp with time zone"
+		}
+	}
+	kind, ok := postgresTypes[token]
+	if !ok {
+		return "", false, fmt.Errorf("unknown type token %s for %s.%s in plan.md", token, table, column)
+	}
+	return kind, token == "bigserial", nil
+}
+
+func TestDocumentedColumnType(t *testing.T) {
+	tests := []struct {
+		name, declaration, kind string
+		sequenceDefault         bool
+	}{
+		{name: "omitted", declaration: "fk users"},
+		{name: "integer", declaration: "integer", kind: "integer"},
+		{name: "boolean", declaration: "boolean null", kind: "boolean"},
+		{name: "bigserial", declaration: "bigserial pk", kind: "bigint", sequenceDefault: true},
+		{name: "timestamp alias", declaration: "timestamptz", kind: "timestamp with time zone"},
+		{name: "timestamp", declaration: "timestamp with time zone", kind: "timestamp with time zone"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			kind, sequenceDefault, err := documentedColumnType("documents", "title", strings.Fields(test.declaration))
+			if err != nil || kind != test.kind || sequenceDefault != test.sequenceDefault {
+				t.Fatalf("type = %q, sequence default = %t, error = %v; want %q and %t",
+					kind, sequenceDefault, err, test.kind, test.sequenceDefault)
+			}
+		})
+	}
+	t.Run("unknown", func(t *testing.T) {
+		_, _, err := documentedColumnType("documents", "title", []string{"unrecognized"})
+		if err == nil || err.Error() != "unknown type token unrecognized for documents.title in plan.md" {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 }
 
 func addPlanConstraints(t *testing.T, keys map[string]bool, table, column, field string, words []string) {
@@ -215,7 +274,11 @@ func catalogColumns(t *testing.T, db *pgxpool.Pool) (map[string]bool, map[string
 	t.Helper()
 	rows, err := db.Query(t.Context(), `
 		SELECT t.table_name, COALESCE(c.column_name, ''), COALESCE(c.data_type, ''),
-		       COALESCE(c.is_nullable = 'YES', false)
+		       COALESCE(c.is_nullable = 'YES', false),
+		       COALESCE(c.column_default LIKE 'nextval(%' AND
+		           pg_get_serial_sequence(format('%I.%I', t.table_schema, t.table_name), c.column_name)::regclass
+		           = substring(c.column_default from $pattern$^nextval\('([^']+)'::regclass\)$pattern$)::regclass,
+		           false)
 		FROM information_schema.tables t
 		LEFT JOIN information_schema.columns c USING (table_catalog, table_schema, table_name)
 		WHERE t.table_schema = current_schema() AND t.table_type = 'BASE TABLE'`)
@@ -229,7 +292,7 @@ func catalogColumns(t *testing.T, db *pgxpool.Pool) (map[string]bool, map[string
 	for rows.Next() {
 		var table, column string
 		var actual schemaColumn
-		if err := rows.Scan(&table, &column, &actual.kind, &actual.nullable); err != nil {
+		if err := rows.Scan(&table, &column, &actual.kind, &actual.nullable, &actual.sequenceDefault); err != nil {
 			t.Fatal(err)
 		}
 		tables[table] = true
