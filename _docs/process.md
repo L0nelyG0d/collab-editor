@@ -62,7 +62,7 @@ The Claude table above does not override this cost-saving policy for Codex:
 
 1. Read `_docs/problems.md`, check that nobody holds the task (see Teamwork and handoff), then pick: open P1 problems first, then the backlog in order (later tasks depend on earlier ones)
 2. PM grooms it
-3. Engineer creates the branch `issue-<N>-<slug>` from `main`, implements it there, commits and pushes on that branch only, and hands over to QA by commenting the branch name and head commit on the issue
+3. Engineer creates the branch `issue-<N>-<slug>` from `main`, implements it there (follow [Bug-to-regression loop (TDD)](#bug-to-regression-loop-tdd) for bugs), commits and pushes on that branch only, and hands over to QA by commenting the branch name and head commit on the issue
 4. If the task contradicts itself or `plan.md`, work with the system analyst and the PM to find a suitable solution (architectural changes go to the user). If the solution was not found leave it at the mock stage comment on the issue and continue working
 5. QA checks out the issue's branch and verifies it against the acceptance criteria there (tests run on the branch, not on `main`)
 6. On FAIL, back to step 3 with the QA comment as input
@@ -72,6 +72,15 @@ The Claude table above does not override this cost-saving policy for Codex:
 10. QA confirms the merge on `main` and closes the issue (`mvp` and `user-test-bug` issues are closed by QA)
 11. Repeat until the backlog is empty
 
+
+## Bug-to-regression loop (TDD)
+
+Follow this loop for every issue labeled `bug`, including phone reports (`phone-triggered`) and production alerts (`observability`).
+
+1. Commit `test: reproduce #N` with only the new or changed regression test. Run it and record the command and the assertion that fails for the reported reason.
+2. Commit `fix: #N` with the fix. Run the regression test and the relevant suite. Record the commands and passing results.
+3. Keep the PR head green. The proven-red `test: reproduce #N` commit is the only exception to the rule that every commit passes. Preserve both commits in order with a merge commit (`--merge`). Never squash or reorder them.
+4. If an automated test cannot reproduce the bug, explain why in the issue and ask QA to decide how to verify it. Record QA's decision in the issue.
 
 ## Teamwork and handoff
 
