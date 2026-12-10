@@ -1,0 +1,42 @@
+name: Contract
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  openapi-types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.22.2
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Regenerate and check OpenAPI types
+        shell: bash
+        run: |
+          output=frontend/src/services/openapi.generated.ts
+          raw=$(mktemp)
+          trap 'rm -f "$raw"' EXIT
+          npx --yes openapi-typescript@7.13.0 _docs/openapi.yaml -o "$raw"
+          {
+            printf '%s\n' '// generated, do not edit' \
+              '// Regenerate from the repo root with the Contract workflow step. Generator:' \
+              '// npx --yes openapi-typescript@7.13.0 _docs/openapi.yaml -o /tmp/openapi.raw.ts'
+            cat "$raw"
+          } > "$output"
+          git diff --exit-code -- "$output"
+          if [ -n "$(git status --porcelain --untracked-files=all -- "$output")" ]; then
+            echo "Commit the regenerated $output."
+            exit 1
+          fi
+      - run: npm ci --prefix frontend
+      - run: npm run typecheck --prefix frontend
