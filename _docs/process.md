@@ -9,7 +9,7 @@ Every issue and PR has a type label and an area label. A change without them doe
 - **Type:** `feature` for new functionality, `bug` for defects, `spec` for specifications (OpenAPI, PRDs, or ADRs), `product` for validation, customer development, or metrics, and `documentation` for docs.
 - **Area:** `frontend` for UI and client behavior, `backend` for APIs, services, and data, `infra` for Terraform, AWS, and Kubernetes, `ci-cd` for integration and delivery automation, `security` for access and data protection, and `observability` for logs, metrics, traces, and alerts.
 - **Tests:** `unit-test` for individual units, `integration-test` for interactions between components, `e2e-test` for complete user or system flows, and `load-test` for performance under load.
-- **AI-native:** `ai-agent` for the orchestrator, agent roles, or prompts, `skills` for `SKILL.md`, `phone-triggered` for tasks sent from a phone, and `finops` for cloud cost management.
+- **AI-native:** `ai-agent` for the orchestrator, agent roles, or prompts, `skills` for `SKILL.md`, `phone-triggered` for tasks sent from a phone, and `finops` for cloud and AI-agent costs (infrastructure spend, token usage, $/feature).
 - **Status:** `blocked` for work waiting on a dependency and `needs-decision` for work waiting on a decision.
 
 ## Roles
