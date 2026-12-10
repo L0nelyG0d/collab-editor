@@ -29,7 +29,7 @@ acceptance criterion fails. Post it as a comment on the issue:
 
 Tests: `make test`, 18 passed, 0 failed
 
-TDD: red at <sha> (<test>), green at <sha>
+`TDD: red at <sha> (<test>), green at <sha>`
 
 Include the TDD line for bug issues with the commit sequence. For an approved exception, record the QA decision and alternative verification in its place.
 
