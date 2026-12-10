@@ -4,7 +4,7 @@ Read these before starting work. This file exists so Codex and other agents that
 
 - `_docs/AGENTS.md` - commands, rules, git workflow, document index
 - `_docs/process.md` - roles, task lifecycle and the Simple/Normal/Hard rating of issues. Read before starting or closing any task
-- `_docs/problems.md` - known problems and who works on them. Read it before starting; leave a handoff before your limit or the end of the session
+- `_docs/problems.md` - known problems and who works on them. Read it before starting; follow the mandatory Handoff Protocol in `_docs/process.md` before your limit or the end of the session
 - `_docs/rules.md` - deployment, CI/CD and infrastructure rules (AWS, region `ap-southeast-2`, Free Plan only). Mandatory for any deploy, infra or ops task
 - `_docs/team/devops.md` - the DevOps role
 

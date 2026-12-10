@@ -1,11 +1,11 @@
 # Problems
 
-The team's register of real defects and unfinished work. Optional ideas belong in `updates.md`. GitHub issues hold the full description and the handoff comments; this file is the short overview. How to use it: `process.md`, "Teamwork and handoff".
+The team's register of real defects and unfinished work. Optional ideas belong in `updates.md`. GitHub issues hold the full description and the handoff comments; this file is the short overview. How to use it: `process.md`, "Teamwork and handoff" and the Handoff Protocol.
 
 **Before starting:** read the newest copy (`git fetch && git show origin/main:_docs/problems.md`), then check the issue's comments and `git branch -r`, because a claim shows there first.
 
 - Priority: **P1** data loss, security or a blocked release; **P2** a real defect with limited effect; **P3** minor
-- Status: `open`, `in progress`, `in review` (waits for QA or the reviewer), `blocked`, `solved`
+- Status: `open`, `in progress`, `handoff` (free to continue now, see the last issue comment), `in review` (waits for QA or the reviewer), `blocked`, `solved`
 
 Last full check: 2026-12-10, `main` at `f95e0d8`.
 
@@ -15,11 +15,11 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 |---|---|---|---|---|---|
 | P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | PR #36, `issue-30-client-ip` |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | Production runs on plain HTTP without a Secure cookie | #11 | blocked: needs a `.kz` domain | `issue-11-aws-deployment` |
+| P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
-| P-05 | P1 | The deploy role and the dev database user can reach production | #11 | open, needs approval (AWS) | `issue-11-aws-deployment` |
+| P-05 | P1 | The deploy role and the dev database user can reach production | #11 | blocked: the user decides on the estimate in #11 | - |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
-| P-07 | P2 | No storage limits per user | #33 | blocked: the user decides the limits | - |
+| P-07 | P2 | No storage limits per user | #33 | in progress | `issue-33-storage-limits` |
 | P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | Q3, Q4, Q5 in `questions.md` | blocked: protocol decision | - |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 
@@ -37,10 +37,11 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Done:** a room that finds a gap closes its connections with 1001 and the clients resync; a two-server test reproduces the loss without the fix.
 - **Left:** QA and review.
 
-### P-03 Production runs on plain HTTP
+### P-03 The public endpoint is plain HTTP, for testing only
+- **Decision (2026-12-10):** the `.kz` domain and HTTPS are postponed. Until then the HTTP endpoint is a test environment: no real users, no real passwords, no private documents.
 - **Where:** `values-prod.yaml` (`appEnv: development`), `PROD_URL` in `deploy.yml`. Terraform already has the HTTPS listener and certificate, enabled by `domain_name`.
-- **Effect:** passwords and session cookies travel unencrypted. Do not use real passwords there.
-- **Left:** register the domain, set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
+- **Effect:** passwords and session cookies travel unencrypted.
+- **Left, when resumed:** register the domain, set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch
@@ -50,6 +51,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-05 The deploy role and the dev database user can reach production
 - **Where:** `infra/environments/prod/oidc.tf`, `deploy/k8s/deployer-rbac.yaml`, `scripts/deploy-eks.sh`
 - **Effect:** one IAM role serves dev and prod, so only GitHub's approval protects prod. Dev pods hold the RDS master user. If the `sub("/collab\\?")` rewrite ever fails to match, dev silently uses the prod database.
+- **Cost:** none needed. IAM roles, RBAC and a second database user run on the existing cluster and RDS instance; the estimate is in #11.
 - **Left:** separate roles; a `collab_dev` login; stop the deploy when the rewritten URL equals the original (a script change, no AWS change). The repository owner restricts the `production` environment to `main` and forbids self-review.
 
 ### P-06 Log out deletes unsynced edits of closed documents
@@ -59,7 +61,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 ### P-07 No storage limits per user
 - **Where:** `saveVersion` in `backend/versions.go`, `createDocument` and `duplicateDocument` in `backend/documents.go`
-- **Left:** the user chooses the limits, then API, UI and tests.
+- **Decision (2026-12-10):** temporary, configurable: 100 documents per user, 50 versions per document, plus a limit on total storage. To be reviewed later.
+- **Left:** API, sync, UI and tests.
 
 ### P-08 Forged names and broken Yjs data
 - **Where:** `readLoop` in `backend/sync.go` (relays awareness unread), `frontend/src/collab/comments.ts`

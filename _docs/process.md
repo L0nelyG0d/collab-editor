@@ -60,28 +60,41 @@ Several people and agents work here. Everything the next one needs is in the rep
 **Before starting**
 1. `git fetch`, then read the newest `_docs/problems.md`. Use `architecture-map.md` and `e2e.md` instead of scanning the project again
 2. Check who holds the task: the register, the issue's assignee and last comments, remote branches and open PRs. If someone holds it, take another task or agree on the split in the issue
-3. Claim it with a comment: name or agent, branch, what you will change. A claim with no commit or comment for 24 hours may be taken over; say so in the issue and continue on the same branch
+3. Claim it with a comment: name or agent, branch, what you will change. A task someone holds becomes free only through a `HANDOFF` comment (below) or when its holder says so
 
 **While working**
 - Commit each step that passes its checks, and push the issue branch after it. Do not wait for the end of the session or the limit
 - A new problem: search the open issues, then create a labeled issue and add a row to `problems.md` in the same session. If the issue exists, add to it. Optional ideas go to `updates.md`
 - Update `problems.md` on your issue branch, only the rows you work on. If it conflicts, keep both sides
 
-**Before a limit or the end of a session**
-1. Stop starting new steps while there is still room for the handoff
-2. Commit a safe state: it builds, and tests pass. If it cannot, commit as `WIP:` and name what fails. Never commit secrets
+**Handoff Protocol (mandatory)**
+
+Every agent does this before its tokens or limits run out, and at the end of a session with unfinished work. Keep enough room for it; stop starting new steps in time.
+
+1. Save and commit the current changes. If the state does not build or pass its tests, commit as `WIP:` and name what fails. Never commit secrets
+2. Update the row in `problems.md`: status `handoff`, what is done, what is left
 3. Push the issue branch. Never push `main`, never force-push
-4. Update the row in `problems.md` and comment on the issue:
+4. Comment on the GitHub issue:
 
 ```
-Handoff
-Issue / branch / head: #N, issue-N-slug, <sha>
+HANDOFF: this task must be continued
+Branch / last commit: issue-N-slug, <sha>
 Done: ...
 Left: ...
 Progress: about N%
 Checks: <command> -> <result>; not run: <what and why>
+Known problems: ...
 Next step: <one concrete action, with the file>
 ```
+
+This comment is the signal: anyone may continue at once, without waiting or asking. Work that is complete and waits for QA or review gets the usual engineer's comment, not a `HANDOFF`.
+
+**Continuing a task**
+1. Read the issue with its latest comments, the current `problems.md` (on `main` and on the branch) and the existing changes: `git log` and `git diff origin/main...origin/<branch>`
+2. Claim it with a comment, so that two people do not continue at once
+3. Work on the same branch. Add to the previous work and bring it up to date; do not overwrite it or start again
+
+**Unfinished stays open:** never mark an unfinished task as done or solved, tick criteria that were not checked, or close its issue. Use `Refs #N`, not `Closes #N`, while anything is left.
 
 **When it is solved**
 - After the engineer's part: `in review`. After the merge and QA's confirmation: `solved`, with the merge commit

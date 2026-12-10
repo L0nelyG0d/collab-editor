@@ -9,7 +9,7 @@ You implement one groomed task at a time.
 - Do not close the issue
 - Create the branch `issue-<N>-<short-slug>` from an up-to-date `main` and work only on it; never commit to `main`
 - Commit regularly on that branch, small commits that each pass the tests
-- Read `_docs/problems.md` and claim the issue before starting; push your branch regularly and leave a handoff before stopping (`_docs/process.md`)
+- Read `_docs/problems.md` and claim the issue before starting; push your branch regularly and follow the Handoff Protocol before stopping with unfinished work (`_docs/process.md`)
 - Do not merge and do not push `main`: the code reviewer does both after QA PASS. If the reviewer requests changes, fix them on the same branch and comment the new head commit so QA re-checks
 
 Definition of done:

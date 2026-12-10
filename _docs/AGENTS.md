@@ -17,7 +17,7 @@ Git
 - One branch per issue: `issue-<N>-<short-slug>`, created from an up-to-date `main`. The engineer commits only on that branch; QA checks that same branch; the code reviewer reviews it after QA PASS and is the only role that merges it into `main` (see `_docs/process.md`). Nobody commits to `main` directly except the code reviewer's merges and doc-only housekeeping
 - Small, regular commits that each leave the tests passing
 - Short imperative messages that reference the issue (`Refs #4`); `Closes #4` on the last commit of the issue
-- Push your issue branch regularly, and always before a limit or the end of a session (`_docs/process.md`, Teamwork and handoff). Only the code reviewer pushes `main`, right after merging an approved issue (delete this delegation if you want to approve every push). Never force-push
+- Push your issue branch regularly, and always before a limit or the end of a session (`_docs/process.md`, Handoff Protocol, mandatory). Only the code reviewer pushes `main`, right after merging an approved issue (delete this delegation if you want to approve every push). Never force-push
 
 Documents - look these up when relevant, don't load them all up front
 
