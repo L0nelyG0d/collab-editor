@@ -36,3 +36,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 43 | Delete saved versions (postponed) | 33 | enhancement, ui |
 | 44 | Separate dev and prod deploy access and database users | 11 (PR #42) | devops |
 | 46 | Members can forge cursor and comment names, or store broken Yjs data (needs a decision) | - | bug, question |
+| 47 | Add course labels and tag all issues and pull requests | - | documentation, ci-cd |
