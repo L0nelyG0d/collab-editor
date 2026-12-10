@@ -13,10 +13,10 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 | ID | Priority | Problem | Issue | Status | Held by / branch |
 |---|---|---|---|---|---|
-| P-01 | P1 | Login limits are shared by all users in production | #30 | open | - |
-| P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | open | - |
+| P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | PR #36, `issue-30-client-ip` |
+| P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
 | P-03 | P1 | Production runs on plain HTTP without a Secure cookie | #11 | blocked: needs a `.kz` domain | `issue-11-aws-deployment` |
-| P-04 | P1 | No browser tests on `main`; two defects in the waiting spec | #9 | open | `issue-9-e2e` (local only, see below) |
+| P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-05 | P1 | The deploy role and the dev database user can reach production | #11 | open, needs approval (AWS) | `issue-11-aws-deployment` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | open | - |
 | P-07 | P2 | No storage limits per user | #33 | blocked: the user decides the limits | - |
@@ -28,12 +28,14 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`
 - **Cause:** it uses the peer address, which behind Traefik is the same for everyone. The whole site gets 10 registrations and 30 failed logins per 15 minutes.
-- **Left:** trust `X-Forwarded-For` from configured proxies only; set the variable in Helm; check on the live endpoint.
+- **Done:** `TRUSTED_PROXIES` names the proxies whose `X-Forwarded-For` counts; set in the Helm chart; tested.
+- **Left:** QA and review. After the deploy, use up the register limit from one address and check that another address still gets through.
 
 ### P-02 Compaction can delete updates while two pods overlap
 - **Where:** `update`, `join` and `maybeAskCompact` in `backend/sync.go`; the `RollingUpdate` strategy in `deploy/helm/collab-editor/templates/deployment.yaml`
 - **Cause:** a room does not notice rows written by another process, so it can ask a client that lacks them for the snapshot.
-- **Left:** detect the gap, make clients resync, add a test with two servers.
+- **Done:** a room that finds a gap closes its connections with 1001 and the clients resync; a two-server test reproduces the loss without the fix.
+- **Left:** QA and review.
 
 ### P-03 Production runs on plain HTTP
 - **Where:** `values-prod.yaml` (`appEnv: development`), `PROD_URL` in `deploy.yml`. Terraform already has the HTTPS listener and certificate, enabled by `domain_name`.
@@ -41,9 +43,9 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Left:** register the domain, set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
 
 ### P-04 No browser tests on `main`
-- **Where:** `e2e/tests/main-flows.spec.ts` on `issue-9-e2e` at `d7314ec`
-- **Done:** config, server script, workflow and two specs. The persistence spec passed against AWS.
-- **Left:** the co-editing spec reads the caret label as text and types at the start of the line; usernames are fixed, so a second run on the same database fails. Fix these, run `make e2e`, hand over to QA.
+- **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch
+- **Done:** register, create, write and reload; two users editing together. `make e2e` passes locally, also three times in a row.
+- **Left:** QA and review. Check the first run of the E2E workflow after the merge, since it starts only on `main`.
 
 ### P-05 The deploy role and the dev database user can reach production
 - **Where:** `infra/environments/prod/oidc.tf`, `deploy/k8s/deployer-rbac.yaml`, `scripts/deploy-eks.sh`
