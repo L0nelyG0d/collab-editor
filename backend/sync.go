@@ -35,6 +35,11 @@ const (
 
 	closeForbidden websocket.StatusCode = 4403 // write by a viewer, lost access
 	closeNotFound  websocket.StatusCode = 4404 // document deleted
+	// closeStorageFull: the owner's storage is full, the update was not stored.
+	closeStorageFull websocket.StatusCode = 4422
+	// storageStep is how many bytes a room may store between two checks of
+	// the owner's storage, and so how far one room can pass the limit.
+	storageStep = 256 << 10
 
 	syncWriteTimeout = 10 * time.Second
 	syncPingInterval = 30 * time.Second
@@ -58,6 +63,8 @@ type hub struct {
 	onRoomClosed func(docID string)
 	// compactAfter is the compaction threshold (compactAfter; tests lower it).
 	compactAfter int64
+	// maxStorage is the limit of stored bytes per owner.
+	maxStorage func() int64
 
 	mu    sync.Mutex
 	rooms map[string]*room
@@ -86,6 +93,9 @@ type room struct {
 	// askedSeq, or nil.
 	asked    *syncConn
 	askedSeq int64
+	// storageLeft is how many bytes may be stored before the owner's storage
+	// is checked again.
+	storageLeft int64
 }
 
 // acquire returns the room of docID with one more reference, creating it
@@ -277,6 +287,27 @@ func (rm *room) join(c *syncConn) {
 	}
 }
 
+// hasStorage reports whether n more bytes fit the owner's storage, and counts
+// them. The sum over all of the owner's documents is read only once per
+// storageStep bytes, not on every keystroke. Room goroutine only.
+func (rm *room) hasStorage(ctx context.Context, n int64) (bool, error) {
+	if n > rm.storageLeft {
+		var used int64
+		err := rm.hub.db.QueryRow(ctx,
+			"SELECT "+storedBytesSQL("(SELECT owner_id FROM documents WHERE id = $1::uuid)"), rm.id).Scan(&used)
+		if err != nil {
+			return false, err
+		}
+		free := rm.hub.maxStorage() - used
+		if n > free {
+			return false, nil
+		}
+		rm.storageLeft = max(n, min(free, storageStep))
+	}
+	rm.storageLeft -= n
+	return true, nil
+}
+
 // update commits one client update, then acks it to the sender and
 // broadcasts it to everyone else. Room goroutine only.
 func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
@@ -285,6 +316,16 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
+	if ok, err := rm.hasStorage(ctx, int64(len(data))); err != nil {
+		log.Printf("sync %s: check storage: %v", rm.id, err)
+		c.closeWith(websocket.StatusInternalError, "internal error")
+		rm.drop(c)
+		return
+	} else if !ok {
+		c.closeWith(closeStorageFull, "storage full")
+		rm.drop(c)
+		return
+	}
 	var seq, snapshotSeq int64
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx,
@@ -351,7 +392,21 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
+	// A full state is normally smaller than the rows it replaces; what it adds
+	// counts like an update. Refused, the log simply stays.
+	var size int64
+	err := rm.hub.db.QueryRow(ctx, documentBytesSQL, rm.id).Scan(&size)
+	if err == nil && int64(len(state)) > size {
+		var ok bool
+		if ok, err = rm.hasStorage(ctx, int64(len(state))-size); err == nil && !ok {
+			return
+		}
+	}
+	if err != nil {
+		log.Printf("sync %s: check storage at %d: %v", rm.id, seq, err)
+		return
+	}
+	err = pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			"UPDATE documents SET snapshot = $2, snapshot_seq = $3 WHERE id = $1::uuid AND snapshot_seq < $3",
 			rm.id, state, seq)

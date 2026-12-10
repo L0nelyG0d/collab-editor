@@ -7,6 +7,8 @@
 //	JWT_SECRET    session signing key, at least 32 bytes (required)
 //	APP_ENV       "development" drops the Secure attribute of the session
 //	              cookie (plain-HTTP localhost); any other value keeps it
+//	MAX_DOCUMENTS_PER_USER, MAX_VERSIONS_PER_DOCUMENT,
+//	MAX_STORAGE_MB_PER_USER  storage limits (defaults in limits.go)
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
 //
@@ -95,6 +97,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	storageLimits, err := limitsFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	if cfg.StaticDir != "" {
 		if err := checkStaticDir(cfg.StaticDir); err != nil {
 			return fmt.Errorf("STATIC_DIR: %w", err)
@@ -120,6 +126,7 @@ func run() error {
 	go purgeTrashLoop(ctx, pool)
 
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
+	srv.Limits = storageLimits
 	srv.StaticDir = cfg.StaticDir
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),

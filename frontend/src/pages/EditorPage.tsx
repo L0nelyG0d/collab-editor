@@ -324,6 +324,17 @@ export function EditorPage() {
           </button>
         </div>
       )}
+      {state.stopReason === 'storage-full' && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>
+            Your last changes are not saved: the storage of this document’s owner is full. They are kept on this device.
+            The owner can make room by deleting documents for good from the trash; then try again.
+          </p>
+          <button type="button" className="button" onClick={() => provider?.reconnect()}>
+            Try again
+          </button>
+        </div>
+      )}
       {accessError && state.stopReason === 'forbidden' && (
         <div className="editor-banner notice notice--error" role="alert">
           <p>The server refused this connection although you have access. Reload the page to try again.</p>

@@ -263,6 +263,21 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 	me := userFrom(r.Context()).ID
 	var newOwner int64
 	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
+		// The document counts for its new owner, so it must fit their limits.
+		// A name that is not a member fails below, before this is reported.
+		var targetID, size int64
+		var count int
+		var used int64
+		err := tx.QueryRow(r.Context(), "SELECT id FROM users WHERE username = $1", req.Username).Scan(&targetID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if count, used, err = lockUsage(r.Context(), tx, targetID); err != nil {
+			return err
+		}
 		// Lock the document so two transfers cannot interleave.
 		var owner int64
 		if err := tx.QueryRow(r.Context(), "SELECT owner_id FROM documents WHERE id = $1::uuid FOR UPDATE", d.ID).Scan(&owner); err != nil {
@@ -271,7 +286,7 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		if owner != me {
 			return errForbidden
 		}
-		err := tx.QueryRow(r.Context(), `
+		err = tx.QueryRow(r.Context(), `
 			DELETE FROM doc_members m USING users u
 			WHERE m.doc_id = $1::uuid AND m.user_id = u.id AND u.username = $2
 			RETURNING m.user_id`, d.ID, req.Username).Scan(&newOwner)
@@ -280,6 +295,14 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			return err
+		}
+		err = tx.QueryRow(r.Context(), `SELECT (`+documentBytesSQL+`)
+			+ (SELECT COALESCE(sum(octet_length(state)), 0) FROM doc_versions WHERE doc_id = $1::uuid)`, d.ID).Scan(&size)
+		if err != nil {
+			return err
+		}
+		if count >= s.Limits.DocumentsPerUser || used+size > s.Limits.StoragePerUser {
+			return limitError("the new owner has no room for this document; they must delete some of their own for good first")
 		}
 		if _, err := tx.Exec(r.Context(), "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", d.ID, newOwner); err != nil {
 			return err
@@ -293,6 +316,9 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 			ON CONFLICT (doc_id, user_id) DO UPDATE SET role = 'editor'`, d.ID, me)
 		return err
 	})
+	if writeLimitError(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, errNotFound):
 		writeError(w, http.StatusNotFound, "member not found")

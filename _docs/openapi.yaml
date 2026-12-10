@@ -225,6 +225,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "A storage limit is reached; the message says which"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
       "requestBody":
         "required": true
         "content":
@@ -534,6 +540,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "A storage limit is reached; the message says which"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
   "/api/documents/{id}/link-access":
     "parameters":
       -
@@ -794,6 +806,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "A storage limit is reached; the message says which"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
       "requestBody":
         "required": true
         "content":
@@ -878,6 +896,12 @@
                 "$ref": "#/components/schemas/Error"
         "413":
           "description": "Too large"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "A storage limit is reached; the message says which"
           "content":
             "application/json":
               "schema":

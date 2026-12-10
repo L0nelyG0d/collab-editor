@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Storage limits (#33). Everything counts for the document's owner, the trash
+// included, because it takes space until it is deleted for good. Exceeding a
+// limit answers 422 with a message for the user; a sync connection closes
+// with closeStorageFull.
+type limits struct {
+	DocumentsPerUser    int
+	VersionsPerDocument int
+	StoragePerUser      int64 // bytes of snapshots, update log and versions
+}
+
+// defaultLimits are temporary values, to be reviewed with real usage.
+var defaultLimits = limits{DocumentsPerUser: 100, VersionsPerDocument: 50, StoragePerUser: 200 << 20}
+
+// limitsFromEnv overrides defaultLimits with MAX_DOCUMENTS_PER_USER,
+// MAX_VERSIONS_PER_DOCUMENT and MAX_STORAGE_MB_PER_USER.
+func limitsFromEnv(getenv func(string) string) (limits, error) {
+	l := defaultLimits
+	storageMB := int(l.StoragePerUser >> 20)
+	for name, dst := range map[string]*int{
+		"MAX_DOCUMENTS_PER_USER":    &l.DocumentsPerUser,
+		"MAX_VERSIONS_PER_DOCUMENT": &l.VersionsPerDocument,
+		"MAX_STORAGE_MB_PER_USER":   &storageMB,
+	} {
+		v := getenv(name)
+		if v == "" {
+			continue
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 1_000_000 {
+			return l, fmt.Errorf("%s must be a whole number from 1 to 1000000", name)
+		}
+		*dst = n
+	}
+	l.StoragePerUser = int64(storageMB) << 20
+	return l, nil
+}
+
+// limitError is a limit that was reached; its text is shown to the user.
+type limitError string
+
+func (e limitError) Error() string { return string(e) }
+
+// writeLimitError answers 422 when err is a limitError.
+func writeLimitError(w http.ResponseWriter, err error) bool {
+	var le limitError
+	if !errors.As(err, &le) {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, le.Error())
+	return true
+}
+
+func (l limits) documentsError() error {
+	return limitError(fmt.Sprintf("you have reached the limit of %d documents, the trash included; delete some for good to make room", l.DocumentsPerUser))
+}
+
+func (l limits) versionsError() error {
+	return limitError(fmt.Sprintf("this document has reached the limit of %d saved versions; make a copy of it to save more", l.VersionsPerDocument))
+}
+
+func (l limits) storageError() error {
+	return limitError(fmt.Sprintf("the owner's storage of %d MB is full; documents must be deleted for good to make room", l.StoragePerUser>>20))
+}
+
+// storedBytesSQL is the number of bytes stored for the owner given by the SQL
+// expression owner. octet_length reads only the size, not the content.
+func storedBytesSQL(owner string) string {
+	return `((SELECT COALESCE(sum(octet_length(snapshot)), 0) FROM documents WHERE owner_id = ` + owner + `)
+		+ (SELECT COALESCE(sum(octet_length(x.data)), 0) FROM doc_updates x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = ` + owner + `)
+		+ (SELECT COALESCE(sum(octet_length(x.state)), 0) FROM doc_versions x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = ` + owner + `))`
+}
+
+// lockUsage locks userID's account against other limited writes until tx ends
+// and returns what it holds. tx must be READ COMMITTED: the counts then see
+// what the previous lock holder committed. Take this lock before any lock on
+// a document, always in that order.
+func lockUsage(ctx context.Context, tx pgx.Tx, userID int64) (documents int, bytes int64, err error) {
+	// NO KEY UPDATE does not block inserts that only reference the user.
+	if _, err = tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", userID); err != nil {
+		return 0, 0, err
+	}
+	err = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM documents WHERE owner_id = $1), `+storedBytesSQL("$1"), userID).
+		Scan(&documents, &bytes)
+	return documents, bytes, err
+}
+
+// documentBytesSQL is the size of document $1 without its versions.
+const documentBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0)
+	+ (SELECT COALESCE(sum(octet_length(data)), 0) FROM doc_updates WHERE doc_id = d.id)
+	FROM documents d WHERE d.id = $1::uuid`

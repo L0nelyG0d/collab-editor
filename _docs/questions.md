@@ -9,6 +9,7 @@
 | Q6 | Behind a host's proxy every user shares one address for rate limits. Trusting a forwarding header must match the host chosen in Q1 | Connection address only | open, decide with Q1 |
 | Q4 | The server never decodes Yjs, so an editor can store a malformed update or a bad compaction and break a document for everyone | Keep the plan's design; editors are trusted | open |
 | Q7 | Google Docs-style link sharing. The plan listed public links as out of scope | Allow "anyone with the link" only for signed-in users, as viewer or editor; no anonymous access; restricted stays the default; non-members of a restricted document still get 404 except through a request-access form that reveals nothing about the document | open |
+| Q8 | Saved versions cannot be deleted, so a document at 50 versions can save no more. Restoring also stops there, because it first saves the current text. Add `DELETE /api/documents/{id}/versions/{versionId}`? | No new endpoint; the message suggests making a copy, which starts without versions (#33) | open |
 
 ## Implementation choices made by the team (no answer needed)
 - A write with a body that is not JSON gets 415.

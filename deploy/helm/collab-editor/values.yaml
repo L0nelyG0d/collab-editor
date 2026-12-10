@@ -28,6 +28,12 @@ resources:
   limits:
     memory: 256Mi
 
+# Storage limits (temporary values, #33). RDS starts at 20 GB.
+limits:
+  documentsPerUser: 100
+  versionsPerDocument: 50
+  storageMBPerUser: 200
+
 ingress:
   enabled: true
   className: traefik

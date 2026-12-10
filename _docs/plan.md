@@ -37,6 +37,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 - A pending request is dropped when the requester becomes a member (invite, role change) or the owner. Approving a request of someone who is already the owner or a member answers 409 and changes nothing.
 - Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour.
 - Duplicating is open to anyone who can read a document: the copy belongs to the caller, is titled "Copy of <title>" (cut to 200 characters), is restricted, and takes the snapshot and update rows as they are (no members, versions or requests).
+- Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits.
 - Errors are `{"error":"<message>"}`.
 - Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.
 
@@ -49,12 +50,12 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | POST /api/logout | 204 | 403 |
 | GET /api/me | 200 `{id,username}` | 401 |
 | GET /api/documents `?q=` (title search, at most 100 characters) `?trashed=1` (own trash) | 200 `{documents:[Document]}` newest `updatedAt` first (trash: most recently trashed first) | 400, 401 |
-| POST /api/documents `{title}` | 201 Document | 400, 401 |
+| POST /api/documents `{title}` | 201 Document | 400, 401, 422 |
 | GET /api/documents/{id} | 200 Document | 401, 404 |
 | PATCH /api/documents/{id} `{title}` | 200 Document | 400, 401, 403, 404 |
 | DELETE /api/documents/{id} `?permanent=1` | 204; moves to the trash, or deletes for good with permanent=1 (also from the trash) | 401, 403, 404 |
 | POST /api/documents/{id}/restore | 200 Document (owner, from the trash) | 401, 404, 409 |
-| POST /api/documents/{id}/duplicate | 201 Document (a copy owned by the caller) | 401, 404 |
+| POST /api/documents/{id}/duplicate | 201 Document (a copy owned by the caller) | 401, 404, 422 |
 | GET /api/documents/{id}/members | 200 `{members:[Member]}` owner first | 401, 404 |
 | PUT /api/documents/{id}/members/{username} `{role}` | 200 Member | 400, 401, 403, 404 |
 | DELETE /api/documents/{id}/members/{username} | 204 (a member may remove themself) | 401, 403, 404 |
@@ -63,9 +64,9 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | GET /api/documents/{id}/access-requests | 200 `{requests:[{username,requestedAt}]}` oldest first | 401, 403, 404 |
 | POST /api/documents/{id}/access-requests/{username}/approve `{role}` | 200 Member | 400, 401, 403, 404, 409 |
 | DELETE /api/documents/{id}/access-requests/{username} | 204 (deny) | 401, 403, 404 |
-| POST /api/documents/{id}/transfer `{username}` (an existing member) | 200 Document; the old owner becomes an editor | 400, 401, 403, 404 |
+| POST /api/documents/{id}/transfer `{username}` (an existing member) | 200 Document; the old owner becomes an editor | 400, 401, 403, 404, 422 |
 | GET /api/documents/{id}/versions | 200 `{versions:[Version]}` newest first | 401, 404 |
-| POST /api/documents/{id}/versions `{name,state}` (state base64) | 201 Version | 400, 401, 403, 404, 413 |
+| POST /api/documents/{id}/versions `{name,state}` (state base64) | 201 Version | 400, 401, 403, 404, 413, 422 |
 | GET /api/documents/{id}/versions/{versionId} | 200 Version with `state` | 401, 404 |
 | GET /api/documents/{id}/ws | 101 WebSocket | 401, 403 (origin), 404 |
 
@@ -90,7 +91,7 @@ The first byte is the type. The server never decodes Yjs data.
 - After SYNC_DONE the client sends, as an UPDATE, whatever it has that the server data lacks (this covers offline edits).
 - An update is committed to the database, then acked and broadcast. Each room handles joins and updates in one order, so no client misses or reorders a row.
 - Compaction: when more than 200 rows follow the snapshot, one writer is asked; the server accepts COMPACT only for the seq it asked that connection for, then replaces the snapshot and deletes rows up to it in one transaction.
-- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes (a socket kept open takes the new membership role, so a later change of general access is judged by it); the client refetches the document and reconnects or leaves. Deletion (to the trash or for good) closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002.
+- Sockets use the derived role, link roles included. UPDATE or COMPACT from a viewer (member or link) closes the socket with 4403. A role change, removal, ownership transfer or change of general access closes, with 4403, the sockets whose role changes (a socket kept open takes the new membership role, so a later change of general access is judged by it); the client refetches the document and reconnects or leaves. Deletion (to the trash or for good) closes with 4404. A frame over 1 MiB (COMPACT: 8 MiB) closes with 1009. A malformed frame closes with 1002. An UPDATE that does not fit the owner's storage is not stored and closes with 4422; the client keeps the change locally. The server checks the owner's storage once per 256 KiB written in a room, so concurrent rooms can pass the limit by that much each.
 
 ## Features in the UI
 - Style: white page on light grey, one blue accent (#2563eb), system font, 6px radius, light theme, visible focus, labelled controls.
