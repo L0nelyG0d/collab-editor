@@ -30,7 +30,7 @@ jobs:
           {
             printf '%s\n' '// generated, do not edit' \
               '// Regenerate from the repo root with the Contract workflow step. Generator:' \
-              '// npx --yes openapi-typescript@7.13.0 _docs/openapi.yaml -o "$raw"'
+              '// npx --yes openapi-typescript@7.13.0 _docs/openapi.yaml -o /tmp/openapi.raw.ts'
             cat "$raw"
           } > "$output"
           git diff --exit-code -- "$output"
