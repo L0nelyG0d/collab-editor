@@ -83,15 +83,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13.12'
       - name: Install Semgrep
         run: |
           python3 -m venv "$RUNNER_TEMP/semgrep"
           "$RUNNER_TEMP/semgrep/bin/pip" install 'semgrep==1.156.0'
       - name: Check new ERROR findings
+        shell: bash
         run: |
-          "$RUNNER_TEMP/semgrep/bin/semgrep" scan --config .github/quality/semgrep.yml \
-            --baseline-commit "$(git merge-base "$BASE_SHA" HEAD)" --severity ERROR \
-            --error --strict --metrics off backend frontend/src
+          baseline=$(git merge-base "$BASE_SHA" HEAD)
+          git ls-files -z -- 'backend/*.go' 'frontend/src/*.ts' 'frontend/src/*.tsx' |
+            xargs -0 -r "$RUNNER_TEMP/semgrep/bin/semgrep" scan --config .github/quality/semgrep.yml \
+              --baseline-commit "$baseline" --severity ERROR --error --strict --metrics off
 
   pr-metadata:
     if: github.event_name == 'pull_request'
