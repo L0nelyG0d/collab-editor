@@ -1,0 +1,74 @@
+# Problems
+
+The team's register of real defects and unfinished work. Optional ideas belong in `updates.md`. GitHub issues hold the full description and the handoff comments; this file is the short overview. How to use it: `process.md`, "Teamwork and handoff".
+
+**Before starting:** read the newest copy (`git fetch && git show origin/main:_docs/problems.md`), then check the issue's comments and `git branch -r`, because a claim shows there first.
+
+- Priority: **P1** data loss, security or a blocked release; **P2** a real defect with limited effect; **P3** minor
+- Status: `open`, `in progress`, `in review` (waits for QA or the reviewer), `blocked`, `solved`
+
+Last full check: 2026-12-10, `main` at `f95e0d8`.
+
+## Overview
+
+| ID | Priority | Problem | Issue | Status | Held by / branch |
+|---|---|---|---|---|---|
+| P-01 | P1 | Login limits are shared by all users in production | #30 | open | - |
+| P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | open | - |
+| P-03 | P1 | Production runs on plain HTTP without a Secure cookie | #11 | blocked: needs a `.kz` domain | `issue-11-aws-deployment` |
+| P-04 | P1 | No browser tests on `main`; two defects in the waiting spec | #9 | open | `issue-9-e2e` (local only, see below) |
+| P-05 | P1 | The deploy role and the dev database user can reach production | #11 | open, needs approval (AWS) | `issue-11-aws-deployment` |
+| P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | open | - |
+| P-07 | P2 | No storage limits per user | #33 | blocked: the user decides the limits | - |
+| P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | Q3, Q4, Q5 in `questions.md` | blocked: protocol decision | - |
+| P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
+
+## Details
+
+### P-01 Login limits are shared by all users in production
+- **Where:** `clientIP` in `backend/ratelimit.go`
+- **Cause:** it uses the peer address, which behind Traefik is the same for everyone. The whole site gets 10 registrations and 30 failed logins per 15 minutes.
+- **Left:** trust `X-Forwarded-For` from configured proxies only; set the variable in Helm; check on the live endpoint.
+
+### P-02 Compaction can delete updates while two pods overlap
+- **Where:** `update`, `join` and `maybeAskCompact` in `backend/sync.go`; the `RollingUpdate` strategy in `deploy/helm/collab-editor/templates/deployment.yaml`
+- **Cause:** a room does not notice rows written by another process, so it can ask a client that lacks them for the snapshot.
+- **Left:** detect the gap, make clients resync, add a test with two servers.
+
+### P-03 Production runs on plain HTTP
+- **Where:** `values-prod.yaml` (`appEnv: development`), `PROD_URL` in `deploy.yml`. Terraform already has the HTTPS listener and certificate, enabled by `domain_name`.
+- **Effect:** passwords and session cookies travel unencrypted. Do not use real passwords there.
+- **Left:** register the domain, set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
+
+### P-04 No browser tests on `main`
+- **Where:** `e2e/tests/main-flows.spec.ts` on `issue-9-e2e` at `d7314ec`
+- **Done:** config, server script, workflow and two specs. The persistence spec passed against AWS.
+- **Left:** the co-editing spec reads the caret label as text and types at the start of the line; usernames are fixed, so a second run on the same database fails. Fix these, run `make e2e`, hand over to QA.
+
+### P-05 The deploy role and the dev database user can reach production
+- **Where:** `infra/environments/prod/oidc.tf`, `deploy/k8s/deployer-rbac.yaml`, `scripts/deploy-eks.sh`
+- **Effect:** one IAM role serves dev and prod, so only GitHub's approval protects prod. Dev pods hold the RDS master user. If the `sub("/collab\\?")` rewrite ever fails to match, dev silently uses the prod database.
+- **Left:** separate roles; a `collab_dev` login; stop the deploy when the rewritten URL equals the original (a script change, no AWS change). The repository owner restricts the `production` environment to `main` and forbids self-review.
+
+### P-06 Log out deletes unsynced edits of closed documents
+- **Where:** `logout` in `frontend/src/auth/AuthContext.tsx`; only an open `EditorPage` registers a guard
+- **Left:** remember unsynced documents across pages and ask before clearing.
+
+### P-07 No storage limits per user
+- **Where:** `saveVersion` in `backend/versions.go`, `createDocument` and `duplicateDocument` in `backend/documents.go`
+- **Left:** the user chooses the limits, then API, UI and tests.
+
+### P-08 Forged names and broken Yjs data
+- **Where:** `readLoop` in `backend/sync.go` (relays awareness unread), `frontend/src/collab/comments.ts`
+- **Now:** editors are trusted; the client protects only the user's own entry. A fix makes the server read Yjs or awareness, which changes the architecture.
+
+### P-09 Docs behind the code
+- README says the AWS architecture is pending and leaves out link access, trash and the toolbar. `questions.md` Q1 also says pending. `_docs/deploy.md` (setup, rollback, troubleshooting) does not exist. `plan.md` names the accent `#2563eb`, `DESIGN.md` `#2142C4`.
+- **Left:** README and `plan.md` in #16, `deploy.md` in #11.
+
+## Solved
+
+Move the row here with the merge commit; delete it after the next full check.
+
+| ID | Problem | Issue | Solved in |
+|---|---|---|---|

@@ -20,4 +20,16 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 14 | Version history | 10 | ui |
 | 15 | Comments | 10 | ui |
 | 16 | README, polish, accessibility pass, redeploy | all | ui |
+| 17 | Formatting toolbar: fonts, sizes, colours, alignment, lists | - | mvp, ui |
+| 18 | Access control: link sharing, request access, transfer ownership | - | mvp |
+| 19 | Document features: duplicate, trash and restore, download, search, print | - | mvp, ui |
+| - | Full code review and fixes | 1-19 | mvp |
+| 21 | Review round 2 fixes | - | mvp |
 | 23 | Agent rules for AWS deployment work (`_docs/rules.md`, root `AGENTS.md`) | - | devops |
+| 27 | Architecture map and end-to-end logic docs | - | documentation |
+| 28 | Problem register and team handoff process | - | documentation |
+| 29 | Improvement proposals, separate from real problems | - | documentation |
+| 30 | Login and register limits are shared by all users behind the proxy | 11 (live check) | bug, devops |
+| 31 | Compaction can delete updates while two pods overlap during a deploy | - | bug |
+| 32 | Logging out deletes unsynced offline edits of closed documents | - | bug, ui |
+| 33 | No storage limits per user (limits need the user's decision) | - | bug |
