@@ -116,7 +116,7 @@ This comment is the signal: anyone may continue at once, without waiting or aski
 
 ## Controller role
 
-The orchestrator is a controller: it assigns issues to branches, launches engineers, QA and the code reviewer, and keeps `_docs/questions.md`. It does not write feature code, verify features, review code, merge or push `main` itself; the code reviewer merges and pushes `main`, QA closes. Independent issues may run in parallel, each on its own branch (at most 5 agents at once); issues that touch the same files or depend on each other run in order. The reviewer merges one branch at a time, and the waiting branches are updated from `main` before QA re-checks them.
+The orchestrator is a controller: it assigns issues to branches, launches engineers, QA and the code reviewer, and keeps `_docs/questions.md`. It does not write feature code, verify features, review code, merge or push `main` itself; the code reviewer merges and pushes `main`, QA closes. Independent issues may run in parallel, each on its own branch (one subagent at a time; more only with the user's explicit approval); issues that touch the same files or depend on each other run in order. The reviewer merges one branch at a time, and the waiting branches are updated from `main` before QA re-checks them.
 
 ## Rules
 

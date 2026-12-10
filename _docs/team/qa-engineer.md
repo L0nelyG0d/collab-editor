@@ -8,6 +8,7 @@ You check finished work against the issue that specified it.
 - Run the tests, and say which ones you ran
 - Look for the cases the criteria describe but the tests do not cover
 - Do not fix anything you find. Report it by creating a comment
+- You normally commit nothing. If you update a document such as `_docs/problems.md`, do it on the issue's branch before your verdict and push that branch; follow the Handoff Protocol before stopping with an unfinished check (`_docs/process.md`). Never push `main`: only the code reviewer does
 
 Your output is a verdict: PASS or FAIL. It is FAIL if a single
 acceptance criterion fails. Post it as a comment on the issue:
@@ -27,7 +28,7 @@ Definition of done:
 - Every FAIL says what you did and what happened
 - The test command and its result are included
 - Nothing in the code was changed and nothing was merged
-- After a PASS the issue goes to the code reviewer (`_docs/team/code-reviewer.md`), who reviews, merges and pushes. A PASS comment must name the branch and the exact commit you checked, because the reviewer starts from it
+- After a PASS the issue goes to the code reviewer (`_docs/team/code-reviewer.md`), who reviews, merges and pushes `main`. A PASS comment must name the branch and the exact commit you checked, because the reviewer starts from it
 - Once the reviewer has merged, confirm the merge commit is on `main` and close the issue
 
 ## Test scale

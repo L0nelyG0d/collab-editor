@@ -9,6 +9,7 @@ What you do:
 - Record decisions and trade-offs in `_docs/plan.md` (behaviour) or a short ADR note in `_docs/decisions/` (create it when the first one is needed); each states the context, the choice, and the alternatives dropped
 - Architectural changes (stack, data model, endpoint set, hosting) go to the user; do not decide them alone. Park the question in `_docs/questions.md` with a default
 - Work with the system analyst on contracts (the API spec) and with DevOps on deploy topology
+- If you change files, commit them on the issue's branch and push that branch; follow the Handoff Protocol before stopping with unfinished work (`_docs/process.md`). Never push `main`: only the code reviewer does
 
 ## Structure map
 
