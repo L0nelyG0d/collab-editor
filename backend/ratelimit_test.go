@@ -128,6 +128,38 @@ func TestClientIPBehindProxies(t *testing.T) {
 	}
 }
 
+// The walk stops after maxForwardedHops entries (#99): a trusted peer that
+// sends a longer chain of trusted addresses gets the hop at the cap as its
+// key, never a deeper one, so the work is bounded however long the chain is.
+func TestClientIPStopsAtForwardedHopCap(t *testing.T) {
+	t.Parallel()
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16")}
+	// A client behind ten trusted hops; read from the right, the 8th hop is
+	// 10.42.0.3. The values are literal so that raising the cap fails too.
+	chain := []string{"192.0.2.7", "10.42.0.1", "10.42.0.2", "10.42.0.3", "10.42.0.4",
+		"10.42.0.5", "10.42.0.6", "10.42.0.7", "10.42.0.8", "10.42.0.9", "10.42.0.10"}
+	const want = "10.42.0.3"
+	tests := []struct {
+		name string
+		xff  []string
+	}{
+		{"one line", []string{strings.Join(chain, ", ")}},
+		{"one hop per line", chain},
+		{"several lines", []string{strings.Join(chain[:4], ", "), strings.Join(chain[4:], ", ")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest("GET", "/", nil)
+			r.RemoteAddr = "10.42.1.5:4000"
+			r.Header["X-Forwarded-For"] = tt.xff
+			if got := clientIP(r, trusted); got != want {
+				t.Errorf("clientIP = %q, want %q (the 8th hop, at the cap)", got, want)
+			}
+		})
+	}
+}
+
 // A huge X-Forwarded-For must not cost memory in proportion to its size (#85):
 // from an untrusted peer it is not read at all, and from a trusted one only a
 // few hops at its right end are.
