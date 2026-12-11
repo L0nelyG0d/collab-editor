@@ -566,7 +566,14 @@ function SidePanel(props: {
     <aside id="side-panel" className="side-panel" aria-label={title}>
       <h2>{title}</h2>
       {panel === 'versions' ? (
-        <VersionsPanel docId={props.doc.id} doc={session.doc} canSave={props.editable} onPreview={props.onPreview} />
+        <VersionsPanel
+          docId={props.doc.id}
+          doc={session.doc}
+          canSave={props.editable}
+          role={props.doc.role}
+          me={props.me.name}
+          onPreview={props.onPreview}
+        />
       ) : (
         <CommentsPanel doc={session.doc} editor={props.editor} me={props.me} canComment={props.canComment} />
       )}

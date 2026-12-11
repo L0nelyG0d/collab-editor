@@ -114,6 +114,7 @@ func TestVersionLimit(t *testing.T) {
 	s.owner.saveVersion(s.id, "First", "state")
 	body := map[string]string{"name": "Second", "state": b64("state")}
 	expectLimit(t, s.editor.do("POST", "/api/documents/"+s.id+"/versions", body), "limit of 1 saved versions")
+	expectLimit(t, s.editor.do("POST", "/api/documents/"+s.id+"/versions", body), "delete a version or make a copy")
 	// Someone without the right to save learns nothing about the limit.
 	if r := s.viewer.do("POST", "/api/documents/"+s.id+"/versions", body); r.Code != http.StatusForbidden {
 		t.Fatalf("viewer = %d, want 403", r.Code)

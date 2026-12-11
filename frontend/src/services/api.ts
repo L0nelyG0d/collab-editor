@@ -34,6 +34,8 @@ export interface ApiService {
   /** Owner and editors: save `state` (a full Yjs update) under `name`. */
   saveVersion(id: string, name: string, state: Uint8Array): Promise<Version>
   getVersion(id: string, versionId: number): Promise<VersionWithState>
+  /** The owner deletes any version, an editor only the ones they saved (403 otherwise). */
+  deleteVersion(id: string, versionId: number): Promise<void>
 
   /** Owner: general access by link ('none' makes the document restricted). */
   setLinkAccess(id: string, role: LinkRole | 'none'): Promise<DocumentInfo>
@@ -104,6 +106,7 @@ export function createHttpApi(options: HttpClientOptions = {}): ApiService {
       const v = await http.request<Version & { state: string }>('GET', `${doc(id)}/versions/${encodeURIComponent(String(versionId))}`)
       return { ...v, state: fromBase64(v.state) }
     },
+    deleteVersion: (id, versionId) => http.request<void>('DELETE', `${doc(id)}/versions/${encodeURIComponent(String(versionId))}`),
 
     setLinkAccess: (id, role) => http.request<DocumentInfo>('PUT', `${doc(id)}/link-access`, { role }),
     requestAccess: (id) => http.request<void>('POST', `${doc(id)}/access-requests`),

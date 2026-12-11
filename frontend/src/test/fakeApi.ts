@@ -327,6 +327,17 @@ export class FakeApi implements ApiService {
     return { ...v }
   }
 
+  async deleteVersion(id: string, versionId: number): Promise<void> {
+    this.begin('deleteVersion', [id, versionId])
+    const { doc, user, role } = this.find(id)
+    const i = doc.versions.findIndex((x) => x.id === versionId)
+    if (i < 0) throw new ApiError(404, 'version not found')
+    if (role !== 'owner' && !(role === 'editor' && doc.versions[i].author === user)) {
+      throw new ApiError(403, 'you cannot delete this version')
+    }
+    doc.versions.splice(i, 1)
+  }
+
   /** Seeds a pending request. */
   addRequest(docId: string, username: string) {
     this.docs.get(docId)!.requests.set(username, this.tick())

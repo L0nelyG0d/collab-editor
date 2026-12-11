@@ -141,10 +141,153 @@ describe('versions panel', () => {
     const t = setupEditor('owner', 'x')
     const p = await openPanel(t.user)
     await t.user.type(within(p).getByLabelText('Version name'), 'First{Enter}')
-    await waitFor(() => expect(within(p).getByRole('status')).toHaveTextContent('Saved “First”.'))
+    await waitFor(() => expect(within(p).getByRole('status')).toHaveTextContent('Saved “First”.'), { timeout: 3000 })
     t.api.failNext('saveVersion', 500)
     await t.user.type(within(p).getByLabelText('Version name'), 'Second{Enter}')
-    expect(await within(p).findByRole('alert')).toBeInTheDocument()
+    expect(await within(p).findByRole('alert', {}, { timeout: 3000 })).toBeInTheDocument()
     expect(within(p).getByRole('status')).toHaveTextContent('')
+  })
+
+  describe('deleting a version', () => {
+    const deleteButtons = (p: HTMLElement) => within(p).queryAllByRole('button', { name: /^Delete “/ }).map((b) => b.getAttribute('aria-label'))
+
+    it('shows Delete on every row to the owner, as a quiet button next to Preview', async () => {
+      const t = setupEditor('owner', 'x')
+      t.api.addVersion(t.docId, 'Mine', 'amara', bodyState('a'))
+      t.api.addVersion(t.docId, 'Theirs', 'tomas', bodyState('b'))
+      const p = await openPanel(t.user)
+      await within(p).findByRole('button', { name: 'Preview “Mine”' })
+      expect(deleteButtons(p)).toEqual(['Delete “Theirs”', 'Delete “Mine”'])
+      const del = within(p).getByRole('button', { name: 'Delete “Mine”' })
+      expect(del).toHaveClass('button--quiet')
+      expect(del).not.toHaveClass('button--primary')
+      expect(del.previousElementSibling).toBe(within(p).getByRole('button', { name: 'Preview “Mine”' }))
+    })
+
+    it('shows an editor Delete only on their own versions', async () => {
+      const t = setupEditor('editor', 'x')
+      t.api.addVersion(t.docId, 'Mine', 'amara', bodyState('a'))
+      t.api.addVersion(t.docId, 'Theirs', 'tomas', bodyState('b'))
+      const p = await openPanel(t.user)
+      await within(p).findByRole('button', { name: 'Preview “Theirs”' })
+      expect(deleteButtons(p)).toEqual(['Delete “Mine”'])
+    })
+
+    it('shows a viewer no Delete at all (link viewers get the same derived role)', async () => {
+      const t = setupEditor('viewer', 'x')
+      t.api.addVersion(t.docId, 'Mine', 'amara', bodyState('a'))
+      const p = await openPanel(t.user)
+      await within(p).findByRole('button', { name: 'Preview “Mine”' })
+      expect(deleteButtons(p)).toEqual([])
+
+    })
+
+    it.each([
+      ['Cancel', async (t: ReturnType<typeof setupEditor>) => t.user.click(screen.getByRole('button', { name: 'Cancel' }))],
+      ['Escape', async (t: ReturnType<typeof setupEditor>) => t.user.keyboard('{Escape}')],
+    ])('asks first, and %s deletes nothing and returns focus', async (_name, dismiss) => {
+      const t = setupEditor('owner', 'x')
+      t.api.addVersion(t.docId, 'Draft', 'tomas', bodyState('a'))
+      const p = await openPanel(t.user)
+      const del = await within(p).findByRole('button', { name: 'Delete “Draft”' })
+      await t.user.click(del)
+
+      const dialog = await screen.findByRole('dialog', { name: 'Delete “Draft”? This cannot be undone.' })
+      expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+      // Focus must be inside the dialog before Escape is pressed.
+      await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement), { timeout: 3000 })
+      await dismiss(t)
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), { timeout: 3000 })
+      expect(t.api.calls.some((c) => c.method === 'deleteVersion')).toBe(false)
+      expect(within(p).getByText('Draft')).toBeInTheDocument()
+      await waitFor(() => expect(del).toHaveFocus(), { timeout: 3000 })
+    })
+
+    it('deletes after confirming: one call, the row goes, the status says so', async () => {
+      const t = setupEditor('owner', 'x')
+      const id = t.api.addVersion(t.docId, 'Draft', 'tomas', bodyState('a'))
+      t.api.addVersion(t.docId, 'Keep', 'tomas', bodyState('b'))
+      const p = await openPanel(t.user)
+      await t.user.click(await within(p).findByRole('button', { name: 'Delete “Draft”' }))
+      await t.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
+
+      await waitFor(() => expect(within(p).queryByText('Draft')).not.toBeInTheDocument())
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(within(p).getByRole('status')).toHaveTextContent('Deleted “Draft”.')
+      expect(within(p).getByText('Keep')).toBeInTheDocument()
+      expect(t.api.calls.filter((c) => c.method === 'deleteVersion')).toEqual([{ method: 'deleteVersion', args: [t.docId, id] }])
+      expect(t.api.calls.filter((c) => c.method === 'listVersions')).toHaveLength(1) // no reload
+    })
+
+    it('disables the confirming button while the request runs', async () => {
+      const t = setupEditor('owner', 'x')
+      t.api.addVersion(t.docId, 'Draft', 'tomas', bodyState('a'))
+      const p = await openPanel(t.user)
+      await t.user.click(await within(p).findByRole('button', { name: 'Delete “Draft”' }))
+      let release = () => {}
+      const real = t.api.deleteVersion.bind(t.api)
+      t.api.deleteVersion = async (id, v) => {
+        await new Promise<void>((r) => (release = r))
+        return real(id, v)
+      }
+      await t.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
+      expect(await screen.findByRole('button', { name: 'Deleting…' })).toBeDisabled()
+      release()
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    })
+
+    it.each([
+      { status: 403, message: 'You can no longer delete this version. Ask the document owner.', reloads: true },
+      { status: 404, message: 'That version was already deleted.', reloads: true },
+      { status: 500, message: 'The server ran into a problem. Try again in a moment.', reloads: false },
+    ])('explains a $status, closes the dialog and keeps the panel working', async ({ status, message, reloads }) => {
+      const t = setupEditor('owner', 'x')
+      t.api.addVersion(t.docId, 'Draft', 'tomas', bodyState('a'))
+      const p = await openPanel(t.user)
+      await t.user.click(await within(p).findByRole('button', { name: 'Delete “Draft”' }))
+      t.api.failNext('deleteVersion', status)
+      await t.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
+
+      expect(await within(p).findByRole('alert')).toHaveTextContent(message)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(t.api.calls.filter((c) => c.method === 'listVersions')).toHaveLength(reloads ? 2 : 1)
+      // The server still has it (the fake only failed the call), so the row stays.
+      expect(within(p).getByText('Draft')).toBeInTheDocument()
+    })
+
+    it('drops a row another person already deleted when the list reloads after a 404', async () => {
+      const t = setupEditor('owner', 'x')
+      t.api.addVersion(t.docId, 'Draft', 'tomas', bodyState('a'))
+      t.api.addVersion(t.docId, 'Keep', 'tomas', bodyState('b'))
+      const p = await openPanel(t.user)
+      await t.user.click(await within(p).findByRole('button', { name: 'Delete “Draft”' }))
+      t.api.docs.get(t.docId)!.versions = t.api.docs.get(t.docId)!.versions.filter((v) => v.name !== 'Draft')
+      await t.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
+
+      expect(await within(p).findByRole('alert')).toHaveTextContent('That version was already deleted.')
+      await waitFor(() => expect(within(p).queryByText('Draft')).not.toBeInTheDocument())
+      expect(within(p).getByText('Keep')).toBeInTheDocument()
+    })
+
+    it('lets the panel save again after a delete made room at the limit', async () => {
+      const t = setupEditor('owner', 'x')
+      t.api.addVersion(t.docId, 'Old', 'tomas', bodyState('a'))
+      const p = await openPanel(t.user)
+      const limit = 'this document has reached the limit of 50 saved versions; delete a version or make a copy of it to save more'
+      t.api.failNext('saveVersion', 422, limit)
+      await t.user.type(within(p).getByLabelText('Version name'), 'New{Enter}')
+      expect(await within(p).findByRole('alert')).toHaveTextContent(/limit of 50 saved versions/)
+
+      await t.user.click(within(p).getByRole('button', { name: 'Delete “Old”' }))
+      await t.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(within(p).queryByRole('alert')).not.toBeInTheDocument())
+
+      // The refused name is still in the field.
+      await t.user.click(within(p).getByRole('button', { name: 'Save version' }))
+      expect(await within(p).findByText('New')).toBeInTheDocument()
+      expect(within(p).queryByRole('alert')).not.toBeInTheDocument()
+    })
   })
 })

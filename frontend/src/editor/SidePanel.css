@@ -85,10 +85,12 @@
   color: var(--ink-soft);
 }
 
-.version__open {
+.version__actions {
   grid-column: 2;
   grid-row: 1 / span 2;
   align-self: center;
+  display: flex;
+  gap: 4px;
 }
 
 .preview-bar {
@@ -221,4 +223,9 @@
 .doc-prose .comment-mark {
   background: #a854001f;
   border-bottom: 2px solid #a8540066;
+}
+
+.version-dialog__actions {
+  display: flex;
+  gap: 8px;
 }
