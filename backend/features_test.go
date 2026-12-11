@@ -219,11 +219,7 @@ func TestTrash(t *testing.T) {
 	if r := other.do("POST", "/api/documents/"+gone+"/access-requests", nil); r.Code != 202 {
 		t.Fatalf("request on trashed = %d", r.Code)
 	}
-	var n int
-	if err := env.srv.DB.QueryRow(context.Background(), "SELECT count(*) FROM access_requests WHERE doc_id = $1::uuid", gone).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
+	if n := scanInt(t, env.srv.DB.QueryRow(context.Background(), "SELECT count(*) FROM access_requests WHERE doc_id = $1::uuid", gone)); n != 0 {
 		t.Fatalf("%d requests stored for a trashed document", n)
 	}
 }
@@ -256,4 +252,14 @@ func TestPurgeTrash(t *testing.T) {
 	if exists(old) || !exists(recent) || !exists(live) {
 		t.Fatalf("after purge: old %v recent %v live %v; want false true true", exists(old), exists(recent), exists(live))
 	}
+}
+
+// scanInt scans a one-column integer row and fails the test on error.
+func scanInt(t *testing.T, row interface{ Scan(...any) error }) int {
+	t.Helper()
+	var n int
+	if err := row.Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
