@@ -1,0 +1,18 @@
+{
+  "issues": {
+    "50": {"labels": [{"name": "feature"}, {"name": "ci-cd"}]},
+    "51": {"labels": [{"name": "spec"}]},
+    "52": {"labels": [{"name": "frontend"}]},
+    "56": {"pull_request": {}, "labels": [{"name": "feature"}, {"name": "ci-cd"}]}
+  },
+  "cases": [
+    {"name": "valid closing reference", "body": "Closes #50", "errors": []},
+    {"name": "valid lowercase reference", "body": "refs #50 and Refs #50", "errors": []},
+    {"name": "no reference", "body": null, "errors": ["Add a same-repository issue reference such as Closes #50 or Refs #50."]},
+    {"name": "cross-repository reference", "body": "Closes other/repo#50", "errors": ["Add a same-repository issue reference such as Closes #50 or Refs #50."]},
+    {"name": "missing area on second issue", "body": "Closes #50 and Refs #51", "errors": ["Issue #51 needs an area label."]},
+    {"name": "missing type", "body": "Refs #52", "errors": ["Issue #52 needs a type label."]},
+    {"name": "PR reference", "body": "Refs #56", "errors": ["#56 does not resolve to an issue in this repository."]},
+    {"name": "unresolved reference", "body": "Closes #999", "errors": ["#999 does not resolve to an issue in this repository."]}
+  ]
+}

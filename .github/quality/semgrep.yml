@@ -1,0 +1,18 @@
+rules:
+  - id: go-disabled-tls-verification
+    languages: [go]
+    severity: ERROR
+    message: Keep TLS certificate verification enabled on outbound connections.
+    pattern: 'tls.Config{..., InsecureSkipVerify: true, ...}'
+  - id: ts-disabled-tls-verification
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Keep TLS certificate verification enabled on outbound connections.
+    pattern: 'new $HTTPS.Agent({..., rejectUnauthorized: false, ...})'
+  - id: ts-dynamic-code-evaluation
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Replace dynamic code evaluation with an explicit operation.
+    patterns:
+      - pattern: eval($CODE)
+      - pattern-not: eval("...")

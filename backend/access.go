@@ -197,26 +197,31 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 		m, err = upsertMember(r.Context(), tx, d.ID, userID, req.Role, userFrom(r.Context()).ID)
 		return err
 	})
-	switch {
-	case errors.Is(err, errNoRequest):
-		writeError(w, http.StatusNotFound, "no such request")
-		return
-	case errors.Is(err, errNotFound), isForeignKeyViolation(err):
-		writeError(w, http.StatusNotFound, "document not found")
-		return
-	case errors.Is(err, errForbidden):
-		writeError(w, http.StatusForbidden, "only the owner can manage access")
-		return
-	case errors.Is(err, errConflict):
-		writeError(w, http.StatusConflict, "this user already has access; change their role in the member list")
-		return
-	case err != nil:
-		internalError(w, err)
+	if writeApproveError(w, err) {
 		return
 	}
 	// A requester who was connected through the link gets the new role.
 	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
 	writeJSON(w, http.StatusOK, m)
+}
+
+// writeApproveError answers a failed approval and reports whether err was one.
+func writeApproveError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errNoRequest):
+		writeError(w, http.StatusNotFound, "no such request")
+	case errors.Is(err, errNotFound), isForeignKeyViolation(err):
+		writeError(w, http.StatusNotFound, "document not found")
+	case errors.Is(err, errForbidden):
+		writeError(w, http.StatusForbidden, "only the owner can manage access")
+	case errors.Is(err, errConflict):
+		writeError(w, http.StatusConflict, "this user already has access; change their role in the member list")
+	default:
+		internalError(w, err)
+	}
+	return true
 }
 
 // denyAccessRequest handles DELETE /api/documents/{id}/access-requests/{username}.
@@ -252,11 +257,11 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	switch {
-	case req.Username == "":
+	switch req.Username {
+	case "":
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
-	case req.Username == d.Owner:
+	case d.Owner:
 		writeError(w, http.StatusBadRequest, "you already own this document")
 		return
 	}

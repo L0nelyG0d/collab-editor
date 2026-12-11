@@ -1,67 +1,20 @@
-// Shapes from the REST API in _docs/plan.md.
+import type { components, operations } from './openapi.generated'
 
-export interface User {
-  id: number
-  username: string
-}
+type Schemas = components['schemas']
+type OptionalFields<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>
 
-export type Role = 'owner' | 'editor' | 'viewer'
+export type User = Schemas['User']
+export type Role = Schemas['Document']['role']
+export type LinkRole = NonNullable<Schemas['Document']['linkRole']>
+export type Credentials = operations['register']['requestBody']['content']['application/json']
 
-export interface DocumentInfo {
-  id: string
-  title: string
-  /** Username of the owner. */
-  owner: string
-  /** The caller's role on this document. */
-  role: Role
-  /** General access: null when restricted, else the role anyone signed in with the link gets. */
-  linkRole?: LinkRole | null
-  /** True when the caller's role comes from the link (not a member). */
-  viaLink?: boolean
-  /** ISO 8601 timestamp. */
-  createdAt: string
-  /** ISO 8601 timestamp. */
-  updatedAt: string
-  /** ISO 8601; set only in the owner's trash. */
-  trashedAt?: string | null
-}
+// Until #64 is resolved, preserve fields that existing frontend callers can omit.
+export type DocumentInfo = OptionalFields<Schemas['Document'], 'linkRole' | 'viaLink' | 'trashedAt'>
+export type Member = OptionalFields<Schemas['Member'], 'addedBy' | 'addedAt'>
 
-export type LinkRole = 'viewer' | 'editor'
-
-export interface Credentials {
-  username: string
-  password: string
-}
-
-export interface Member {
-  username: string
-  role: Role
-  /** Who added them (null for the owner, or when that account is gone). */
-  addedBy?: string | null
-  /** ISO 8601; null for the owner. */
-  addedAt?: string | null
-}
-
-export interface AccessRequest {
-  username: string
-  /** ISO 8601 timestamp. */
-  requestedAt: string
-}
-
-/** A role the owner can give: the owner role itself is not transferable. */
+export type AccessRequest = Schemas['AccessRequest']
 export type MemberRole = Exclude<Role, 'owner'>
+export type Version = Schemas['Version']
 
-/** A saved, named state of a document (without the state). */
-export interface Version {
-  id: number
-  name: string
-  /** Username of whoever saved it. */
-  author: string
-  /** ISO 8601 timestamp. */
-  createdAt: string
-}
-
-export interface VersionWithState extends Version {
-  /** A Yjs update holding the whole document at that moment. */
-  state: Uint8Array
-}
+/** Domain shape after decoding the base64 state from the wire response. */
+export type VersionWithState = Omit<Schemas['VersionState'], 'state'> & { state: Uint8Array }

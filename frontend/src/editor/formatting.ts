@@ -4,11 +4,6 @@
  * another client that is not on these lists renders as nothing.
  */
 
-export interface Choice {
-  id: string
-  label: string
-}
-
 /** Literata is the document face (DESIGN.md); the rest are bundled or web-safe. */
 export const FONT_FAMILIES = [
   { id: 'literata', label: 'Literata', css: "'Literata Variable', Georgia, serif" },
@@ -95,7 +90,7 @@ export function isAllowedHref(href: unknown): boolean {
   }
 }
 
-export type LinkCheck = { ok: true; url: string } | { ok: false; error: string }
+type LinkCheck = { ok: true; url: string } | { ok: false; error: string }
 
 const LINK_ERROR = 'Use a web address (https://…) or an email address (mailto:…).'
 

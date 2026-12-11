@@ -29,7 +29,7 @@ function useThreads(doc: Y.Doc): Thread[] {
 }
 
 /** Rendering stays fast even when someone floods the map with threads. */
-export const MAX_SHOWN_THREADS = 500
+const MAX_SHOWN_THREADS = 500
 
 interface Draft {
   threadId: string

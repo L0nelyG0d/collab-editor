@@ -640,38 +640,47 @@ func (c *syncConn) readLoop(ctx context.Context, rm *room) (websocket.StatusCode
 		if data[0] != msgCompact && len(data) > maxFrame {
 			return websocket.StatusMessageTooBig, "frame too large"
 		}
-		switch data[0] {
-		case msgUpdate:
-			if !c.canWrite {
-				return closeForbidden, "viewers cannot edit"
-			}
-			if len(data) < 6 {
-				return websocket.StatusProtocolError, "malformed UPDATE"
-			}
-			msgID := binary.BigEndian.Uint32(data[1:5])
-			update := data[5:]
-			rm.post(func() { rm.update(c, msgID, update) })
-		case msgAwareness:
-			if len(data) < 2 {
-				return websocket.StatusProtocolError, "malformed AWARENESS"
-			}
-			rm.post(func() {
-				if _, ok := rm.conns[c]; ok {
-					rm.broadcast(c, data)
-				}
-			})
-		case msgCompact:
-			if !c.canWrite {
-				return closeForbidden, "viewers cannot edit"
-			}
-			if len(data) < 10 {
-				return websocket.StatusProtocolError, "malformed COMPACT"
-			}
-			seq := int64(binary.BigEndian.Uint64(data[1:9]))
-			state := data[9:]
-			rm.post(func() { rm.compact(c, seq, state) })
-		default:
-			return websocket.StatusProtocolError, "unknown message type"
+		if code, reason := c.handleFrame(rm, data); code != 0 {
+			return code, reason
 		}
 	}
+}
+
+// handleFrame queues one client frame on the room; a non-zero code closes
+// the connection with that code and reason.
+func (c *syncConn) handleFrame(rm *room, data []byte) (websocket.StatusCode, string) {
+	switch data[0] {
+	case msgUpdate:
+		if !c.canWrite {
+			return closeForbidden, "viewers cannot edit"
+		}
+		if len(data) < 6 {
+			return websocket.StatusProtocolError, "malformed UPDATE"
+		}
+		msgID := binary.BigEndian.Uint32(data[1:5])
+		update := data[5:]
+		rm.post(func() { rm.update(c, msgID, update) })
+	case msgAwareness:
+		if len(data) < 2 {
+			return websocket.StatusProtocolError, "malformed AWARENESS"
+		}
+		rm.post(func() {
+			if _, ok := rm.conns[c]; ok {
+				rm.broadcast(c, data)
+			}
+		})
+	case msgCompact:
+		if !c.canWrite {
+			return closeForbidden, "viewers cannot edit"
+		}
+		if len(data) < 10 {
+			return websocket.StatusProtocolError, "malformed COMPACT"
+		}
+		seq := int64(binary.BigEndian.Uint64(data[1:9]))
+		state := data[9:]
+		rm.post(func() { rm.compact(c, seq, state) })
+	default:
+		return websocket.StatusProtocolError, "unknown message type"
+	}
+	return 0, ""
 }

@@ -81,6 +81,31 @@ type response struct {
 	Raw    []byte
 }
 
+// expect sends a request and fails the test unless it answers want.
+func (c *client) expect(method, path string, body any, want int) response {
+	c.t.Helper()
+	r := c.do(method, path, body)
+	if r.Code != want {
+		c.t.Fatalf("%s %s = %d, want %d: %s", method, path, r.Code, want, r.Raw)
+	}
+	return r
+}
+
+// expectBody sends a request and fails the test unless it answers code
+// (0: any code) with each field in want equal to the response's.
+func (c *client) expectBody(method, path string, body any, code int, want map[string]any) response {
+	c.t.Helper()
+	r := c.do(method, path, body)
+	ok := code == 0 || r.Code == code
+	for k, v := range want {
+		ok = ok && r.Body[k] == v
+	}
+	if !ok {
+		c.t.Fatalf("%s %s = %d %s, want %d with %v", method, path, r.Code, r.Raw, code, want)
+	}
+	return r
+}
+
 // do sends a request. body is JSON-encoded unless it is a string or nil;
 // a JSON body gets Content-Type application/json unless hdr overrides it.
 func (c *client) do(method, path string, body any, hdr ...string) response {
@@ -117,7 +142,7 @@ func (c *client) do(method, path string, body any, hdr ...string) response {
 	if err != nil {
 		c.t.Fatalf("%s %s: %v", method, path, err)
 	}
-	defer res.Body.Close()
+	defer res.Body.Close() //nolint:errcheck // response body is fully read below; close errors do not affect the test
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
 		c.t.Fatal(err)
