@@ -1,7 +1,7 @@
 """Lambda entry point: CloudWatch alarm (via SNS) → Telegram message.
 
-Every alarm is sent at once; for ALARM states the AI On-Call Responder then replies to that
-message with a read-only diagnostic packet, so a slow or failing diagnosis never delays the page.
+All alarms are paged first. For ALARM states, the AI On-Call Responder then replies to each
+successful page with a read-only diagnostic packet.
 
 Configuration (environment variables, set by infra/environments/prod/alerts.tf):
   SECRET_ID       Secrets Manager secret with JSON {"telegram_bot_token", "telegram_chat_id",
@@ -112,27 +112,28 @@ def handler(event, context=None, *, secret_loader=load_secret, sender=send_messa
         return {"sent": 0}
 
     secret = secret_loader(os.environ["SECRET_ID"])
-    sent = 0
+    token, chat_id = secret["telegram_bot_token"], str(secret["telegram_chat_id"])
+    pages = []
     failures = []
     for alarm in alarms:
         text = format_alarm(alarm, environment)
-        token, chat_id = secret["telegram_bot_token"], str(secret["telegram_chat_id"])
         try:
             message_id = sender(token, chat_id, text)
-            sent += 1
+            pages.append((alarm, message_id))
             logger.info(json.dumps({"msg": "alert sent", "alarm": alarm.name, "state": alarm.state}))
         except TelegramError as error:
             failures.append(alarm.name)
             logger.error(json.dumps({"msg": "alert not sent", "alarm": alarm.name, "error": str(error)}))
-            continue
+
+    for alarm, message_id in pages:
         if alarm.state != "ALARM" or os.environ.get("DIAGNOSIS", "on") == "off":
             continue
         # Once the page is out, nothing below may fail the invocation or run past the timeout:
         # either would make Lambda retry the event and page everyone a second time.
-        if _remaining_seconds(context) < _DIAGNOSIS_BUDGET + _REPLY_BUDGET:
-            logger.warning(json.dumps({"msg": "diagnosis skipped: not enough time left", "alarm": alarm.name}))
-            continue
         try:
+            if _remaining_seconds(context) < _DIAGNOSIS_BUDGET + _REPLY_BUDGET:
+                logger.warning(json.dumps({"msg": "diagnosis skipped: not enough time left", "alarm": alarm.name}))
+                continue
             text = packet(alarm, secret)
             if _remaining_seconds(context) < _REPLY_BUDGET:
                 logger.warning(json.dumps({"msg": "diagnosis reply skipped: not enough time left", "alarm": alarm.name}))
@@ -145,4 +146,4 @@ def handler(event, context=None, *, secret_loader=load_secret, sender=send_messa
     if failures:
         # Failing the invocation lets Lambda retry the asynchronous SNS delivery.
         raise TelegramError(f"{len(failures)} alert(s) not sent: {', '.join(failures)}")
-    return {"sent": sent}
+    return {"sent": len(pages)}
