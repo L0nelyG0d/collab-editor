@@ -44,19 +44,34 @@ export function useCollabSession(
     const copy = localStore.open(userId, docId, doc)
     const provider = new CollabProvider({ url: documentSocketUrl(docId), doc, readOnly, createSocket })
     // Log out deletes local copies, also of documents that are closed by then:
-    // note which ones hold edits the server lacks. The note is cleared only
-    // once the stored copy is in the Y.Doc and the server has all of it:
-    // before the first sync, before the copy has loaded, or if it failed to
-    // load, nothing is known, so an earlier note stays.
+    // note which ones hold edits the server lacks. The note is set as soon as
+    // an edit is unacked, and cleared only when the server has every edit:
+    // - the last SYNC_DONE ran while editable (it sends all the server lacks)
+    //   and the session has not been read-only since: a viewer's provider
+    //   ignores local edits, so it never gets them acknowledged (#95);
+    // - nothing is pending;
+    // - the stored copy is in the Y.Doc (#87). If it has not loaded (it may
+    //   never load when IndexedDB fails), only a note this session set is
+    //   cleared, and only when there was none at the start: the device then
+    //   held no edits the server lacks (#96).
+    const notedAtStart = offlineProfile.isUnsynced(userId, docId)
     let loaded = false
+    let offered = false
     let noted: boolean | null = null
+    const mayClear = () => provider.isSynced && offered && (loaded || (!notedAtStart && noted === true))
     const noteUnsynced = () => {
+      if (provider.isReadOnly) offered = false
       const unsynced = provider.hasUnsavedChanges
-      if (unsynced === noted || (!unsynced && !(loaded && provider.isSynced))) return
+      if (unsynced === noted || (!unsynced && !mayClear())) return
       noted = unsynced
       offlineProfile.setUnsynced(userId, docId, unsynced)
     }
+    const onSynced = () => {
+      offered = !provider.isReadOnly
+      noteUnsynced()
+    }
     provider.on('status', noteUnsynced)
+    provider.on('synced', onSynced)
     setSession({ doc, provider })
     const settle = () => {
       // An empty document has a one-byte state vector.
@@ -75,6 +90,7 @@ export function useCollabSession(
       if (!alive) return
       alive = false
       provider.off('status', noteUnsynced)
+      provider.off('synced', onSynced)
       provider.destroy()
       copy.destroy()
       doc.destroy()

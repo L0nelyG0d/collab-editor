@@ -45,6 +45,8 @@ export const offlineProfile = {
     if (unsynced) localStorage.setItem(unsyncedKey(userId, docId), '1')
     else localStorage.removeItem(unsyncedKey(userId, docId))
   },
+  /** Whether this user's document is noted as holding edits the server has not acked. */
+  isUnsynced: (userId: number, docId: string) => localStorage.getItem(unsyncedKey(userId, docId)) !== null,
   /** Whether anyone has unsynced edits on this device (log out clears every local copy), and the titles of this user's. */
   unsynced(userId: number): { any: boolean; titles: string[] } {
     const keys = Object.keys(localStorage).filter((k) => k.startsWith(UNSYNCED))
