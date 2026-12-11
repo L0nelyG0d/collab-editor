@@ -153,50 +153,82 @@ export function DashboardPage() {
             </div>
           )}
 
-          {list.status === 'ready' && list.docs.length === 0 && list.query && (
-            <div className="dashboard__empty">
-              <p>No documents match “{list.query}”.</p>
-              <button type="button" className="button" onClick={clearSearch}>
-                Clear search
-              </button>
-            </div>
-          )}
-
-          {list.status === 'ready' && list.docs.length === 0 && !list.query && !creating && (
-            <div className="dashboard__empty">
-              <p>No documents yet. Start the first one and invite people to write in it with you.</p>
-              <button type="button" className="button button--primary" onClick={() => setCreating(true)}>
-                New document
-              </button>
-            </div>
-          )}
-
-          {list.status === 'ready' && list.docs.length > 0 && (
-            <table className="doc-table">
-              <caption className="visually-hidden">
-                {list.query ? `Documents matching “${list.query}”` : 'Your documents'}, most recently edited first
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Title</th>
-                  <th scope="col">Owner</th>
-                  <th scope="col">Your role</th>
-                  <th scope="col">Last edit</th>
-                  <th scope="col">
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {list.docs.map((doc) => (
-                  <DocumentRow key={doc.id} doc={doc} onRenamed={replaceDoc} onDeleted={removeDoc} />
-                ))}
-              </tbody>
-            </table>
+          {list.status === 'ready' && (
+            <ReadyList
+              list={list}
+              creating={creating}
+              onClearSearch={clearSearch}
+              onCreate={() => setCreating(true)}
+              onRenamed={replaceDoc}
+              onDeleted={removeDoc}
+            />
           )}
         </div>
       </main>
     </div>
+  )
+}
+
+/** The loaded list: a table, or what to do when it is empty. */
+function ReadyList({
+  list,
+  creating,
+  onClearSearch,
+  onCreate,
+  onRenamed,
+  onDeleted,
+}: {
+  list: Extract<ListState, { status: 'ready' }>
+  creating: boolean
+  onClearSearch: () => void
+  onCreate: () => void
+  onRenamed: (doc: DocumentInfo) => void
+  onDeleted: (doc: DocumentInfo) => void
+}) {
+  return (
+    <>
+      {list.docs.length === 0 && list.query && (
+        <div className="dashboard__empty">
+          <p>No documents match “{list.query}”.</p>
+          <button type="button" className="button" onClick={onClearSearch}>
+            Clear search
+          </button>
+        </div>
+      )}
+
+      {list.docs.length === 0 && !list.query && !creating && (
+        <div className="dashboard__empty">
+          <p>No documents yet. Start the first one and invite people to write in it with you.</p>
+          <button type="button" className="button button--primary" onClick={onCreate}>
+            New document
+          </button>
+        </div>
+      )}
+
+      {list.docs.length > 0 && (
+        <table className="doc-table">
+          <caption className="visually-hidden">
+            {list.query ? `Documents matching “${list.query}”` : 'Your documents'}, most recently edited first
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Title</th>
+              <th scope="col">Owner</th>
+              <th scope="col">Your role</th>
+              <th scope="col">Last edit</th>
+              <th scope="col">
+                <span className="visually-hidden">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.docs.map((doc) => (
+              <DocumentRow key={doc.id} doc={doc} onRenamed={onRenamed} onDeleted={onDeleted} />
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
   )
 }
 
