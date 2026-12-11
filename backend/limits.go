@@ -96,6 +96,29 @@ func lockUsage(ctx context.Context, tx pgx.Tx, userID int64) (documents int, byt
 	return documents, bytes, err
 }
 
+var (
+	// errStorageFull: a live write does not fit the owner's storage.
+	errStorageFull = errors.New("storage full")
+	// errOwnerChanged: the document changed owner after its owner was locked.
+	errOwnerChanged = errors.New("owner changed")
+)
+
+// lockDocumentOwner locks the account of document docID's owner like
+// lockUsage and returns the owner and the bytes stored for them. A transfer
+// may commit between the two steps; callers compare the owner they then read
+// under the document's row lock.
+func lockDocumentOwner(ctx context.Context, tx pgx.Tx, docID string) (owner, bytes int64, err error) {
+	err = tx.QueryRow(ctx, "SELECT owner_id FROM documents WHERE id = $1::uuid", docID).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, errNotFound
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	_, bytes, err = lockUsage(ctx, tx, owner)
+	return owner, bytes, err
+}
+
 // documentBytesSQL is the size of document $1 without its versions.
 const documentBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0)
 	+ (SELECT COALESCE(sum(octet_length(data)), 0) FROM doc_updates WHERE doc_id = d.id)
