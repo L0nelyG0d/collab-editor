@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -94,34 +95,7 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	u := userFrom(r.Context())
 	v := versionJSON{Name: name, Author: u.Username}
-	// The role is checked inside the INSERT, so a caller demoted since the
-	// check above cannot still save.
-	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
-		var ownerID int64
-		if err := tx.QueryRow(r.Context(), "SELECT owner_id FROM documents WHERE id = $1::uuid", d.ID).Scan(&ownerID); err != nil {
-			return err
-		}
-		_, used, err := lockUsage(r.Context(), tx, ownerID)
-		if err != nil {
-			return err
-		}
-		var count int
-		if err := tx.QueryRow(r.Context(), "SELECT count(*) FROM doc_versions WHERE doc_id = $1::uuid", d.ID).Scan(&count); err != nil {
-			return err
-		}
-		if count >= s.Limits.VersionsPerDocument {
-			return s.Limits.versionsError()
-		}
-		if used+int64(len(req.State)) > s.Limits.StoragePerUser {
-			return s.Limits.storageError()
-		}
-		return tx.QueryRow(r.Context(), `
-		INSERT INTO doc_versions (doc_id, name, state, author_id)
-		SELECT d.id, $2, $3, $4 FROM documents d
-		WHERE d.id = $1::uuid AND d.trashed_at IS NULL AND (d.owner_id = $4 OR d.link_role = 'editor' OR EXISTS (
-			SELECT 1 FROM doc_members WHERE doc_id = d.id AND user_id = $4 AND role = 'editor'))
-		RETURNING id, created_at`, d.ID, name, req.State, u.ID).Scan(&v.ID, &v.CreatedAt)
-	})
+	err := s.insertVersion(r.Context(), d.ID, u.ID, req.State, &v)
 	if writeLimitError(w, err) {
 		return
 	}
@@ -138,6 +112,39 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, v)
+}
+
+// insertVersion stores state as version v of document docID, saved by user,
+// within the owner's limits, and fills in v's ID and CreatedAt. The role is
+// checked inside the INSERT, so a caller demoted since the handler's check
+// cannot still save: pgx.ErrNoRows then.
+func (s *Server) insertVersion(ctx context.Context, docID string, user int64, state []byte, v *versionJSON) error {
+	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		var ownerID int64
+		if err := tx.QueryRow(ctx, "SELECT owner_id FROM documents WHERE id = $1::uuid", docID).Scan(&ownerID); err != nil {
+			return err
+		}
+		_, used, err := lockUsage(ctx, tx, ownerID)
+		if err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM doc_versions WHERE doc_id = $1::uuid", docID).Scan(&count); err != nil {
+			return err
+		}
+		if count >= s.Limits.VersionsPerDocument {
+			return s.Limits.versionsError()
+		}
+		if used+int64(len(state)) > s.Limits.StoragePerUser {
+			return s.Limits.storageError()
+		}
+		return tx.QueryRow(ctx, `
+		INSERT INTO doc_versions (doc_id, name, state, author_id)
+		SELECT d.id, $2, $3, $4 FROM documents d
+		WHERE d.id = $1::uuid AND d.trashed_at IS NULL AND (d.owner_id = $4 OR d.link_role = 'editor' OR EXISTS (
+			SELECT 1 FROM doc_members WHERE doc_id = d.id AND user_id = $4 AND role = 'editor'))
+		RETURNING id, created_at`, docID, v.Name, state, user).Scan(&v.ID, &v.CreatedAt)
+	})
 }
 
 // getVersion handles GET /api/documents/{id}/versions/{versionId}: any
