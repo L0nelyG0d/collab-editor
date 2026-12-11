@@ -1,6 +1,9 @@
-# Production outage and SLO alerts to Telegram (course §2.4, §3.5).
+# Production outage and SLO alerts to Telegram (course §2.4, §3.5) and the
+# AI On-Call Responder that replies to each alert with a diagnostic packet.
 #
 #   ALB metrics → CloudWatch alarms → SNS → Lambda (infra/lambda/oncall) → Telegram
+#                                             └─ read-only: ALB metrics, public GitHub
+#                                                commits/deploys, optional Gemini summary
 #
 # Dev has no public Ingress (values-dev.yaml), so the ALB carries production
 # traffic only and these alarms describe production.
@@ -28,6 +31,18 @@ variable "alert_latency_p95_seconds" {
   default     = 1
 }
 
+variable "oncall_github_repo" {
+  description = "Public repository whose recent commits and deploy runs the responder reads (unauthenticated, read-only)."
+  type        = string
+  default     = "L0nelyG0d/collab-editor"
+}
+
+variable "oncall_gemini_model" {
+  description = "Gemini model for the AI summary; used only when the secret has gemini_api_key."
+  type        = string
+  default     = "gemini-flash-latest"
+}
+
 locals {
   oncall_name = "${local.name}-oncall"
   alb_dimensions = {
@@ -47,7 +62,7 @@ resource "aws_sns_topic" "alerts" {
 
 resource "aws_secretsmanager_secret" "oncall" {
   name                    = "${var.project}-${var.environment}/oncall"
-  description             = "Telegram alert bot: JSON {\"telegram_bot_token\", \"telegram_chat_id\"}. Value set out of band, see _docs/alerts.md."
+  description             = "On-call: JSON {\"telegram_bot_token\", \"telegram_chat_id\", optional \"gemini_api_key\"}. Value set out of band, see _docs/alerts.md."
   recovery_window_in_days = 7
 }
 
@@ -95,27 +110,38 @@ resource "aws_iam_role_policy" "oncall" {
         Action   = "secretsmanager:GetSecretValue"
         Resource = aws_secretsmanager_secret.oncall.arn
       },
+      {
+        # Read-only: GetMetricData has no resource-level permissions, hence "*".
+        Sid      = "ReadMetricsForDiagnosis"
+        Effect   = "Allow"
+        Action   = "cloudwatch:GetMetricData"
+        Resource = "*"
+      },
     ]
   })
 }
 
-# timeout: worst case for the page is the secret read (2 × 8 s) plus 3 Telegram
-# attempts (3 × 5 s + backoff).
+# timeout: the page needs at most ~35 s (secret read 2 × 8 s, 3 Telegram attempts);
+# the handler starts the diagnosis only with 77 s left (evidence + Gemini ≤ 55 s, reply ≤ 22 s).
 resource "aws_lambda_function" "oncall" {
   function_name    = local.oncall_name
-  description      = "Posts CloudWatch alarms for ${local.name} to Telegram"
+  description      = "Posts CloudWatch alarms for ${local.name} to Telegram with a read-only diagnosis"
   role             = aws_iam_role.oncall.arn
   runtime          = "python3.13"
   handler          = "handler.handler"
   filename         = data.archive_file.oncall.output_path
   source_code_hash = data.archive_file.oncall.output_base64sha256
-  timeout          = 45
+  timeout          = 120
   memory_size      = 128
 
   environment {
     variables = {
-      SECRET_ID   = aws_secretsmanager_secret.oncall.arn
-      ENVIRONMENT = var.environment
+      SECRET_ID              = aws_secretsmanager_secret.oncall.arn
+      ENVIRONMENT            = var.environment
+      ALB_DIMENSION          = aws_lb.main.arn_suffix
+      TARGET_GROUP_DIMENSION = aws_lb_target_group.nginx.arn_suffix
+      GITHUB_REPO            = var.oncall_github_repo
+      GEMINI_MODEL           = var.oncall_gemini_model
     }
   }
 
