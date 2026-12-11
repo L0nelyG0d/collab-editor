@@ -142,7 +142,7 @@ func (c *client) do(method, path string, body any, hdr ...string) response {
 	if err != nil {
 		c.t.Fatalf("%s %s: %v", method, path, err)
 	}
-	defer res.Body.Close()
+	defer res.Body.Close() //nolint:errcheck // response body is fully read below; close errors do not affect the test
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
 		c.t.Fatal(err)
