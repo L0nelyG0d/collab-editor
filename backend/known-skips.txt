@@ -17,6 +17,7 @@ TestSessionExpiresAfterSevenDays
 TestSecureCookie
 TestLoginLimitPerIPv6Prefix
 TestLoginLimitPerUsernameAcrossAddresses
+TestRunLimitsEachClientBehindTrustedProxy
 TestSlowRequestBodyTimesOut
 TestDocumentsRequireAuth
 TestCreateDocument
