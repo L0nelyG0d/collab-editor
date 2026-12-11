@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -72,6 +74,11 @@ func TestConfigFromEnv(t *testing.T) {
 			config{Port: "9000", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: false}, false},
 		{"production keeps Secure", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "APP_ENV": "production"},
 			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true}, false},
+		{"trusted proxies", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "TRUSTED_PROXIES": "10.42.0.0/16, fd00::/8"},
+			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true,
+				TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("fd00::/8")}}, false},
+		{"trusted proxy without a prefix length", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "TRUSTED_PROXIES": "10.42.0.1"}, config{}, true},
+		{"trusting everyone is refused", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "TRUSTED_PROXIES": "0.0.0.0/0"}, config{}, true},
 		{"database url required", map[string]string{"JWT_SECRET": secret32}, config{}, true},
 		{"jwt secret required", map[string]string{"DATABASE_URL": "postgres://x"}, config{}, true},
 		{"jwt secret too short", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32[:31]}, config{}, true},
@@ -83,7 +90,7 @@ func TestConfigFromEnv(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
-			if !tt.wantErr && got != tt.want {
+			if !tt.wantErr && !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("config = %+v, want %+v", got, tt.want)
 			}
 		})

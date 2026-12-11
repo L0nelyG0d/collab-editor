@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestClientIP(t *testing.T) {
 	for _, tt := range tests {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = tt.remote
-		if got := clientIP(r); got != tt.want {
+		if got := clientIP(r, nil); got != tt.want {
 			t.Errorf("clientIP(%q) = %q, want %q", tt.remote, got, tt.want)
 		}
 	}
@@ -86,6 +87,74 @@ func loginAs(h http.Handler, remote, username, password string, cookies ...*http
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestClientIPBehindProxies(t *testing.T) {
+	t.Parallel()
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("fd00:42::/32")}
+	const proxy = "10.42.1.5:4000"
+	tests := []struct {
+		name, remote string
+		xff          []string
+		want         string
+	}{
+		{"one proxy", proxy, []string{"192.0.2.7"}, "192.0.2.7"},
+		{"load balancer and ingress", proxy, []string{"192.0.2.7, 10.42.0.9"}, "192.0.2.7"},
+		{"entries sent by the caller are ignored", proxy, []string{"198.51.100.1, 10.42.0.1, 192.0.2.7, 10.42.0.9"}, "192.0.2.7"},
+		{"several header lines are one list", proxy, []string{"198.51.100.1", "192.0.2.7", "10.42.0.9"}, "192.0.2.7"},
+		{"garbage from the caller is not reached", proxy, []string{"evil,, 192.0.2.7"}, "192.0.2.7"},
+		{"garbage next to the proxy", proxy, []string{"192.0.2.7, evil"}, "10.42.1.5"},
+		{"no header", proxy, nil, "10.42.1.5"},
+		{"only proxies", proxy, []string{"10.42.0.9"}, "10.42.0.9"},
+		{"IPv6 client by /64", proxy, []string{"2001:db8:1:2::9"}, "2001:db8:1:2::/64"},
+		{"IPv4-mapped peer and client", "[::ffff:10.42.1.5]:4000", []string{"::ffff:192.0.2.7"}, "192.0.2.7"},
+		{"untrusted peer cannot name a client", "203.0.113.4:4000", []string{"192.0.2.7"}, "203.0.113.4"},
+		{"IPv6 proxies", "[fd00:42::5]:4000", []string{"198.51.100.1, 192.0.2.7, fd00:42::9"}, "192.0.2.7"},
+		{"IPv6 client behind IPv6 proxies", "[fd00:42::5]:4000", []string{"2001:db8:1:2::9, fd00:42::9"}, "2001:db8:1:2::/64"},
+		{"untrusted IPv6 peer cannot name a client", "[2001:db8:9::1]:4000", []string{"192.0.2.7"}, "2001:db8:9::/64"},
+		{"hop with a port is not an address", proxy, []string{"192.0.2.7:5555"}, "10.42.1.5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest("GET", "/", nil)
+			r.RemoteAddr = tt.remote
+			r.Header["X-Forwarded-For"] = tt.xff
+			if got := clientIP(r, trusted); got != tt.want {
+				t.Errorf("clientIP = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// Behind a trusted proxy one client that uses up its attempts does not block
+// the others, and cannot escape its limit by sending its own header.
+func TestRegisterLimitPerClientBehindProxy(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16")}
+	h := env.srv.Handler()
+	// An invalid body still counts as an attempt and creates no account.
+	attempt := func(xff string) int {
+		req := httptest.NewRequest("POST", "/api/register", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", xff)
+		req.RemoteAddr = "10.42.1.5:4000"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i := range registerPerIP {
+		if code := attempt(fmt.Sprintf("198.51.100.%d, 192.0.2.7", i)); code != http.StatusBadRequest {
+			t.Fatalf("attempt %d = %d, want 400", i+1, code)
+		}
+	}
+	if code := attempt("198.51.100.200, 192.0.2.7"); code != http.StatusTooManyRequests {
+		t.Fatalf("attempt over the limit = %d, want 429", code)
+	}
+	if code := attempt("192.0.2.8"); code != http.StatusBadRequest {
+		t.Fatalf("another client = %d, want 400", code)
+	}
 }
 
 func TestLoginLimitPerIPv6Prefix(t *testing.T) {
