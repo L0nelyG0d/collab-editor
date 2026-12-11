@@ -12,7 +12,7 @@ import './DashboardPage.css'
 type ListState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; docs: DocumentInfo[]; query: string }
 
 /** Wait this long after the last keystroke before searching. */
-export const SEARCH_DELAY_MS = 250
+const SEARCH_DELAY_MS = 250
 
 const ROLE_LABEL: Record<Role, string> = { owner: 'Owner', editor: 'Editor', viewer: 'Viewer' }
 

@@ -19,7 +19,7 @@ export function validatePassword(password: string): string | null {
   return null
 }
 
-export const TITLE_MAX = 200
+const TITLE_MAX = 200
 
 export function validateTitle(title: string): string | null {
   const trimmed = title.trim()
