@@ -74,13 +74,13 @@ func (l limits) storageError() error {
 	return limitError(fmt.Sprintf("the owner's storage of %d MB is full; documents must be deleted for good to make room", l.StoragePerUser>>20))
 }
 
-// storedBytesSQL is the number of bytes stored for the owner given by the SQL
-// expression owner. octet_length reads only the size, not the content.
-func storedBytesSQL(owner string) string {
-	return `((SELECT COALESCE(sum(octet_length(snapshot)), 0) FROM documents WHERE owner_id = ` + owner + `)
-		+ (SELECT COALESCE(sum(octet_length(x.data)), 0) FROM doc_updates x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = ` + owner + `)
-		+ (SELECT COALESCE(sum(octet_length(x.state)), 0) FROM doc_versions x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = ` + owner + `))`
-}
+// usageSQL counts the documents of user $1 and the bytes stored for them:
+// snapshots, update log and versions. octet_length reads only the size, not
+// the content. A fixed query: the user is always a bound argument.
+const usageSQL = `SELECT (SELECT count(*) FROM documents WHERE owner_id = $1),
+	(SELECT COALESCE(sum(octet_length(snapshot)), 0) FROM documents WHERE owner_id = $1)
+	+ (SELECT COALESCE(sum(octet_length(x.data)), 0) FROM doc_updates x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = $1)
+	+ (SELECT COALESCE(sum(octet_length(x.state)), 0) FROM doc_versions x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = $1)`
 
 // lockUsage locks userID's account against other limited writes until tx ends
 // and returns what it holds. tx must be READ COMMITTED: the counts then see
@@ -91,8 +91,7 @@ func lockUsage(ctx context.Context, tx pgx.Tx, userID int64) (documents int, byt
 	if _, err = tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", userID); err != nil {
 		return 0, 0, err
 	}
-	err = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM documents WHERE owner_id = $1), `+storedBytesSQL("$1"), userID).
-		Scan(&documents, &bytes)
+	err = tx.QueryRow(ctx, usageSQL, userID).Scan(&documents, &bytes)
 	return documents, bytes, err
 }
 
