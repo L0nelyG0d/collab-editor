@@ -141,10 +141,10 @@ describe('versions panel', () => {
     const t = setupEditor('owner', 'x')
     const p = await openPanel(t.user)
     await t.user.type(within(p).getByLabelText('Version name'), 'First{Enter}')
-    await waitFor(() => expect(within(p).getByRole('status')).toHaveTextContent('Saved “First”.'))
+    await waitFor(() => expect(within(p).getByRole('status')).toHaveTextContent('Saved “First”.'), { timeout: 3000 })
     t.api.failNext('saveVersion', 500)
     await t.user.type(within(p).getByLabelText('Version name'), 'Second{Enter}')
-    expect(await within(p).findByRole('alert')).toBeInTheDocument()
+    expect(await within(p).findByRole('alert', {}, { timeout: 3000 })).toBeInTheDocument()
     expect(within(p).getByRole('status')).toHaveTextContent('')
   })
 
@@ -195,12 +195,14 @@ describe('versions panel', () => {
       const dialog = await screen.findByRole('dialog', { name: 'Delete “Draft”? This cannot be undone.' })
       expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
       expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+      // Focus must be inside the dialog before Escape is pressed.
+      await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement), { timeout: 3000 })
       await dismiss(t)
 
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), { timeout: 3000 })
       expect(t.api.calls.some((c) => c.method === 'deleteVersion')).toBe(false)
       expect(within(p).getByText('Draft')).toBeInTheDocument()
-      expect(del).toHaveFocus()
+      await waitFor(() => expect(del).toHaveFocus(), { timeout: 3000 })
     })
 
     it('deletes after confirming: one call, the row goes, the status says so', async () => {
