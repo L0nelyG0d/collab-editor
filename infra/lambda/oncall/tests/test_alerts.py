@@ -196,15 +196,20 @@ class HandlerTest(unittest.TestCase):
     def secret(self, _secret_id):
         return {"telegram_bot_token": TOKEN, "telegram_chat_id": -100123}
 
-    def sender(self, token, chat_id, text):
-        self.sent.append((token, chat_id, text))
+    def sender(self, token, chat_id, text, reply_to=None):
+        self.sent.append((token, chat_id, text, reply_to))
+        return len(self.sent)
 
     def test_each_alarm_is_sent(self):
-        result = handler_module.handler(
-            sns_event(fixture("alarm.json"), fixture("ok.json")), secret_loader=self.secret, sender=self.sender
-        )
+        os.environ["DIAGNOSIS"] = "off"
+        try:
+            result = handler_module.handler(
+                sns_event(fixture("alarm.json"), fixture("ok.json")), secret_loader=self.secret, sender=self.sender
+            )
+        finally:
+            del os.environ["DIAGNOSIS"]
         self.assertEqual(result, {"sent": 2})
-        self.assertEqual([chat for _, chat, _ in self.sent], ["-100123", "-100123"])
+        self.assertEqual([sent[1] for sent in self.sent], ["-100123", "-100123"])
         self.assertIn("ALERT", self.sent[0][2])
         self.assertIn("RECOVERED", self.sent[1][2])
 
@@ -215,7 +220,7 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(handler_module.handler({"Records": []}, secret_loader=fail, sender=self.sender), {"sent": 0})
 
     def test_failed_send_fails_the_invocation_so_lambda_retries(self):
-        def broken(token, chat_id, text):
+        def broken(token, chat_id, text, reply_to=None):
             raise telegram.TelegramError("Telegram HTTP 400: chat not found")
 
         with self.assertLogs(level="ERROR") as logs, self.assertRaises(telegram.TelegramError):
