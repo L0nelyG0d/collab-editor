@@ -123,8 +123,19 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(found.errors, [])
         ids = [query["Id"] for query in cloudwatch.request["MetricDataQueries"]]
         self.assertEqual(ids, ["requests", "target5xx", "elb5xx", "p95", "healthy", "unhealthy"])
+        self.assertEqual(cloudwatch.request["StartTime"], datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc))
+        self.assertEqual(cloudwatch.request["EndTime"], ALARM_TIME)
         self.assertEqual((cloudwatch.request["EndTime"] - cloudwatch.request["StartTime"]).total_seconds(), 900)
         self.assertTrue(all(url.startswith("https://api.github.com/repos/L0nelyG0d/collab-editor/") for url in calls))
+
+    def test_metrics_window_aligns_fractional_alarm_time_to_whole_minutes(self):
+        alarm_time = evidence.parse_time("2026-12-10T20:15:37.123+0000")
+        cloudwatch = FakeCloudWatch({})
+
+        evidence.alb_metrics(alarm_time, CONFIG, cloudwatch)
+
+        self.assertEqual(cloudwatch.request["StartTime"], datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc))
+        self.assertEqual(cloudwatch.request["EndTime"], ALARM_TIME)
 
     def test_a_failing_source_is_recorded_and_the_rest_still_works(self):
         class Broken:
