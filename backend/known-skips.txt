@@ -70,6 +70,8 @@ TestTrash
 TestPurgeTrash
 TestSocketFollowsMembershipAfterLinkChange
 TestAccessRequestsDoNotOutliveAccess
+TestOverlappingServersCompactionKeepsUpdates
+TestOverlappingServersResync
 TestSchemaMatchesPlan
 TestStorageLimitAcrossRooms
 TestStorageLimitConcurrentRooms
