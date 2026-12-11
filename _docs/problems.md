@@ -19,7 +19,6 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
-| P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | in review | `issue-43-delete-versions` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 
 ## Details
@@ -58,11 +57,6 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Done:** the limits through environment variables and Helm values, 200 MB per owner as the proposed total, live edits included.
 - **Left:** QA and review. The user confirmed 200 MB for now. The number of accounts is not limited, so many accounts together can still fill the database.
 
-### P-10 Saved versions cannot be deleted
-- **Where:** `backend/versions.go` has no delete; `restore` in `frontend/src/pages/EditorPage.tsx` saves a version first
-- **Now:** after #33 the message suggests making a copy, which starts without versions.
-- **Left:** everything in #43. Start only after #33 is merged and the user resumes it.
-
 ### P-09 Docs behind the code
 - README says the AWS architecture is pending and leaves out link access, trash and the toolbar. `questions.md` Q1 also says pending. `_docs/deploy.md` is in PR #42. `plan.md` names the accent `#2563eb`, `DESIGN.md` `#2142C4`.
 - **Left:** README and `plan.md` in #16.
@@ -75,3 +69,4 @@ Move the row here with the merge commit; delete it after the next full check.
 |---|---|---|---|
 | P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
 | P-08 | Members can forge cursor and comment names, or store broken Yjs data | #46 | #46, decision 2026-12-11 |
+| P-10 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | PR #103, `967df52`: owner deletes any version, an editor their own; follow-up flakiness in #111 |
