@@ -26,7 +26,7 @@ import type { DocumentInfo } from '../services/types'
 import './EditorPage.css'
 
 /** Dashboard notice after leaving a document we can no longer open. */
-export interface LeaveNotice {
+interface LeaveNotice {
   notice: string
 }
 

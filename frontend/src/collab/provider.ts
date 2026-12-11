@@ -71,7 +71,7 @@ export interface CollabProviderOptions {
 }
 
 // A type alias (not an interface) so it satisfies ObservableV2's indexable constraint.
-export type CollabProviderEvents = {
+type CollabProviderEvents = {
   status: (status: SyncStatus) => void
   /** The first SYNC_DONE of each connection, after the offline diff was sent. */
   synced: () => void
