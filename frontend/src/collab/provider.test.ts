@@ -280,6 +280,7 @@ describe('CollabProvider: close codes and reconnect', () => {
     [4403, 'forbidden'],
     [4404, 'deleted'],
     [1009, 'too-large'],
+    [4422, 'storage-full'],
     [1002, 'protocol-error'],
   ])('close %i stops with %s and does not reconnect', (code, reason) => {
     const { sockets, timers, stopped, provider } = setup()

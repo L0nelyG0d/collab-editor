@@ -1,0 +1,30 @@
+{
+  "AlarmName": "collab-editor-prod-5xx-rate",
+  "AlarmDescription": "More than 5% of production requests failed with 5xx (2 of 3 minutes).",
+  "AWSAccountId": "111122223333",
+  "AlarmConfigurationUpdatedTimestamp": "2026-12-10T19:00:00.000+0000",
+  "NewStateValue": "OK",
+  "NewStateReason": "Threshold Crossed: 3 out of the last 3 datapoints [0.0 (10/12/26 20:21:00)] were not greater than the threshold (5.0).",
+  "StateChangeTime": "2026-12-10T20:22:00.456+0000",
+  "Region": "Asia Pacific (Sydney)",
+  "AlarmArn": "arn:aws:cloudwatch:ap-southeast-2:111122223333:alarm:collab-editor-prod-5xx-rate",
+  "OldStateValue": "ALARM",
+  "OKActions": [],
+  "AlarmActions": [],
+  "InsufficientDataActions": [],
+  "Trigger": {
+    "Period": 60,
+    "EvaluationPeriods": 3,
+    "DatapointsToAlarm": 2,
+    "ComparisonOperator": "GreaterThanThreshold",
+    "Threshold": 5.0,
+    "TreatMissingData": "notBreaching",
+    "Metrics": [
+      {
+        "Id": "rate",
+        "Expression": "IF(requests >= 20, 100 * (FILL(target5xx, 0) + FILL(elb5xx, 0)) / requests, 0)",
+        "ReturnData": true
+      }
+    ]
+  }
+}

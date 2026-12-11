@@ -17,13 +17,17 @@ Git
 - One branch per issue: `issue-<N>-<short-slug>`, created from an up-to-date `main`. The engineer commits only on that branch; QA checks that same branch; the code reviewer reviews it after QA PASS and is the only role that merges it into `main` (see `_docs/process.md`). Nobody commits to `main` directly except the code reviewer's merges and doc-only housekeeping
 - Small, regular commits that each leave the tests passing
 - Short imperative messages that reference the issue (`Refs #4`); `Closes #4` on the last commit of the issue
-- Only the code reviewer pushes, and only `main` right after merging an approved issue (delete this delegation if you want to approve every push). No other role pushes; never force-push
+- Push your issue branch regularly, and always before a limit or the end of a session (`_docs/process.md`, Handoff Protocol, mandatory). Only the code reviewer pushes `main`, right after merging an approved issue (delete this delegation if you want to approve every push). Never force-push
 
 Documents - look these up when relevant, don't load them all up front
 
 - `_docs/process.md` - how work is organized: roles and the task lifecycle. Read before starting or closing any task
+- `_docs/problems.md` - real problems: priority, status, who holds them, what is left. Read the newest copy before starting, update it when something changes
 - `_docs/plan.md` - what the app does: features, endpoints, tables, rules
+- `_docs/architecture-map.md` - which file does what and where a change goes. Read it instead of scanning the repository
+- `_docs/e2e.md` - how a request, an edit and a deploy pass through all layers
 - `_docs/tasks.md` - the backlog, one task per GitHub issue
+- `_docs/updates.md` - proposals: course requirements not met yet and optional improvements. Nothing in it starts without approval
 - `_docs/testing-guidelines.md` - read before writing tests
 - `_docs/DESIGN.md` - read before anything touching the UI
 - `_docs/rules.md` - deploy, infra and cloud rules (AWS). Read before any deploy, infra or ops task

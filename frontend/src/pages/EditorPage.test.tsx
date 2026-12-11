@@ -208,6 +208,19 @@ describe('editor page', () => {
     expect(screen.getByText('You no longer have access to “Launch plan”. Ask its owner to share it again.')).toBeInTheDocument()
   })
 
+  it('keeps the changes and offers to try again when the owner’s storage is full (4422)', async () => {
+    const { server, user } = setup('owner', 'Saved text')
+    await editorBox()
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    act(() => server.closeAll(4422))
+    expect(await screen.findByRole('alert')).toHaveTextContent('the storage of this document’s owner is full')
+    expect(await editorBox()).toHaveTextContent('Saved text')
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(status()).toHaveTextContent('Saved'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('explains a change that is too large (1009) and offers to discard the unsaved changes', async () => {
     const { server, user, net, sockets } = setup('owner', 'Saved text')
     const box = await editorBox()

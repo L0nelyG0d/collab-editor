@@ -27,6 +27,8 @@ export const CloseCode = {
   FORBIDDEN: 4403,
   /** The document was deleted. */
   DELETED: 4404,
+  /** The owner's storage is full; the update was not stored. */
+  STORAGE_FULL: 4422,
 } as const
 
 /** Frame size limits enforced by the server (1009 above them). */

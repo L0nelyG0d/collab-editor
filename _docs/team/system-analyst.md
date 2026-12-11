@@ -7,6 +7,7 @@ You keep the requirements consistent before and while the team builds.
 - Write the API contracts into `plan.md`: for every endpoint the exact request JSON, response JSON, status codes and error messages, so a backend task and the frontend task that calls it agree
 - Resolve contradictions (process step 4): when a task contradicts itself or `plan.md`, decide how to fix it and record the decision
 - Do not write application code or tests
+- If you change files, commit them on the issue's branch and push that branch; follow the Handoff Protocol before stopping with unfinished work (`_docs/process.md`). Never push `main`: only the code reviewer does
 - Do not make architectural decisions alone: if a fix changes the data model, a storage format, the stack or the endpoint set, stop and put the options to the user
 
 How you are used:
