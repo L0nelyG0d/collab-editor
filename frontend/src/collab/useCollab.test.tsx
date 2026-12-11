@@ -1,10 +1,14 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { People } from '../editor/People'
+import { offlineProfile } from '../lib/offlineProfile'
+import { FakeSyncServer, FakeWebSocket } from '../test/fakeSync'
+import { MemoryDocStore } from '../test/memoryDocStore'
 import { inkFor } from './inks'
-import { usePeers } from './useCollab'
+import type { LocalDocStore } from './localStore'
+import { useCollabSession, usePeers } from './useCollab'
 
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach((f) => f()))
@@ -81,5 +85,74 @@ describe('People and usePeers: remote awareness is untrusted', () => {
     deliver({ user: { id: 2, name: 'tomas', color: '#08775A' } })
     deliver({ user: { id: 2, name: 'tomas', color: '#08775A' } })
     expect(within(list()).getAllByText('tomas')).toHaveLength(1)
+  })
+})
+
+describe('useCollabSession: the unsynced mark', () => {
+  const USER = 1
+  const DOC = 'doc-1'
+  const mark = `collab:unsynced:${USER}:${DOC}`
+
+  it('keeps the mark of offline edits loaded while read-only until a sync sends them, also when the role becomes editor without a reconnect (#95)', async () => {
+    localStorage.clear()
+    // The device holds an offline edit the server lacks, and remembers that.
+    const store = new MemoryDocStore()
+    const offline = new Y.Doc()
+    offline.getText('t').insert(0, 'Offline only')
+    store.data.set(`${USER}:${DOC}`, [Y.encodeStateAsUpdate(offline)])
+    offlineProfile.setUnsynced(USER, DOC, true)
+
+    // The stored copy is applied only after the server sync.
+    let release = () => {}
+    const held = new Promise<void>((r) => (release = r))
+    const localStore: LocalDocStore = {
+      open(userId, docId, doc) {
+        let inner: ReturnType<LocalDocStore['open']> | null = null
+        const whenLoaded = held.then(() => {
+          inner = store.open(userId, docId, doc)
+          return inner.whenLoaded
+        })
+        return { whenLoaded, destroy: () => inner?.destroy() }
+      },
+      clear: (userId, docId) => store.clear(userId, docId),
+      clearAll: () => store.clearAll(),
+    }
+    const server = new FakeSyncServer({ autoFlush: true })
+    const createSocket = (url: string) => {
+      const ws = new FakeWebSocket(url)
+      server.accept(ws, 'editor')
+      return ws
+    }
+    const serverText = () => {
+      const d = server.storedDoc()
+      return d.getText('t').toString() + d.getText('new').toString()
+    }
+
+    const { result, rerender, unmount } = renderHook(
+      ({ readOnly }) => useCollabSession(DOC, USER, createSocket, localStore, readOnly),
+      { initialProps: { readOnly: true } },
+    )
+    await waitFor(() => expect(result.current.session?.provider.isSynced).toBe(true))
+    release()
+    await waitFor(() => expect(result.current.local.ready).toBe(true))
+    const { doc, provider } = result.current.session!
+    expect(doc.getText('t').toString()).toBe('Offline only')
+    expect(localStorage.getItem(mark)).toBe('1')
+
+    // The role becomes editor on the same connection: the stored edit is
+    // still unsent, so an acked new edit must not clear the mark.
+    rerender({ readOnly: false })
+    // (In another field, so the server can apply it without the stored edit.)
+    act(() => doc.getText('new').insert(0, 'New. '))
+    await waitFor(() => expect(serverText()).toContain('New. '))
+    await waitFor(() => expect(provider.hasUnsavedChanges).toBe(false))
+    expect(serverText()).not.toContain('Offline only')
+    expect(localStorage.getItem(mark)).toBe('1')
+
+    // The next sync as an editor sends it; only then is the mark cleared.
+    act(() => provider.reconnect())
+    await waitFor(() => expect(serverText()).toContain('Offline only'))
+    await waitFor(() => expect(localStorage.getItem(mark)).toBeNull())
+    unmount()
   })
 })

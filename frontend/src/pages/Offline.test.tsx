@@ -14,6 +14,8 @@ import { renderApp } from '../test/renderApp'
  * server that can go down, and an API that can be unreachable.
  */
 function device() {
+  // A fresh device: no offline profile or unsynced marks left by an earlier test.
+  localStorage.clear()
   const api = new FakeApi()
   const me = api.addUser('amara', 'password123', true)
   api.addUser('tomas')
@@ -78,6 +80,7 @@ function device() {
   return { api, me, docId, server, store, load, goOffline, goOnline, holdLoads, failLocalLoads }
 }
 
+const unsyncedMarks = () => Object.keys(localStorage).filter((k) => k.startsWith('collab:unsynced:'))
 const editorOf = async (title = 'Field notes') => ((await editorBox(title)) as unknown as { editor: Editor }).editor
 
 describe('offline', () => {
@@ -277,6 +280,70 @@ describe('offline', () => {
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
     expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
     expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
+  })
+
+  it.each([
+    { name: 'local copy loads after the server sync', hold: true },
+    { name: 'local copy loads at once', hold: false },
+  ])('keeps asking before log out when a document with offline edits is reopened read-only ($name) (#95)', async ({ hold }) => {
+    const d = device()
+    // amara edits tomas's document, so the owner can make her a viewer.
+    const docId = d.api.addDoc('Shared notes', 'tomas', { amara: 'editor' })
+    const first = d.load(`/d/${docId}`)
+    const ed = await editorOf('Shared notes')
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('Offline only')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, docId)).toContain('Offline only'))
+    first.unmount()
+
+    // The owner makes amara a viewer. Back online, she opens the document
+    // read-only: a viewer cannot send, so the offline edit stays on the device.
+    d.api.docs.get(docId)!.members.set('amara', 'viewer')
+    d.goOnline()
+    const release = hold ? d.holdLoads() : () => {}
+    const second = d.load(`/d/${docId}`)
+    expect(await screen.findByText(/You can read this document/)).toBeInTheDocument()
+    if (hold) {
+      await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+      release()
+    }
+    await waitFor(async () => expect(await editorBox('Shared notes')).toHaveTextContent('Offline only'))
+    expect(d.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).not.toContain('Offline only')
+    expect(unsyncedMarks()).toEqual([`collab:unsynced:${d.me.id}:${docId}`])
+    second.unmount()
+
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    expect(await screen.findByText(/not saved to the server yet.*“Shared notes”/)).toBeInTheDocument()
+    expect(d.store.textOf(d.me.id, docId)).toContain('Offline only')
+  })
+
+  it.each([
+    { name: 'never finishes loading', fail: false },
+    { name: 'fails to load', fail: true },
+  ])('logs out without a question once online edits are saved although the local copy $name (#96)', async ({ fail }) => {
+    const d = device()
+    // Like y-indexeddb when IndexedDB cannot be opened: the load never settles, or it fails.
+    if (fail) d.failLocalLoads()
+    else d.holdLoads()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    act(() => {
+      ed.commands.insertContent('Online text')
+    })
+    expect(unsyncedMarks()).toEqual([`collab:unsynced:${d.me.id}:${d.docId}`])
+    await waitFor(() => expect(d.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).toContain('Online text'))
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    expect(unsyncedMarks()).toEqual([])
+    first.unmount()
+
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
   })
 
   it('clears the document’s local data when access is lost', async () => {
