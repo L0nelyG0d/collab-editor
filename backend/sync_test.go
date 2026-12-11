@@ -470,30 +470,8 @@ func TestSyncConcurrentWritersSeeOneOrder(t *testing.T) {
 	errs := make(chan error, len(writers)+1)
 	check := func(w *wsClient, name string) {
 		defer wg.Done()
-		next := uint64(1)
-		for next <= uint64(total) {
-			ctx, cancel := context.WithTimeout(context.Background(), wsTimeout)
-			_, f, err := w.conn.Read(ctx)
-			cancel()
-			if err != nil {
-				errs <- fmt.Errorf("%s: read: %v", name, err)
-				return
-			}
-			var seq uint64
-			switch f[0] {
-			case msgAck:
-				seq = binary.BigEndian.Uint64(f[5:13])
-			case msgUpdate:
-				seq = binary.BigEndian.Uint64(f[1:9])
-			default:
-				errs <- fmt.Errorf("%s: unexpected frame type %d", name, f[0])
-				return
-			}
-			if seq != next {
-				errs <- fmt.Errorf("%s: got seq %d, want %d", name, seq, next)
-				return
-			}
-			next++
+		if err := readSeqsInOrder(w, uint64(total)); err != nil {
+			errs <- fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	for i, w := range conns {
@@ -555,4 +533,30 @@ func TestSyncRoomStopsWhenEmpty(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("%d rooms left", n)
 	}
+}
+
+// readSeqsInOrder reads frames until it has seen seqs 1..total, each once and
+// in order: ACKs for the client's own updates, UPDATEs for the others'.
+func readSeqsInOrder(w *wsClient, total uint64) error {
+	for next := uint64(1); next <= total; next++ {
+		ctx, cancel := context.WithTimeout(context.Background(), wsTimeout)
+		_, f, err := w.conn.Read(ctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("read: %v", err)
+		}
+		var seq uint64
+		switch f[0] {
+		case msgAck:
+			seq = binary.BigEndian.Uint64(f[5:13])
+		case msgUpdate:
+			seq = binary.BigEndian.Uint64(f[1:9])
+		default:
+			return fmt.Errorf("unexpected frame type %d", f[0])
+		}
+		if seq != next {
+			return fmt.Errorf("got seq %d, want %d", seq, next)
+		}
+	}
+	return nil
 }
