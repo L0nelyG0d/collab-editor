@@ -298,6 +298,36 @@ class HandlerFlowTest(unittest.TestCase):
         self.assertEqual(self.sent[1]["reply_to"], 42)
         self.assertIn("Diagnosis", self.sent[1]["text"])
 
+    def test_all_pages_are_sent_before_either_diagnosis(self):
+        event = self.event("alarm.json", "alarm.json")
+        for record, name in zip(event["Records"], ("first-alarm", "second-alarm")):
+            alarm = json.loads(record["Sns"]["Message"])
+            alarm["AlarmName"] = name
+            record["Sns"]["Message"] = json.dumps(alarm)
+
+        calls = []
+        page_ids = iter((42, 73))
+
+        def sender(token, chat_id, text, reply_to=None):
+            if reply_to is None:
+                message_id = next(page_ids)
+                calls.append(("page", message_id))
+                return message_id
+            calls.append(("reply", text, reply_to))
+
+        def packet(alarm, secret):
+            calls.append(("diagnose", alarm.name))
+            return alarm.name
+
+        result = handler_module.handler(event, secret_loader=self.secret, sender=sender, packet=packet)
+
+        self.assertEqual(result, {"sent": 2})
+        self.assertEqual(calls, [
+            ("page", 42), ("page", 73),
+            ("diagnose", "first-alarm"), ("reply", "first-alarm", 42),
+            ("diagnose", "second-alarm"), ("reply", "second-alarm", 73),
+        ])
+
     def test_recovery_has_no_diagnosis(self):
         handler_module.handler(self.event("ok.json"), secret_loader=self.secret, sender=self.sender,
                                packet=lambda alarm, secret: self.fail("diagnosis for OK"))
