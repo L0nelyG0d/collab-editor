@@ -98,7 +98,8 @@ describe('comments panel', () => {
     await waitFor(() => expect(remote.provider.status).toBe('saved'))
     act(() => {
       createThread(remote.doc, { id: 'th1', quote: 'world', author: { id: t.tomas.id, name: 'tomas' }, text: 'Done', now: new Date().toISOString() })
-      remote.doc.getMap(COMMENTS_MAP).get('th1') && (remote.doc.getMap(COMMENTS_MAP).get('th1') as import('yjs').Map<unknown>).set('resolved', true)
+      const thread = remote.doc.getMap(COMMENTS_MAP).get('th1') as import('yjs').Map<unknown>
+      thread.set('resolved', true)
     })
     expect(await within(p).findByText('1 resolved')).toBeInTheDocument()
     expect(within(p).queryByText(/No comments yet/)).not.toBeInTheDocument()

@@ -192,29 +192,34 @@ export class FakeSyncServer {
       return this.drop(conn, CloseCode.PROTOCOL_ERROR)
     }
     switch (msg.type) {
-      case MsgType.UPDATE: {
-        if (conn.role === 'viewer') return this.drop(conn, CloseCode.FORBIDDEN)
-        const seq = ++this.lastSeq
-        this.log.push({ seq, data: msg.update })
-        this.to(conn, { type: MsgType.ACK, messageId: msg.messageId, seq })
-        for (const other of this.conns) if (other !== conn) this.to(other, { type: MsgType.UPDATE, seq, update: msg.update })
-        if (this.log.length > this.compactAfter && ![...this.conns].some((c) => c.askedCompactSeq !== null)) {
-          conn.askedCompactSeq = seq
-          this.to(conn, { type: MsgType.COMPACT_REQUEST, seq })
-        }
-        return
-      }
+      case MsgType.UPDATE:
+        return this.onUpdate(conn, msg)
       case MsgType.AWARENESS:
         for (const other of this.conns) if (other !== conn) this.to(other, { type: MsgType.AWARENESS, update: msg.update })
         return
       case MsgType.COMPACT:
-        if (conn.role === 'viewer') return this.drop(conn, CloseCode.FORBIDDEN)
-        if (conn.askedCompactSeq !== msg.seq) return
-        conn.askedCompactSeq = null
-        this.snapshot = msg.update
-        this.snapshotSeq = msg.seq
-        this.log = this.log.filter((r) => r.seq > msg.seq)
-        return
+        return this.onCompact(conn, msg)
     }
+  }
+
+  private onUpdate(conn: Conn, msg: Extract<ClientMessage, { type: typeof MsgType.UPDATE }>) {
+    if (conn.role === 'viewer') return this.drop(conn, CloseCode.FORBIDDEN)
+    const seq = ++this.lastSeq
+    this.log.push({ seq, data: msg.update })
+    this.to(conn, { type: MsgType.ACK, messageId: msg.messageId, seq })
+    for (const other of this.conns) if (other !== conn) this.to(other, { type: MsgType.UPDATE, seq, update: msg.update })
+    if (this.log.length > this.compactAfter && ![...this.conns].some((c) => c.askedCompactSeq !== null)) {
+      conn.askedCompactSeq = seq
+      this.to(conn, { type: MsgType.COMPACT_REQUEST, seq })
+    }
+  }
+
+  private onCompact(conn: Conn, msg: Extract<ClientMessage, { type: typeof MsgType.COMPACT }>) {
+    if (conn.role === 'viewer') return this.drop(conn, CloseCode.FORBIDDEN)
+    if (conn.askedCompactSeq !== msg.seq) return
+    conn.askedCompactSeq = null
+    this.snapshot = msg.update
+    this.snapshotSeq = msg.seq
+    this.log = this.log.filter((r) => r.seq > msg.seq)
   }
 }

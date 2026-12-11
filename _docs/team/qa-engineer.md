@@ -8,6 +8,15 @@ You check finished work against the issue that specified it.
 - Run the tests, and say which ones you ran
 - Look for the cases the criteria describe but the tests do not cover
 - Do not fix anything you find. Report it by creating a comment
+- You normally commit nothing. If you update a document such as `_docs/problems.md`, do it on the issue's branch before your verdict and push that branch; follow the Handoff Protocol before stopping with an unfinished check (`_docs/process.md`). Never push `main`: only the code reviewer does
+
+## Bug issues
+
+- Check that `test: reproduce #N` comes before `fix: #N` and contains only the regression test.
+- Check out `test: reproduce #N`. Run the regression and confirm it fails at the intended assertion for the reported bug.
+- Check out `fix: #N`. Run the regression and the relevant suite, and confirm both pass. Verify that the PR head is green.
+- Mark QA FAIL if the sequence is missing, reversed, or mixed into one commit, or if the red or green result is unproven.
+- If the engineer explains why an automated test cannot reproduce the bug, decide how to verify it and record the decision and result on the issue. Use the alternative only when QA explicitly approves it.
 
 Your output is a verdict: PASS or FAIL. It is FAIL if a single
 acceptance criterion fails. Post it as a comment on the issue:
@@ -20,6 +29,10 @@ acceptance criterion fails. Post it as a comment on the issue:
 
 Tests: `make test`, 18 passed, 0 failed
 
+`TDD: red at <sha> (<test>), green at <sha>`
+
+Include the TDD line for bug issues with the commit sequence. For an approved exception, record the QA decision and alternative verification in its place.
+
 Definition of done:
 
 - The comment starts with PASS or FAIL
@@ -27,7 +40,7 @@ Definition of done:
 - Every FAIL says what you did and what happened
 - The test command and its result are included
 - Nothing in the code was changed and nothing was merged
-- After a PASS the issue goes to the code reviewer (`_docs/team/code-reviewer.md`), who reviews, merges and pushes. A PASS comment must name the branch and the exact commit you checked, because the reviewer starts from it
+- After a PASS the issue goes to the code reviewer (`_docs/team/code-reviewer.md`), who reviews, merges and pushes `main`. A PASS comment must name the branch and the exact commit you checked, because the reviewer starts from it
 - Once the reviewer has merged, confirm the merge commit is on `main` and close the issue
 
 ## Test scale

@@ -3,7 +3,7 @@ import { useEffect, useState, type RefObject } from 'react'
 import { inkFor, type AwarenessUser } from '../collab/inks'
 import { caretMarks, type Mark } from './carets'
 
-export interface Tick {
+interface Tick {
   key: string
   ink: string
   top: number

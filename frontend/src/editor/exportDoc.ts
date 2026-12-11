@@ -22,7 +22,7 @@ const markOf = (node: JSONContent, type: string) => node.marks?.find((m) => m.ty
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
-export function escapeHtml(s: string): string {
+function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c])
 }
 
@@ -54,7 +54,17 @@ function alignAttr(node: JSONContent): string {
   return style ? ` style="${escapeHtml(style)}"` : ''
 }
 
+/** Block nodes that export as their children inside one fixed tag pair. */
+const WRAPPERS = new Map<string, [string, string]>([
+  ['bulletList', ['<ul>', '</ul>']],
+  ['listItem', ['<li>', '</li>']],
+  ['taskList', ['<ul class="task-list">', '</ul>']],
+  ['blockquote', ['<blockquote>', '</blockquote>']],
+])
+
 function htmlNode(node: JSONContent): string {
+  const wrapper = WRAPPERS.get(node.type ?? '')
+  if (wrapper) return `${wrapper[0]}${htmlChildren(node)}${wrapper[1]}`
   switch (node.type) {
     case 'paragraph':
       return `<p${alignAttr(node)}>${htmlChildren(node)}</p>`
@@ -62,20 +72,12 @@ function htmlNode(node: JSONContent): string {
       const level = clampLevel(node.attrs?.level)
       return `<h${level}${alignAttr(node)}>${htmlChildren(node)}</h${level}>`
     }
-    case 'bulletList':
-      return `<ul>${htmlChildren(node)}</ul>`
     case 'orderedList': {
       const start = listStart(node)
       return `<ol${start === 1 ? '' : ` start="${start}"`}>${htmlChildren(node)}</ol>`
     }
-    case 'listItem':
-      return `<li>${htmlChildren(node)}</li>`
-    case 'taskList':
-      return `<ul class="task-list">${htmlChildren(node)}</ul>`
     case 'taskItem':
       return `<li><input type="checkbox" disabled${node.attrs?.checked ? ' checked' : ''}> ${htmlChildren(node)}</li>`
-    case 'blockquote':
-      return `<blockquote>${htmlChildren(node)}</blockquote>`
     case 'codeBlock':
       return `<pre><code>${escapeHtml(plainText(node))}</code></pre>`
     case 'horizontalRule':

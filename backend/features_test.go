@@ -74,25 +74,18 @@ func TestDuplicateDocument(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, 6, 'six'), ($1::uuid, 7, 'seven')`, s.id); err != nil {
 		t.Fatal(err)
 	}
-	if r := s.owner.do("POST", "/api/documents/"+s.id+"/versions", map[string]string{"name": "v", "state": "AQ=="}); r.Code != 201 {
-		t.Fatalf("version = %d", r.Code)
-	}
+	s.owner.expect("POST", "/api/documents/"+s.id+"/versions", map[string]string{"name": "v", "state": "AQ=="}, 201)
 	setLink(t, s.owner, s.id, "viewer")
 	path := "/api/documents/" + s.id + "/duplicate"
 
 	if r := env.client().do("POST", path, nil); r.Code != 401 {
 		t.Fatalf("anonymous duplicate = %d, want 401", r.Code)
 	}
-	if r := s.outsider.do("POST", "/api/documents/"+noSuchDoc+"/duplicate", nil); r.Code != 404 {
-		t.Fatalf("unknown document = %d, want 404", r.Code)
-	}
+	s.outsider.expect("POST", "/api/documents/"+noSuchDoc+"/duplicate", nil, 404)
 
 	// Any reader may duplicate, here a visitor through a viewer link.
 	ou := s.outsider.do("GET", "/api/me", nil).Body["username"].(string)
-	r := s.outsider.do("POST", path, nil)
-	if r.Code != 201 || r.Body["title"] != "Copy of Shared doc" || r.Body["owner"] != ou || r.Body["role"] != "owner" || r.Body["linkRole"] != nil {
-		t.Fatalf("duplicate = %d %s", r.Code, r.Raw)
-	}
+	r := s.outsider.expectBody("POST", path, nil, 201, map[string]any{"title": "Copy of Shared doc", "owner": ou, "role": "owner", "linkRole": nil})
 	copyID := r.Body["id"].(string)
 	if copyID == s.id {
 		t.Fatal("duplicate returned the original")
@@ -109,9 +102,7 @@ func TestDuplicateDocument(t *testing.T) {
 	if v := s.outsider.do("GET", "/api/documents/"+copyID+"/versions", nil).Body["versions"].([]any); len(v) != 0 {
 		t.Fatalf("copy has versions %v", v)
 	}
-	if r := s.owner.do("GET", "/api/documents/"+copyID, nil); r.Code != 404 {
-		t.Fatalf("original owner sees the copy: %d", r.Code)
-	}
+	s.owner.expect("GET", "/api/documents/"+copyID, nil, 404)
 	if got := titles(t, s.outsider.do("GET", "/api/documents", nil)); fmt.Sprint(got) != "[Copy of Shared doc]" {
 		t.Fatalf("copier's list %v", got)
 	}
@@ -128,9 +119,7 @@ func TestDuplicateDocument(t *testing.T) {
 	}
 	// Restricted again: the outsider can no longer duplicate.
 	setLink(t, s.owner, s.id, "none")
-	if r := s.outsider.do("POST", path, nil); r.Code != 404 {
-		t.Fatalf("duplicate without access = %d, want 404", r.Code)
-	}
+	s.outsider.expect("POST", path, nil, 404)
 }
 
 func TestTrash(t *testing.T) {
@@ -138,21 +127,15 @@ func TestTrash(t *testing.T) {
 	env := newTestEnv(t)
 	s := env.sharedDoc()
 	path := "/api/documents/" + s.id
-	if r := s.editor.do("DELETE", path, nil); r.Code != 403 {
-		t.Fatalf("editor delete = %d, want 403", r.Code)
-	}
+	s.editor.expect("DELETE", path, nil, 403)
 	editorWS, _, _ := env.join(s.editor, s.id)
 	editorWS.send(updateFrame(1, "kept"))
 	editorWS.expectAck(1)
 
-	if r := s.owner.do("DELETE", path, nil); r.Code != http.StatusNoContent {
-		t.Fatalf("delete = %d %s", r.Code, r.Raw)
-	}
+	s.owner.expect("DELETE", path, nil, http.StatusNoContent)
 	editorWS.expectClose(closeNotFound)
 	for _, c := range []*client{s.owner, s.editor, s.viewer} {
-		if r := c.do("GET", path, nil); r.Code != 404 {
-			t.Fatalf("trashed document = %d, want 404", r.Code)
-		}
+		c.expect("GET", path, nil, 404)
 		if len(titles(t, c.do("GET", "/api/documents", nil))) != 0 {
 			t.Fatal("trashed document still listed")
 		}
@@ -173,55 +156,30 @@ func TestTrash(t *testing.T) {
 	if r := s.editor.do("GET", "/api/documents?trashed=1", nil); len(r.Body["documents"].([]any)) != 0 {
 		t.Fatalf("editor's trash shows %s", r.Raw)
 	}
-	if r := s.owner.do("GET", "/api/documents?trashed=maybe", nil); r.Code != 400 {
-		t.Fatalf("trashed=maybe = %d, want 400", r.Code)
-	}
+	s.owner.expect("GET", "/api/documents?trashed=maybe", nil, 400)
 	// Restore: owner only; members, links and content come back.
-	if r := s.editor.do("POST", path+"/restore", nil); r.Code != 404 {
-		t.Fatalf("editor restore = %d, want 404", r.Code)
-	}
-	r = s.owner.do("POST", path+"/restore", nil)
-	if r.Code != 200 || r.Body["role"] != "owner" || r.Body["trashedAt"] != nil {
-		t.Fatalf("restore = %d %s", r.Code, r.Raw)
-	}
-	if r := s.owner.do("POST", path+"/restore", nil); r.Code != 409 {
-		t.Fatalf("restore a live document = %d, want 409", r.Code)
-	}
-	if r := s.editor.do("GET", path, nil); r.Code != 200 || r.Body["role"] != "editor" {
-		t.Fatalf("editor after restore = %d %s", r.Code, r.Raw)
-	}
+	s.editor.expect("POST", path+"/restore", nil, 404)
+	r = s.owner.expectBody("POST", path+"/restore", nil, 200, map[string]any{"role": "owner", "trashedAt": nil})
+	s.owner.expect("POST", path+"/restore", nil, 409)
+	s.editor.expectBody("GET", path, nil, 200, map[string]any{"role": "editor"})
 	if _, states, _ := env.join(s.editor, s.id); len(states) != 1 || states[0].data != "kept" {
 		t.Fatalf("content after restore %v", states)
 	}
 	// Permanent delete: owner only, from the trash or not.
-	if r := s.editor.do("DELETE", path+"?permanent=1", nil); r.Code != 403 {
-		t.Fatalf("editor permanent delete = %d, want 403", r.Code)
-	}
-	if r := s.owner.do("DELETE", path, nil); r.Code != 204 {
-		t.Fatalf("trash again = %d", r.Code)
-	}
-	if r := s.editor.do("DELETE", path+"?permanent=1", nil); r.Code != 404 {
-		t.Fatalf("editor permanent delete of a trashed document = %d, want 404", r.Code)
-	}
-	if r := s.owner.do("DELETE", path+"?permanent=1", nil); r.Code != 204 {
-		t.Fatalf("permanent delete = %d %s", r.Code, r.Raw)
-	}
+	s.editor.expect("DELETE", path+"?permanent=1", nil, 403)
+	s.owner.expect("DELETE", path, nil, 204)
+	s.editor.expect("DELETE", path+"?permanent=1", nil, 404)
+	s.owner.expect("DELETE", path+"?permanent=1", nil, 204)
 	if r := s.owner.do("GET", "/api/documents?trashed=1", nil); len(r.Body["documents"].([]any)) != 0 {
 		t.Fatalf("trash after permanent delete: %s", r.Raw)
 	}
-	if r := s.owner.do("POST", path+"/restore", nil); r.Code != 404 {
-		t.Fatalf("restore after permanent delete = %d, want 404", r.Code)
-	}
+	s.owner.expect("POST", path+"/restore", nil, 404)
 	// Access requests for a trashed document are not stored (still 202).
 	other, _ := env.registered()
 	gone := s.owner.createDoc("Soon trashed")["id"].(string)
 	s.owner.do("DELETE", "/api/documents/"+gone, nil)
-	if r := other.do("POST", "/api/documents/"+gone+"/access-requests", nil); r.Code != 202 {
-		t.Fatalf("request on trashed = %d", r.Code)
-	}
-	var n int
-	env.srv.DB.QueryRow(context.Background(), "SELECT count(*) FROM access_requests WHERE doc_id = $1::uuid", gone).Scan(&n)
-	if n != 0 {
+	other.expect("POST", "/api/documents/"+gone+"/access-requests", nil, 202)
+	if n := scanInt(t, env.srv.DB.QueryRow(context.Background(), "SELECT count(*) FROM access_requests WHERE doc_id = $1::uuid", gone)); n != 0 {
 		t.Fatalf("%d requests stored for a trashed document", n)
 	}
 }
@@ -234,18 +192,34 @@ func TestPurgeTrash(t *testing.T) {
 	live := c.createDoc("Live")["id"].(string)
 	db := env.srv.DB
 	ctx := context.Background()
-	db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", old)
-	db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '29 days' WHERE id = $1::uuid", recent)
+	if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '29 days' WHERE id = $1::uuid", recent); err != nil {
+		t.Fatal(err)
+	}
 	n, err := purgeTrash(ctx, db)
 	if err != nil || n < 1 {
 		t.Fatalf("purge = %d, %v", n, err)
 	}
 	exists := func(id string) bool {
 		var ok bool
-		db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1::uuid)", id).Scan(&ok)
+		if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1::uuid)", id).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
 		return ok
 	}
 	if exists(old) || !exists(recent) || !exists(live) {
 		t.Fatalf("after purge: old %v recent %v live %v; want false true true", exists(old), exists(recent), exists(live))
 	}
+}
+
+// scanInt scans a one-column integer row and fails the test on error.
+func scanInt(t *testing.T, row interface{ Scan(...any) error }) int {
+	t.Helper()
+	var n int
+	if err := row.Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
