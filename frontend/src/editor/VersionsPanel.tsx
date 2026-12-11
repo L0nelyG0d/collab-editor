@@ -1,22 +1,31 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
+import { Dialog } from '../components/Dialog'
 import { encodeDocState } from '../collab/versions'
 import { fullTime, relativeTime } from '../lib/time'
 import { ApiError } from '../services/http'
 import { describeError } from '../services/messages'
 import { useApi } from '../services/ServicesContext'
-import type { Version, VersionWithState } from '../services/types'
+import type { Role, Version, VersionWithState } from '../services/types'
 import type * as Y from 'yjs'
 
-/** Saved versions of a document: save (owner, editors), list, open a preview. */
+/**
+ * Saved versions of a document: save (owner, editors), list, open a preview,
+ * delete (the owner any version, an editor only their own; the server decides).
+ */
 export function VersionsPanel({
   docId,
   doc,
   canSave,
+  role,
+  me,
   onPreview,
 }: {
   docId: string
   doc: Y.Doc
   canSave: boolean
+  role: Role
+  /** The signed-in username, to tell an editor's own versions. */
+  me: string
   onPreview: (v: VersionWithState) => void
 }) {
   const api = useApi()
@@ -35,6 +44,8 @@ export function VersionsPanel({
     if (message) setErrorState(null)
   }
   const [pending, setPending] = useState(false)
+  const [toDelete, setToDelete] = useState<Version | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -79,6 +90,31 @@ export function VersionsPanel({
     }
   }
 
+  const canDelete = (v: Version) => role === 'owner' || (role === 'editor' && v.author === me)
+
+  async function confirmDelete(v: Version) {
+    setDeleting(true)
+    setError(null)
+    try {
+      await api.deleteVersion(docId, v.id)
+      setVersions((list) => (list ?? []).filter((x) => x.id !== v.id))
+      setNotice(`Deleted “${v.name}”.`)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setError('You can no longer delete this version. Ask the document owner.')
+        void load()
+      } else if (err instanceof ApiError && err.status === 404) {
+        setError('That version was already deleted.')
+        void load()
+      } else {
+        setError(describeError(err, 'delete'))
+      }
+    } finally {
+      setDeleting(false)
+      setToDelete(null)
+    }
+  }
+
   return (
     <>
       {canSave && (
@@ -117,17 +153,41 @@ export function VersionsPanel({
                   {relativeTime(v.createdAt)}
                 </time>
               </span>
-              <button
-                type="button"
-                className="button button--quiet version__open"
-                aria-label={`Preview “${v.name}”`}
-                onClick={() => void preview(v)}
-              >
-                Preview
-              </button>
+              <div className="version__actions">
+                <button
+                  type="button"
+                  className="button button--quiet"
+                  aria-label={`Preview “${v.name}”`}
+                  onClick={() => void preview(v)}
+                >
+                  Preview
+                </button>
+                {canDelete(v) && (
+                  <button
+                    type="button"
+                    className="button button--quiet"
+                    aria-label={`Delete “${v.name}”`}
+                    onClick={() => setToDelete(v)}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
             </li>
           ))}
         </ul>
+      )}
+      {toDelete && (
+        <Dialog title={`Delete “${toDelete.name}”? This cannot be undone.`} onClose={() => setToDelete(null)}>
+          <div className="version-dialog__actions">
+            <button type="button" className="button" onClick={() => setToDelete(null)}>
+              Cancel
+            </button>
+            <button type="button" className="button button--danger" disabled={deleting} onClick={() => void confirmDelete(toDelete)}>
+              {deleting ? 'Deleting…' : 'Delete'}
+            </button>
+          </div>
+        </Dialog>
       )}
     </>
   )

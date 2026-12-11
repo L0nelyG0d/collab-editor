@@ -225,6 +225,15 @@ describe('createHttpApi requests', () => {
       result: { id: 3, name: 'Draft', author: 'amara', createdAt: '2026-12-01T10:00:00Z', state: new Uint8Array([0, 1, 2, 250, 251, 255]) },
     },
     {
+      name: 'deleteVersion accepts 204 with no body',
+      call: (api: ReturnType<typeof createHttpApi>) => api.deleteVersion('a1', 3),
+      method: 'DELETE',
+      url: '/api/documents/a1/versions/3',
+      body: undefined,
+      reply: new Response(null, { status: 204 }),
+      result: undefined,
+    },
+    {
       name: 'setLinkAccess',
       call: (api: ReturnType<typeof createHttpApi>) => api.setLinkAccess('a1', 'viewer'),
       method: 'PUT',
