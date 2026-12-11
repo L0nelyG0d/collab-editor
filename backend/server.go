@@ -87,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/documents/{id}/versions", s.requireAuth(s.listVersions))
 	mux.HandleFunc("POST /api/documents/{id}/versions", s.requireAuth(s.saveVersion))
 	mux.HandleFunc("GET /api/documents/{id}/versions/{versionId}", s.requireAuth(s.getVersion))
+	mux.HandleFunc("DELETE /api/documents/{id}/versions/{versionId}", s.requireAuth(s.deleteVersion))
 	if s.StaticDir != "" {
 		mux.Handle("/", staticHandler(s.StaticDir))
 	}

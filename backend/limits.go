@@ -67,7 +67,7 @@ func (l limits) documentsError() error {
 }
 
 func (l limits) versionsError() error {
-	return limitError(fmt.Sprintf("this document has reached the limit of %d saved versions; make a copy of it to save more", l.VersionsPerDocument))
+	return limitError(fmt.Sprintf("this document has reached the limit of %d saved versions; delete a version or make a copy of the document to save more", l.VersionsPerDocument))
 }
 
 func (l limits) storageError() error {

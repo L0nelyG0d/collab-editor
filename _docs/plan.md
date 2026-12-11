@@ -32,12 +32,12 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 - General access: a document is restricted (default: owner and members only) or open to anyone signed in who has the link, as viewer or editor (`link_role`). There is no anonymous access.
 - The caller's role is derived on every request: owner, else the most permissive of their member role and the link role. A link role is never stored per visitor: link visitors are not members and do not see the document in their list.
 - A user with no role (not owner, not a member, no link access) gets 404 for a document, never 403. A user with a role but not enough rights gets 403.
-- Viewers read; editors read, edit, rename, save and restore versions, comment; the owner also shares, sets general access, handles access requests, transfers ownership and deletes.
+- Viewers read; editors read, edit, rename, save and restore versions, delete the versions they saved, comment; the owner also shares, deletes any version, sets general access, handles access requests, transfers ownership and deletes.
 - Requesting access always answers 202 with no body, whether the document exists or not, so it reveals nothing a 404 would not.
 - A pending request is dropped when the requester becomes a member (invite, role change) or the owner. Approving a request of someone who is already the owner or a member answers 409 and changes nothing.
 - Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour.
 - Duplicating is open to anyone who can read a document: the copy belongs to the caller, is titled "Copy of <title>" (cut to 200 characters), is restricted, and takes the snapshot and update rows as they are (no members, versions or requests).
-- Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits. A version saved while a transfer runs waits for it and is judged by the owner who then stores it.
+- Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits. Deleting a version frees its count and bytes at once (usage is counted from the rows). A version saved while a transfer runs waits for it and is judged by the owner who then stores it.
 - Errors are `{"error":"<message>"}`.
 - Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.
 
@@ -68,6 +68,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | GET /api/documents/{id}/versions | 200 `{versions:[Version]}` newest first | 401, 404 |
 | POST /api/documents/{id}/versions `{name,state}` (state base64) | 201 Version | 400, 401, 403, 404, 413, 422 |
 | GET /api/documents/{id}/versions/{versionId} | 200 Version with `state` | 401, 404 |
+| DELETE /api/documents/{id}/versions/{versionId} | 204; the owner deletes any version, an editor (member or link) only a version they saved | 401, 403, 404 |
 | GET /api/documents/{id}/ws | 101 WebSocket | 401, 403 (origin), 404 |
 
 Document = `{id,title,owner,role,linkRole,viaLink,createdAt,updatedAt,trashedAt}`; role is the caller's: owner, editor or viewer; linkRole is null (restricted), viewer or editor; viaLink is true when the role comes from the link; trashedAt is null except in the owner's trash.

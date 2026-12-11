@@ -182,3 +182,56 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, v)
 }
+
+// deleteVersion handles DELETE /api/documents/{id}/versions/{versionId}: the
+// owner deletes any version, an editor only the versions they saved. Usage
+// is counted from the rows, so deleting frees the count and the bytes at
+// once and needs no owner lock.
+func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.loadDocument(w, r)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("versionId"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "version not found")
+		return
+	}
+	u := userFrom(r.Context())
+	// The rights are part of the statement, so a transfer or a role change
+	// after the check above cannot let a stale answer delete the version.
+	tag, err := s.DB.Exec(r.Context(), `
+		DELETE FROM doc_versions v USING documents d
+		WHERE v.id = $1 AND v.doc_id = d.id AND d.id = $2::uuid AND d.trashed_at IS NULL
+		AND (d.owner_id = $3 OR (v.author_id = $3 AND (d.link_role = 'editor' OR EXISTS (
+			SELECT 1 FROM doc_members WHERE doc_id = d.id AND user_id = $3 AND role = 'editor'))))`,
+		id, d.ID, u.ID)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	if tag.RowsAffected() == 1 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// Nothing deleted: 403 if the caller can still read the document and the
+	// version exists in it, else 404.
+	if _, err := documentFor(r.Context(), s.DB, d.ID, u.ID); errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "document not found")
+		return
+	} else if err != nil {
+		internalError(w, err)
+		return
+	}
+	var exists bool
+	if err := s.DB.QueryRow(r.Context(),
+		"SELECT EXISTS (SELECT 1 FROM doc_versions WHERE id = $1 AND doc_id = $2::uuid)", id, d.ID).Scan(&exists); err != nil {
+		internalError(w, err)
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, "version not found")
+		return
+	}
+	writeError(w, http.StatusForbidden, "you cannot delete this version")
+}

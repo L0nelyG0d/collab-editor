@@ -957,6 +957,30 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+    "delete":
+      "operationId": "deleteVersion"
+      "summary": "Deleted; the owner deletes any version, an editor only their own"
+      "responses":
+        "204":
+          "description": "Deleted"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed to delete this version"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
   "/api/documents/{id}/ws":
     "parameters":
       -
