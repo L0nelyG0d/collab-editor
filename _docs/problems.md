@@ -19,7 +19,6 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
-| P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | #46 (Q3, Q4, Q5 in `questions.md`) | blocked: protocol decision | - |
 | P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | open, postponed by the user | - |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 
@@ -59,10 +58,6 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Done:** the limits through environment variables and Helm values, 200 MB per owner as the proposed total, live edits included.
 - **Left:** QA and review. The user confirmed 200 MB for now. The number of accounts is not limited, so many accounts together can still fill the database.
 
-### P-08 Forged names and broken Yjs data
-- **Where:** `readLoop` in `backend/sync.go` (relays awareness unread), `frontend/src/collab/comments.ts`
-- **Now:** editors are trusted; the client protects only the user's own entry. A fix makes the server read Yjs or awareness, which changes the architecture.
-
 ### P-10 Saved versions cannot be deleted
 - **Where:** `backend/versions.go` has no delete; `restore` in `frontend/src/pages/EditorPage.tsx` saves a version first
 - **Now:** after #33 the message suggests making a copy, which starts without versions.
@@ -79,3 +74,4 @@ Move the row here with the merge commit; delete it after the next full check.
 | ID | Problem | Issue | Solved in |
 |---|---|---|---|
 | P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
+| P-08 | Members can forge cursor and comment names, or store broken Yjs data | #46 | #46, decision 2026-12-11 |
