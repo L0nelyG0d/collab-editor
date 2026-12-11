@@ -123,6 +123,8 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(found.errors, [])
         ids = [query["Id"] for query in cloudwatch.request["MetricDataQueries"]]
         self.assertEqual(ids, ["requests", "target5xx", "elb5xx", "p95", "healthy", "unhealthy"])
+        self.assertEqual(cloudwatch.request["StartTime"], datetime(2026, 12, 10, 20, 0, tzinfo=timezone.utc))
+        self.assertEqual(cloudwatch.request["EndTime"], ALARM_TIME)
         self.assertEqual((cloudwatch.request["EndTime"] - cloudwatch.request["StartTime"]).total_seconds(), 900)
         self.assertTrue(all(url.startswith("https://api.github.com/repos/L0nelyG0d/collab-editor/") for url in calls))
 
