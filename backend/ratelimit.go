@@ -210,13 +210,8 @@ func clientIP(r *http.Request, trusted []netip.Prefix) string {
 	isProxy := func(a netip.Addr) bool {
 		return slices.ContainsFunc(trusted, func(p netip.Prefix) bool { return p.Contains(a) })
 	}
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(hops) - 1; i >= 0 && isProxy(addr); i-- {
-		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
-			break // not written by a proxy of ours: keep the last known hop
-		}
-		addr = hop.Unmap().WithZone("")
+	if isProxy(addr) {
+		addr = forwardedClient(r.Header.Values("X-Forwarded-For"), addr, isProxy)
 	}
 	if addr.Is4() {
 		return addr.String()
@@ -226,6 +221,37 @@ func clientIP(r *http.Request, trusted []netip.Prefix) string {
 		return host
 	}
 	return prefix.String()
+}
+
+// maxForwardedHops bounds how many X-Forwarded-For entries are read. Our
+// chain is the load balancer and the ingress; anything deeper is the caller's.
+const maxForwardedHops = 8
+
+// forwardedClient walks the X-Forwarded-For lines from the right, starting at
+// the peer addr, while the current address is one of our proxies. It slices
+// the lines in place, so its cost does not grow with the header's size.
+func forwardedClient(lines []string, addr netip.Addr, isProxy func(netip.Addr) bool) netip.Addr {
+	hops := 0
+	for li := len(lines) - 1; li >= 0; li-- {
+		rest := lines[li]
+		for {
+			if !isProxy(addr) || hops == maxForwardedHops {
+				return addr
+			}
+			i := strings.LastIndexByte(rest, ',')
+			hop, err := netip.ParseAddr(strings.TrimSpace(rest[i+1:]))
+			if err != nil {
+				return addr // not written by a proxy of ours: keep the last known hop
+			}
+			addr = hop.Unmap().WithZone("")
+			hops++
+			if i < 0 {
+				break
+			}
+			rest = rest[:i]
+		}
+	}
+	return addr
 }
 
 // tooMany writes 429 with Retry-After in whole seconds (at least 1).

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,38 @@ func TestClientIPBehindProxies(t *testing.T) {
 				t.Errorf("clientIP = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A huge X-Forwarded-For must not cost memory in proportion to its size (#85):
+// from an untrusted peer it is not read at all, and from a trusted one only a
+// few hops at its right end are.
+func TestClientIPHugeForwardedForAllocatesLittle(t *testing.T) {
+	huge := []string{strings.Repeat(",", 1<<20)}
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16")}
+	tests := []struct {
+		name, remote string
+		trusted      []netip.Prefix
+	}{
+		{"no trusted proxies", "203.0.113.4:4000", nil},
+		{"untrusted peer", "203.0.113.4:4000", trusted},
+		{"trusted peer", "10.42.1.5:4000", trusted},
+	}
+	for _, tt := range tests {
+		r := httptest.NewRequest("POST", "/api/register", nil)
+		r.RemoteAddr = tt.remote
+		r.Header["X-Forwarded-For"] = huge
+		const runs = 10
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range runs {
+			clientIP(r, tt.trusted)
+		}
+		runtime.ReadMemStats(&after)
+		if perCall := (after.TotalAlloc - before.TotalAlloc) / runs; perCall > 64<<10 {
+			t.Errorf("%s: clientIP allocated %d bytes per call for a 1 MB header, want at most 64 KiB", tt.name, perCall)
+		}
 	}
 }
 
