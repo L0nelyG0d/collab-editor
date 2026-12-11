@@ -127,7 +127,7 @@ describe('offline', () => {
     expect(syncStatus()).toHaveTextContent('Offline, changes not saved yet')
 
     await user.click(screen.getByRole('button', { name: 'Log out' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Logging out needs a connection')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Logging out would delete changes that are not saved to the server yet, in “Field notes”')
     expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
     expect(await editorBox('Field notes')).toHaveTextContent('Offline only')
 
@@ -135,6 +135,57 @@ describe('offline', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'The copies on this device were removed, but the server session could not be ended.',
     )
+    expect(d.store.data.size).toBe(0)
+  })
+
+  it.each([
+    { name: 'online', online: true },
+    { name: 'offline', online: false },
+  ])('asks before log out deletes unsynced edits of a document that is closed ($name)', async ({ online }) => {
+    const d = device()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('Offline only')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only'))
+    first.unmount()
+
+    // A new page load on the dashboard: no editor is open.
+    if (online) d.goOnline()
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
+
+    await user.click(screen.getByRole('button', { name: 'Delete them and log out' }))
+    await waitFor(() => expect(d.store.data.size).toBe(0))
+    if (online) expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+  })
+
+  it('logs out without a question once the offline edits have reached the server', async () => {
+    const d = device()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('Offline first')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline first'))
+    first.unmount()
+
+    d.goOnline()
+    const second = d.load()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    expect(d.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).toContain('Offline first')
+    second.unmount()
+
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
     expect(d.store.data.size).toBe(0)
   })
 
