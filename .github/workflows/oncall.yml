@@ -1,0 +1,55 @@
+name: Oncall
+
+# Checks the production alerting code (infra/lambda/oncall, alerts.tf):
+# Lambda unit tests and Terraform syntax/validation. No cloud credentials:
+# nothing here talks to AWS.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - infra/**
+      - .github/workflows/oncall.yml
+  pull_request:
+    paths:
+      - infra/**
+      - .github/workflows/oncall.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oncall-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lambda-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Compile the Lambda sources
+        run: python -m compileall -q infra/lambda/oncall/src
+      - name: Unit tests
+        run: python -m unittest discover -s infra/lambda/oncall/tests -v
+
+  terraform-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Format of the alerting files
+        run: terraform fmt -check -diff infra/environments/prod/alerts.tf infra/environments/prod/versions.tf
+      - name: Init without a backend
+        run: terraform -chdir=infra/environments/prod init -backend=false -input=false
+      - name: Validate
+        run: terraform -chdir=infra/environments/prod validate

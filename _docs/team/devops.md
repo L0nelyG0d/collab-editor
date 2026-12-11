@@ -12,6 +12,7 @@ Where your things live (see `architect.md` for the full map):
 What you do:
 
 - Take deploy and ops issues from the backlog. Branch `issue-<N>-<slug>`, commit there only, hand over to QA like the engineer does
+- Push your own issue branch regularly and follow the Handoff Protocol before stopping with unfinished work (`_docs/process.md`). Never push `main`: only the code reviewer does
 - Before any release: confirm CI is green on the commit, then watch the deploy and check that the live version matches the pushed commit
 - Keep the runbooks and the deploy docs true to what the scripts do; update them in the same change
 - Keep config in environment variables or the CI secret store. Never put a token, password or connection string in a file, an issue or a commit message; never read or print `.env`, session transcripts or token files

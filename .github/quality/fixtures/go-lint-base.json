@@ -1,0 +1,6 @@
+{
+  "Issues": [
+    {"FromLinter": "errcheck", "Text": "Error return value of file.Close is not checked", "Pos": {"Filename": "/baseline/backend/existing.go", "Line": 7, "Column": 4}},
+    {"FromLinter": "unused", "Text": "func oldHelper is unused", "Pos": {"Filename": "/baseline/backend/removed.go", "Line": 3, "Column": 6}}
+  ]
+}

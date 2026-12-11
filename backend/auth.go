@@ -221,7 +221,7 @@ func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
 // me handles GET /api/me.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
-	writeJSON(w, http.StatusOK, userJSON{ID: u.ID, Username: u.Username})
+	writeJSON(w, http.StatusOK, userJSON(u))
 }
 
 func internalError(w http.ResponseWriter, err error) {

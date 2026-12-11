@@ -20,4 +20,29 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 14 | Version history | 10 | ui |
 | 15 | Comments | 10 | ui |
 | 16 | README, polish, accessibility pass, redeploy | all | ui |
+| 17 | Formatting toolbar: fonts, sizes, colours, alignment, lists | - | mvp, ui |
+| 18 | Access control: link sharing, request access, transfer ownership | - | mvp |
+| 19 | Document features: duplicate, trash and restore, download, search, print | - | mvp, ui |
+| 20 | Full code review and fixes | 1-19 | mvp |
+| 21 | Review round 2 fixes | - | mvp |
 | 23 | Agent rules for AWS deployment work (`_docs/rules.md`, root `AGENTS.md`) | - | devops |
+| 27 | Architecture map and end-to-end logic docs | - | documentation |
+| 28 | Problem register and team handoff process | - | documentation |
+| 29 | Improvement proposals, separate from real problems | - | documentation |
+| 30 | Login and register limits are shared by all users behind the proxy | 11 (live check) | bug, devops |
+| 31 | Compaction can delete updates while two pods overlap during a deploy | - | bug |
+| 32 | Logging out deletes unsynced offline edits of closed documents | - | bug, ui |
+| 33 | No storage limits per user: one account can fill the database | - | bug |
+| 43 | Delete saved versions (postponed) | 33 | enhancement, ui |
+| 44 | Separate dev and prod deploy access and database users | 11 (PR #42) | devops |
+| 46 | Members can forge cursor and comment names, or store broken Yjs data (needs a decision) | - | bug, question |
+| 47 | Add course labels and tag all issues and pull requests | - | documentation, ci-cd |
+| 49 | Plan section 2.7: advanced AI-native challenges | - | spec, ai-agent, ci-cd |
+| 50 | Anti-slop quality gates in CI | - | feature, ci-cd, security |
+| 51 | Zero-drift contract gates | - | feature, ci-cd, spec, frontend, backend |
+| 52 | TDD bug-to-regression loop | - | feature, ai-agent, unit-test, ci-cd |
+| 53 | Red-team QA subagent and skill | 52 (merged and closed) | feature, ai-agent, skills, security |
+| 54 | AI agent FinOps dashboard | Orchestrator with persisted run logs and read-only access | feature, finops, ai-agent, observability, blocked |
+| 55 | Deterministic evals for AI features | Implemented AI feature and approved eval criteria | feature, ai-agent, needs-decision, blocked, ci-cd |
+| 70 | Production outage and SLO alerts to Telegram | 11 | feature, infra, observability |
+| 71 | AI On-Call Responder: read-only diagnosis attached to each alert | 70 | feature, observability, ai-agent, infra |
