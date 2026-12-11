@@ -35,8 +35,11 @@ const doc = {
   title: 'Plan',
   owner: 'amara',
   role: 'owner',
+  linkRole: null,
+  viaLink: false,
   createdAt: '2026-12-01T10:00:00Z',
   updatedAt: '2026-12-01T10:00:00Z',
+  trashedAt: null,
 }
 
 describe('createHttpApi requests', () => {
@@ -173,8 +176,8 @@ describe('createHttpApi requests', () => {
       method: 'GET',
       url: '/api/documents/a1/members',
       body: undefined,
-      reply: json(200, { members: [{ username: 'amara', role: 'owner' }, { username: 'tomas', role: 'editor' }] }),
-      result: [{ username: 'amara', role: 'owner' }, { username: 'tomas', role: 'editor' }],
+      reply: json(200, { members: [{ username: 'amara', role: 'owner', addedBy: null, addedAt: null }, { username: 'tomas', role: 'editor', addedBy: 'amara', addedAt: '2026-12-07T10:05:00Z' }] }),
+      result: [{ username: 'amara', role: 'owner', addedBy: null, addedAt: null }, { username: 'tomas', role: 'editor', addedBy: 'amara', addedAt: '2026-12-07T10:05:00Z' }],
     },
     {
       name: 'setMember escapes the username',
@@ -182,8 +185,8 @@ describe('createHttpApi requests', () => {
       method: 'PUT',
       url: '/api/documents/a1/members/to%2Fmas',
       body: { role: 'viewer' },
-      reply: json(200, { username: 'to/mas', role: 'viewer' }),
-      result: { username: 'to/mas', role: 'viewer' },
+      reply: json(200, { username: 'to/mas', role: 'viewer', addedBy: 'amara', addedAt: '2026-12-07T10:05:00Z' }),
+      result: { username: 'to/mas', role: 'viewer', addedBy: 'amara', addedAt: '2026-12-07T10:05:00Z' },
     },
     {
       name: 'removeMember',
