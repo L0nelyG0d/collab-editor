@@ -21,12 +21,8 @@ func TestLinkAccessRoles(t *testing.T) {
 	path := "/api/documents/" + s.id
 
 	// Restricted by default: the outsider gets 404, and the document says so.
-	if r := s.owner.do("GET", path, nil); r.Body["linkRole"] != nil || r.Body["viaLink"] != false {
-		t.Fatalf("new document: linkRole %v viaLink %v, want null and false", r.Body["linkRole"], r.Body["viaLink"])
-	}
-	if r := s.outsider.do("GET", path, nil); r.Code != 404 {
-		t.Fatalf("outsider on a restricted document = %d, want 404", r.Code)
-	}
+	s.owner.expectBody("GET", path, nil, 0, map[string]any{"linkRole": nil, "viaLink": false})
+	s.outsider.expect("GET", path, nil, 404)
 
 	// Only the owner changes general access.
 	for _, tt := range []struct {
@@ -56,22 +52,13 @@ func TestLinkAccessRoles(t *testing.T) {
 		t.Fatalf("owner sets link viewer = %d %s", r.Code, r.Raw)
 	}
 	// Any signed-in user with the link is a viewer, but not a member.
-	r = s.outsider.do("GET", path, nil)
-	if r.Code != 200 || r.Body["role"] != "viewer" || r.Body["viaLink"] != true || r.Body["linkRole"] != "viewer" {
-		t.Fatalf("outsider with a viewer link = %d %s", r.Code, r.Raw)
-	}
+	r = s.outsider.expectBody("GET", path, nil, 200, map[string]any{"role": "viewer", "viaLink": true, "linkRole": "viewer"})
 	if r := s.outsider.do("GET", "/api/documents", nil); len(r.Body["documents"].([]any)) != 0 {
 		t.Fatalf("a link visitor's list shows the document: %s", r.Raw)
 	}
-	if r := s.outsider.do("PATCH", path, map[string]string{"title": "x"}); r.Code != 403 {
-		t.Fatalf("link viewer rename = %d, want 403", r.Code)
-	}
-	if r := s.outsider.do("POST", path+"/versions", map[string]string{"name": "v", "state": "AQ=="}); r.Code != 403 {
-		t.Fatalf("link viewer save version = %d, want 403", r.Code)
-	}
-	if r := s.outsider.do("GET", path+"/members", nil); r.Code != 200 {
-		t.Fatalf("link viewer lists members = %d, want 200", r.Code)
-	}
+	s.outsider.expect("PATCH", path, map[string]string{"title": "x"}, 403)
+	s.outsider.expect("POST", path+"/versions", map[string]string{"name": "v", "state": "AQ=="}, 403)
+	s.outsider.expect("GET", path+"/members", nil, 200)
 	// No anonymous access, link or not.
 	if r := env.client().do("GET", path, nil); r.Code != 401 {
 		t.Fatalf("anonymous = %d, want 401", r.Code)
@@ -80,30 +67,18 @@ func TestLinkAccessRoles(t *testing.T) {
 	// An editor link lets the outsider edit, and lifts a viewer member too
 	// (the most permissive role wins).
 	setLink(t, s.owner, s.id, "editor")
-	if r := s.outsider.do("PATCH", path, map[string]string{"title": "Renamed via link"}); r.Code != 200 {
-		t.Fatalf("link editor rename = %d %s", r.Code, r.Raw)
-	}
-	if r := s.outsider.do("POST", path+"/versions", map[string]string{"name": "v", "state": "AQ=="}); r.Code != 201 {
-		t.Fatalf("link editor save version = %d %s", r.Code, r.Raw)
-	}
-	if r := s.viewer.do("GET", path, nil); r.Body["role"] != "editor" || r.Body["viaLink"] != true {
-		t.Fatalf("viewer member under an editor link: %s", r.Raw)
-	}
-	if r := s.editor.do("GET", path, nil); r.Body["role"] != "editor" || r.Body["viaLink"] != false {
-		t.Fatalf("editor member under an editor link: %s", r.Raw)
-	}
+	s.outsider.expect("PATCH", path, map[string]string{"title": "Renamed via link"}, 200)
+	s.outsider.expect("POST", path+"/versions", map[string]string{"name": "v", "state": "AQ=="}, 201)
+	s.viewer.expectBody("GET", path, nil, 0, map[string]any{"role": "editor", "viaLink": true})
+	s.editor.expectBody("GET", path, nil, 0, map[string]any{"role": "editor", "viaLink": false})
 	// Owner-only actions stay owner-only.
-	if r := s.outsider.do("DELETE", path, nil); r.Code != 403 {
-		t.Fatalf("link editor delete = %d, want 403", r.Code)
-	}
+	s.outsider.expect("DELETE", path, nil, 403)
 
 	// Back to restricted: the outsider is out again.
 	if r := setLink(t, s.owner, s.id, "none"); r.Code != 200 || r.Body["linkRole"] != nil {
 		t.Fatalf("restrict = %d %s", r.Code, r.Raw)
 	}
-	if r := s.outsider.do("GET", path, nil); r.Code != 404 {
-		t.Fatalf("outsider after restricting = %d, want 404", r.Code)
-	}
+	s.outsider.expect("GET", path, nil, 404)
 }
 
 func TestLinkAccessSockets(t *testing.T) {
@@ -176,9 +151,7 @@ func TestAccessRequests(t *testing.T) {
 	other, otherU := env.registered()
 	base := "/api/documents/" + s.id + "/access-requests"
 
-	if r := env.client().do("POST", base, nil); r.Code != 401 {
-		t.Fatalf("anonymous request = %d, want 401", r.Code)
-	}
+	env.client().expect("POST", base, nil, 401)
 	// The answer is the same whether or not the document exists or is shared.
 	for _, path := range []string{base, "/api/documents/" + noSuchDoc + "/access-requests", "/api/documents/not-a-uuid/access-requests"} {
 		r := asker.do("POST", path, nil)
@@ -189,9 +162,7 @@ func TestAccessRequests(t *testing.T) {
 	asker.do("POST", base, nil) // repeated: still one request
 	other.do("POST", base, nil)
 	for _, c := range []*client{s.owner, s.editor, s.viewer} { // members: nothing to request
-		if r := c.do("POST", base, nil); r.Code != http.StatusAccepted {
-			t.Fatalf("member request = %d, want 202", r.Code)
-		}
+		c.expect("POST", base, nil, http.StatusAccepted)
 	}
 
 	// Only the owner sees requests.
@@ -206,12 +177,8 @@ func TestAccessRequests(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339Nano, reqs[0].(map[string]any)["requestedAt"].(string)); err != nil {
 		t.Fatalf("requestedAt: %v", err)
 	}
-	if r := s.editor.do("GET", base, nil); r.Code != 403 {
-		t.Fatalf("editor list = %d, want 403", r.Code)
-	}
-	if r := asker.do("GET", base, nil); r.Code != 404 {
-		t.Fatalf("asker list = %d, want 404", r.Code)
-	}
+	s.editor.expect("GET", base, nil, 403)
+	asker.expect("GET", base, nil, 404)
 
 	// Approve with a role.
 	for _, tt := range []struct {
@@ -223,28 +190,17 @@ func TestAccessRequests(t *testing.T) {
 		{"bad role", au.Username, "owner", s.owner, 400},
 		{"no such request", s.ownerUser.Username, "viewer", s.owner, 404},
 	} {
-		if r := tt.c.do("POST", base+"/"+tt.user+"/approve", map[string]string{"role": tt.role}); r.Code != tt.want {
-			t.Fatalf("%s = %d %s, want %d", tt.name, r.Code, r.Raw, tt.want)
-		}
+		tt.c.expect("POST", base+"/"+tt.user+"/approve", map[string]string{"role": tt.role}, tt.want)
 	}
-	r = s.owner.do("POST", base+"/"+au.Username+"/approve", map[string]string{"role": "viewer"})
-	if r.Code != 200 || r.Body["username"] != au.Username || r.Body["role"] != "viewer" || r.Body["addedBy"] != s.ownerUser.Username {
-		t.Fatalf("approve = %d %s", r.Code, r.Raw)
-	}
+	r = s.owner.expectBody("POST", base+"/"+au.Username+"/approve", map[string]string{"role": "viewer"}, 200, map[string]any{"username": au.Username, "role": "viewer", "addedBy": s.ownerUser.Username})
 	if d := asker.do("GET", "/api/documents/"+s.id, nil); d.Code != 200 || d.Body["role"] != "viewer" || d.Body["viaLink"] != false {
 		t.Fatalf("approved user sees %d %s", d.Code, d.Raw)
 	}
 
 	// Deny.
-	if r := s.owner.do("DELETE", base+"/"+otherU.Username, nil); r.Code != http.StatusNoContent {
-		t.Fatalf("deny = %d %s", r.Code, r.Raw)
-	}
-	if r := s.owner.do("DELETE", base+"/"+otherU.Username, nil); r.Code != 404 {
-		t.Fatalf("deny again = %d, want 404", r.Code)
-	}
-	if r := other.do("GET", "/api/documents/"+s.id, nil); r.Code != 404 {
-		t.Fatalf("denied user = %d, want 404", r.Code)
-	}
+	s.owner.expect("DELETE", base+"/"+otherU.Username, nil, http.StatusNoContent)
+	s.owner.expect("DELETE", base+"/"+otherU.Username, nil, 404)
+	other.expect("GET", "/api/documents/"+s.id, nil, 404)
 	if r := s.owner.do("GET", base, nil); len(r.Body["requests"].([]any)) != 0 {
 		t.Fatalf("requests left: %s", r.Raw)
 	}
@@ -270,9 +226,7 @@ func TestTransferOwnership(t *testing.T) {
 		{"to the owner", s.owner, map[string]string{"username": s.ownerUser.Username}, 400},
 		{"no username", s.owner, map[string]string{}, 400},
 	} {
-		if r := tt.c.do("POST", path, tt.body); r.Code != tt.want {
-			t.Fatalf("%s = %d %s, want %d", tt.name, r.Code, r.Raw, tt.want)
-		}
+		tt.c.expect("POST", path, tt.body, tt.want)
 	}
 
 	ownerWS, _, _ := env.join(s.owner, s.id)
@@ -315,12 +269,8 @@ func TestTransferOwnership(t *testing.T) {
 		t.Fatalf("old owner is not an editor: %v", m)
 	}
 	// The new owner can manage the document now.
-	if r := s.editor.do("PUT", "/api/documents/"+s.id+"/link-access", map[string]string{"role": "viewer"}); r.Code != 200 {
-		t.Fatalf("new owner sets link = %d", r.Code)
-	}
-	if r := s.owner.do("PUT", "/api/documents/"+s.id+"/link-access", map[string]string{"role": "none"}); r.Code != 403 {
-		t.Fatalf("old owner sets link = %d, want 403", r.Code)
-	}
+	s.editor.expect("PUT", "/api/documents/"+s.id+"/link-access", map[string]string{"role": "viewer"}, 200)
+	s.owner.expect("PUT", "/api/documents/"+s.id+"/link-access", map[string]string{"role": "none"}, 403)
 }
 
 func TestMembersShowWhoAddedThemAndWhen(t *testing.T) {
@@ -404,12 +354,8 @@ func TestAccessRequestsDoNotOutliveAccess(t *testing.T) {
 	eu := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
 	base := "/api/documents/" + s.id + "/access-requests"
 
-	if r := s.outsider.do("POST", base, nil); r.Code != 202 {
-		t.Fatalf("request = %d", r.Code)
-	}
-	if r := s.owner.do("PUT", "/api/documents/"+s.id+"/members/"+out, map[string]string{"role": "editor"}); r.Code != 200 {
-		t.Fatalf("invite = %d", r.Code)
-	}
+	s.outsider.expect("POST", base, nil, 202)
+	s.owner.expect("PUT", "/api/documents/"+s.id+"/members/"+out, map[string]string{"role": "editor"}, 200)
 	if r := s.owner.do("GET", base, nil); len(r.Body["requests"].([]any)) != 0 {
 		t.Fatalf("request survived the invite: %s", r.Raw)
 	}
@@ -434,9 +380,7 @@ func TestAccessRequestsDoNotOutliveAccess(t *testing.T) {
 		"INSERT INTO access_requests (doc_id, user_id) SELECT $1::uuid, id FROM users WHERE username = $2 ON CONFLICT DO NOTHING", s.id, out); err != nil {
 		t.Fatal(err)
 	}
-	if r := s.owner.do("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": out}); r.Code != 200 {
-		t.Fatalf("transfer = %d %s", r.Code, r.Raw)
-	}
+	s.owner.expect("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": out}, 200)
 	if r := s.outsider.do("GET", base, nil); len(r.Body["requests"].([]any)) != 0 {
 		t.Fatalf("new owner's own request survived the transfer: %s", r.Raw)
 	}
@@ -444,9 +388,7 @@ func TestAccessRequestsDoNotOutliveAccess(t *testing.T) {
 		"INSERT INTO access_requests (doc_id, user_id) SELECT $1::uuid, id FROM users WHERE username = $2", s.id, out); err != nil {
 		t.Fatal(err)
 	}
-	if r := s.outsider.do("POST", base+"/"+out+"/approve", map[string]string{"role": "viewer"}); r.Code != 409 {
-		t.Fatalf("self-approve = %d %s, want 409", r.Code, r.Raw)
-	}
+	s.outsider.expect("POST", base+"/"+out+"/approve", map[string]string{"role": "viewer"}, 409)
 	m := s.outsider.do("GET", "/api/documents/"+s.id+"/members", nil).Body["members"].([]any)
 	for _, x := range m[1:] {
 		if x.(map[string]any)["username"] == out {
@@ -460,9 +402,7 @@ func TestAccessRequestsDoNotOutliveAccess(t *testing.T) {
 		"INSERT INTO doc_members (doc_id, user_id, role) SELECT $1::uuid, id, 'viewer' FROM users WHERE username = $2 ON CONFLICT DO NOTHING", s.id, out); err != nil {
 		t.Fatal(err)
 	}
-	if r := s.outsider.do("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": eu}); r.Code != 200 {
-		t.Fatalf("second transfer = %d %s", r.Code, r.Raw)
-	}
+	s.outsider.expect("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": eu}, 200)
 	if r := s.outsider.do("GET", "/api/documents/"+s.id, nil); r.Body["role"] != "editor" {
 		t.Fatalf("previous owner role = %v, want editor", r.Body["role"])
 	}

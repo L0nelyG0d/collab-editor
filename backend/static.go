@@ -69,7 +69,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, dir, name string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only file
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return false
@@ -97,7 +97,7 @@ func serveFile(w http.ResponseWriter, r *http.Request, dir, name string) bool {
 	h.Add("Vary", "Accept-Encoding")
 	if acceptsGzip(r) {
 		if gz, gzInfo, ok := openRegular(full + ".gz"); ok {
-			defer gz.Close()
+			defer gz.Close() //nolint:errcheck // read-only file
 			h.Set("Content-Encoding", "gzip")
 			content, modTime = gz, gzInfo.ModTime()
 		}
@@ -113,7 +113,7 @@ func openRegular(name string) (*os.File, fs.FileInfo, bool) {
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		f.Close()
+		f.Close() //nolint:errcheck // read-only file, already failing
 		return nil, nil, false
 	}
 	return f, info, true

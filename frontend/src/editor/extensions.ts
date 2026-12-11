@@ -125,7 +125,7 @@ const SafeFormatting = Extension.create({
   },
 })
 
-export interface ShortcutHandlers {
+interface ShortcutHandlers {
   onLink?: () => void
   onShortcuts?: () => void
 }

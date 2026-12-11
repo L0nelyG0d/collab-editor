@@ -65,3 +65,4 @@ TestTrash
 TestPurgeTrash
 TestSocketFollowsMembershipAfterLinkChange
 TestAccessRequestsDoNotOutliveAccess
+TestSchemaMatchesPlan

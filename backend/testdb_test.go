@@ -61,7 +61,7 @@ func knownSkip(t *testing.T, name string) bool {
 	if err != nil {
 		t.Fatalf("open %s: %v", knownSkipsFile, err)
 	}
-	defer f.Close()
+	defer f.Close() //nolint:errcheck // read-only file
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())

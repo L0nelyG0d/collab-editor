@@ -23,9 +23,9 @@ export interface HttpClientOptions {
   onUnauthorized?: () => void
 }
 
-export type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
+type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
 
-export interface HttpClient {
+interface HttpClient {
   request<T>(method: Method, path: string, body?: unknown, opts?: { authCall?: boolean }): Promise<T>
 }
 
