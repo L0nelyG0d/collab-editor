@@ -10,7 +10,7 @@ export function AppHeader({ children }: { children?: ReactNode }) {
   const { logout } = useAuth()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
-  /** Offline with unsynced edits: log out only if the person confirms deleting them. */
+  /** Unsynced edits on this device: log out only if the person confirms deleting them. */
   const [confirmForce, setConfirmForce] = useState(false)
 
   async function onLogout(force = false) {
@@ -22,7 +22,9 @@ export function AppHeader({ children }: { children?: ReactNode }) {
     } catch (err) {
       if (err instanceof UnsyncedChangesError) {
         setError(
-          `Logging out needs a connection: some changes are not saved to the server yet and are kept on this device. ${describeError(err.serverError, 'logout')}`,
+          `Logging out would delete changes that are not saved to the server yet${
+            err.titles.length > 0 ? `, in ${err.titles.map((t) => `“${t}”`).join(', ')}` : ''
+          }. To keep them, open the document with a connection and wait for “Saved”.`,
         )
         setConfirmForce(true)
       } else {
