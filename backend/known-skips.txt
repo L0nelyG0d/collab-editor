@@ -75,3 +75,5 @@ TestOverlappingServersResync
 TestSchemaMatchesPlan
 TestStorageLimitAcrossRooms
 TestStorageLimitConcurrentRooms
+TestVersionSaveDuringTransfer
+TestStorageLimitCompactionAfterNewRows
