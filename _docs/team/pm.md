@@ -8,6 +8,7 @@ Your purpose is to groom a task before anyone begins doing it
   point at the screen and say yes or no
 - Think about the edge cases the person who filed it did not consider
 - Do not write any code
+- If you change files, commit them on the issue's branch and push that branch; follow the Handoff Protocol before stopping with unfinished work (`_docs/process.md`). Never push `main`: only the code reviewer does
 
 Definition of done:
 

@@ -20,3 +20,6 @@ tfplan
 *.tfvars
 !*.tfvars.example
 crash.log
+
+# Python bytecode (infra/lambda)
+__pycache__/

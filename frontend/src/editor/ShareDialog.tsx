@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { validateUsername } from '../auth/validation'
 import { Dialog } from '../components/Dialog'
 import { ApiError } from '../services/http'
@@ -167,12 +167,7 @@ export function ShareDialog({
         onError={setError}
       />
 
-      {doc.viaLink && !isMember && members && (
-        <p className="share__via-link">
-          You can {doc.role === 'editor' ? 'edit' : 'view'} this document through its link. You are not on the list of
-          people with access.
-        </p>
-      )}
+      <LinkAccessNote doc={doc} isMember={isMember} loaded={members !== null} />
 
       {isOwner && requests.length > 0 && (
         <>
@@ -185,67 +180,58 @@ export function ShareDialog({
         </>
       )}
 
-      {loadError && (
-        <div className="notice notice--error" role="alert">
-          <p className="share__load-error">{loadError}</p>
-          <button type="button" className="button" onClick={() => void load()}>
-            Try again
-          </button>
-        </div>
-      )}
-      {!members && !loadError && <p className="share__quiet">Loading people…</p>}
-
-      {members && (
-        <ul className="share__list" aria-label="People with access">
-          {members.map((m) => (
-            <li key={m.username} className="share__person">
-              <span className="share__name">
-                {m.username}
-                {m.username === me && <span className="share__you"> (you)</span>}
-                {m.addedAt && (
-                  <span className="share__added">
-                    {m.addedBy ? `Added by ${m.addedBy} on ${shortDate(m.addedAt)}` : `Added on ${shortDate(m.addedAt)}`}
-                  </span>
-                )}
+      <MemberList
+        members={members}
+        loadError={loadError}
+        onRetry={() => void load()}
+        renderMember={(m) => (
+        <li key={m.username} className="share__person">
+          <span className="share__name">
+            {m.username}
+            {m.username === me && <span className="share__you"> (you)</span>}
+            {m.addedAt && (
+              <span className="share__added">
+                {m.addedBy ? `Added by ${m.addedBy} on ${shortDate(m.addedAt)}` : `Added on ${shortDate(m.addedAt)}`}
               </span>
-              {isOwner && m.role !== 'owner' ? (
-                <span className="share__controls">
-                  <label className="visually-hidden" htmlFor={`role-${m.username}`}>
-                    Role of {m.username}
-                  </label>
-                  <select
-                    id={`role-${m.username}`}
-                    className="share__select"
-                    value={m.role}
-                    onChange={(e) => void changeRole(m.username, e.target.value as MemberRole)}
-                  >
-                    <option value="editor">Editor</option>
-                    <option value="viewer">Viewer</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="button button--quiet doc-row__delete"
-                    aria-label={`Remove ${m.username}`}
-                    onClick={() => void remove(m.username)}
-                  >
-                    Remove
-                  </button>
-                  <button
-                    type="button"
-                    className="button button--quiet"
-                    aria-label={`Make ${m.username} the owner`}
-                    onClick={() => setConfirmOwner(m.username)}
-                  >
-                    Make owner
-                  </button>
-                </span>
-              ) : (
-                <span className="share__role">{ROLE_LABEL[m.role]}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+            )}
+          </span>
+          {isOwner && m.role !== 'owner' ? (
+            <span className="share__controls">
+              <label className="visually-hidden" htmlFor={`role-${m.username}`}>
+                Role of {m.username}
+              </label>
+              <select
+                id={`role-${m.username}`}
+                className="share__select"
+                value={m.role}
+                onChange={(e) => void changeRole(m.username, e.target.value as MemberRole)}
+              >
+                <option value="editor">Editor</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <button
+                type="button"
+                className="button button--quiet doc-row__delete"
+                aria-label={`Remove ${m.username}`}
+                onClick={() => void remove(m.username)}
+              >
+                Remove
+              </button>
+              <button
+                type="button"
+                className="button button--quiet"
+                aria-label={`Make ${m.username} the owner`}
+                onClick={() => setConfirmOwner(m.username)}
+              >
+                Make owner
+              </button>
+            </span>
+          ) : (
+            <span className="share__role">{ROLE_LABEL[m.role]}</span>
+          )}
+        </li>
+        )}
+      />
 
       {isOwner && confirmOwner && (
         <ConfirmOwner username={confirmOwner} onConfirm={() => void makeOwner(confirmOwner)} onCancel={() => setConfirmOwner(null)} />
@@ -538,5 +524,48 @@ function ConfirmOwner({ username, onConfirm, onCancel }: { username: string; onC
         </button>
       </div>
     </div>
+  )
+}
+
+/** Shown to someone who reaches the document only through its link. */
+function LinkAccessNote({ doc, isMember, loaded }: { doc: DocumentInfo; isMember: boolean; loaded: boolean }) {
+  if (!doc.viaLink || isMember || !loaded) return null
+  return (
+    <p className="share__via-link">
+      You can {doc.role === 'editor' ? 'edit' : 'view'} this document through its link. You are not on the list of
+      people with access.
+    </p>
+  )
+}
+
+/** The people with access, or why they are not shown yet. */
+function MemberList({
+  members,
+  loadError,
+  onRetry,
+  renderMember,
+}: {
+  members: Member[] | null
+  loadError: string | null
+  onRetry: () => void
+  renderMember: (m: Member) => ReactNode
+}) {
+  return (
+    <>
+      {loadError && (
+        <div className="notice notice--error" role="alert">
+          <p className="share__load-error">{loadError}</p>
+          <button type="button" className="button" onClick={onRetry}>
+            Try again
+          </button>
+        </div>
+      )}
+      {!members && !loadError && <p className="share__quiet">Loading people…</p>}
+      {members && (
+        <ul className="share__list" aria-label="People with access">
+          {members.map(renderMember)}
+        </ul>
+      )}
+    </>
   )
 }

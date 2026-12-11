@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { validatePassword, validateUsername } from '../auth/validation'
@@ -55,7 +55,7 @@ export function AuthPage({ mode }: { mode: Mode }) {
   }
 
   const heading = isLogin ? 'Log in' : 'Create an account'
-  const submitLabel = isLogin ? (pending ? 'Logging in…' : 'Log in') : pending ? 'Creating account…' : 'Create account'
+  const submitLabel = submitText(isLogin, pending)
 
   return (
     <div className="auth">
@@ -80,64 +80,32 @@ export function AuthPage({ mode }: { mode: Mode }) {
         )}
 
         <form className="auth__form" onSubmit={onSubmit} noValidate aria-busy={pending}>
-          <div className="field">
-            <label htmlFor={`${id}-username`}>Username</label>
-            {!isLogin && (
-              <p className="field__hint" id={`${id}-username-hint`}>
-                3 to 32 lowercase letters, digits, “-” or “_”.
-              </p>
-            )}
-            <input
-              ref={usernameRef}
-              id={`${id}-username`}
-              name="username"
-              autoComplete="username"
-              autoCapitalize="none"
-              spellCheck={false}
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              aria-invalid={fieldErrors.username ? true : undefined}
-              aria-describedby={
-                [!isLogin && `${id}-username-hint`, fieldErrors.username && `${id}-username-error`]
-                  .filter(Boolean)
-                  .join(' ') || undefined
-              }
-            />
-            {fieldErrors.username && (
-              <p className="field__error" id={`${id}-username-error`}>
-                {fieldErrors.username}
-              </p>
-            )}
-          </div>
+          <AuthField
+            id={`${id}-username`}
+            name="username"
+            label="Username"
+            hint={isLogin ? null : '3 to 32 lowercase letters, digits, “-” or “_”.'}
+            error={fieldErrors.username}
+            inputRef={usernameRef}
+            value={username}
+            onChange={setUsername}
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
 
-          <div className="field">
-            <label htmlFor={`${id}-password`}>Password</label>
-            {!isLogin && (
-              <p className="field__hint" id={`${id}-password-hint`}>
-                At least 8 characters.
-              </p>
-            )}
-            <input
-              ref={passwordRef}
-              id={`${id}-password`}
-              name="password"
-              type="password"
-              autoComplete={isLogin ? 'current-password' : 'new-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              aria-invalid={fieldErrors.password ? true : undefined}
-              aria-describedby={
-                [!isLogin && `${id}-password-hint`, fieldErrors.password && `${id}-password-error`]
-                  .filter(Boolean)
-                  .join(' ') || undefined
-              }
-            />
-            {fieldErrors.password && (
-              <p className="field__error" id={`${id}-password-error`}>
-                {fieldErrors.password}
-              </p>
-            )}
-          </div>
+          <AuthField
+            id={`${id}-password`}
+            name="password"
+            label="Password"
+            hint={isLogin ? null : 'At least 8 characters.'}
+            error={fieldErrors.password}
+            inputRef={passwordRef}
+            value={password}
+            onChange={setPassword}
+            type="password"
+            autoComplete={isLogin ? 'current-password' : 'new-password'}
+          />
 
           <button className="button button--primary auth__submit" type="submit" disabled={pending}>
             {submitLabel}
@@ -159,6 +127,58 @@ export function AuthPage({ mode }: { mode: Mode }) {
       <aside className="auth__sheet-col">
         <InkSheet />
       </aside>
+    </div>
+  )
+}
+
+function submitText(isLogin: boolean, pending: boolean): string {
+  if (isLogin) return pending ? 'Logging in…' : 'Log in'
+  return pending ? 'Creating account…' : 'Create account'
+}
+
+/** A labelled input with an optional hint and its error, linked for screen readers. */
+function AuthField(props: {
+  id: string
+  name: string
+  label: string
+  hint: string | null
+  error: string | undefined
+  inputRef: RefObject<HTMLInputElement | null>
+  value: string
+  onChange: (value: string) => void
+  type?: string
+  autoComplete: string
+  autoCapitalize?: string
+  spellCheck?: boolean
+}) {
+  const { id, hint, error } = props
+  const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined
+  return (
+    <div className="field">
+      <label htmlFor={id}>{props.label}</label>
+      {hint && (
+        <p className="field__hint" id={`${id}-hint`}>
+          {hint}
+        </p>
+      )}
+      <input
+        ref={props.inputRef}
+        id={id}
+        name={props.name}
+        type={props.type}
+        autoComplete={props.autoComplete}
+        autoCapitalize={props.autoCapitalize}
+        spellCheck={props.spellCheck}
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value)}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy}
+      />
+      {error && (
+        <p className="field__error" id={`${id}-error`}>
+          {error}
+        </p>
+      )}
     </div>
   )
 }

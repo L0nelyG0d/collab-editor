@@ -10,7 +10,7 @@ export interface CollabSession {
   provider: CollabProvider
 }
 
-export interface LocalCopy {
+interface LocalCopy {
   /** The device's stored copy has been applied (or there was none). */
   ready: boolean
   /** It held content: the document can be edited before the first sync. */

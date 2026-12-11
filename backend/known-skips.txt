@@ -66,3 +66,4 @@ TestSocketFollowsMembershipAfterLinkChange
 TestAccessRequestsDoNotOutliveAccess
 TestOverlappingServersCompactionKeepsUpdates
 TestOverlappingServersResync
+TestSchemaMatchesPlan

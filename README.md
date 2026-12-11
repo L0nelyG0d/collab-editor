@@ -50,7 +50,7 @@ Frontend only, from `frontend/`:
 - `npm run dev`, `npm test`, `npm run build`, `npm run typecheck`;
 - `npm run preview` serves the production build, behind the same `/api` proxy.
 
-There is no end-to-end (Playwright) suite or `make e2e` target yet. Task #9 in `_docs/tasks.md` adds them.
+`make e2e` builds the app, serves it on port 18765 and runs the Playwright flows in `e2e/` against the local cluster. The E2E workflow runs the same on every push to `main`.
 
 ## Configuration
 
