@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -350,5 +351,91 @@ func TestStorageLimitIgnoresOtherOwners(t *testing.T) {
 	w.send(updateFrame(1, strings.Repeat("u", 600)))
 	if !ackedOrFull(w) {
 		t.Errorf("a live update of 600 bytes was refused for another owner's storage")
+	}
+}
+
+// A version saved while the document changes owner is checked against the
+// owner who ends up storing it (#33): the save waits for the transfer.
+func TestVersionSaveDuringTransfer(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	owner, _ := env.registered()
+	next, nu := env.registered()
+	id := owner.createDoc("Shared")["id"].(string)
+	addMember(t, id, nu.ID, roleEditor)
+	next.saveVersion(next.createDoc("Their own")["id"].(string), "Big", strings.Repeat("n", 600))
+
+	// A transfer to next is in progress: it holds the document's row lock,
+	// as transfer does.
+	ctx := context.Background()
+	tx, err := testDB(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
+	var pid int32
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM documents WHERE id = $1::uuid FOR UPDATE", id); err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan response, 1)
+	go func() {
+		saved <- next.do("POST", "/api/documents/"+id+"/versions", map[string]string{"name": "v", "state": b64(strings.Repeat("v", 500))})
+	}()
+	waitUntilBlockedBy(t, pid)
+	if _, err := tx.Exec(ctx, "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", id, nu.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// next stores 600 bytes already; 500 more do not fit.
+	expectLimit(t, <-saved, "storage")
+}
+
+// waitUntilBlockedBy waits until some query waits for a lock that the
+// database session pid holds.
+func waitUntilBlockedBy(t *testing.T, pid int32) {
+	t.Helper()
+	deadline := time.Now().Add(wsTimeout)
+	for time.Now().Before(deadline) {
+		var n int
+		err := testDB(t).QueryRow(context.Background(),
+			"SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", pid).Scan(&n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("nothing waited for session %d", pid)
+}
+
+// A COMPACT replaces only the snapshot and the rows up to its seq, so its
+// growth is counted against those alone: rows written after the request do
+// not make room for a larger state (#33).
+func TestStorageLimitCompactionAfterNewRows(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	env.srv.hub.compactAfter = 1
+	s := env.sharedDoc()
+	w, _, _ := env.join(s.owner, s.id)
+	w.write(1, "one")
+	w.write(2, "two")
+	w.expectCompactRequest(2)
+	w.write(3, strings.Repeat("3", 500)) // after the request: stays in the log
+	// 506 bytes are stored. Replacing the 6 bytes up to seq 2 with 600 would
+	// store 1100.
+	w.send(compactFrame(2, strings.Repeat("x", 600)))
+	w.send(updateFrame(4, "z"))
+	ackedOrFull(w) // the room has handled the COMPACT
+	if d := loadStored(t, s.id); d.snapshotSeq != 0 {
+		t.Fatalf("a snapshot that passes the limit was stored: snapshot_seq %d, %d bytes", d.snapshotSeq, len(d.snapshot))
 	}
 }
