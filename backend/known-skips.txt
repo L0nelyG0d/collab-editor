@@ -71,3 +71,5 @@ TestPurgeTrash
 TestSocketFollowsMembershipAfterLinkChange
 TestAccessRequestsDoNotOutliveAccess
 TestSchemaMatchesPlan
+TestStorageLimitAcrossRooms
+TestStorageLimitConcurrentRooms

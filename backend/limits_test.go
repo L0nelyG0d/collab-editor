@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/coder/websocket"
 )
 
 func TestLimitsFromEnv(t *testing.T) {
@@ -172,4 +176,72 @@ func TestTransferRespectsNewOwnersLimits(t *testing.T) {
 	if r := s.owner.do("GET", "/api/documents/"+s.id, nil); r.Body["role"] != roleOwner {
 		t.Fatalf("after the refusal the role is %v", r.Body["role"])
 	}
+}
+
+// Rooms of the same owner share the byte limit: each write is checked
+// against what all of the owner's documents store (#33).
+func TestStorageLimitAcrossRooms(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	c, _ := env.registered()
+	a := c.createDoc("A")["id"].(string)
+	b := c.createDoc("B")["id"].(string)
+	wa, _, _ := env.join(c, a)
+	wb, _, _ := env.join(c, b)
+	wa.write(1, "x") // both rooms have looked at the owner's storage
+	wb.write(1, "y")
+	wa.write(2, strings.Repeat("a", 600))
+	wb.send(updateFrame(2, strings.Repeat("b", 600)))
+	wb.expectClose(closeStorageFull)
+	if n, _ := storedUpdates(t, b); n != 1 {
+		t.Fatalf("room B stored %d updates, want 1", n)
+	}
+}
+
+// Writes in several rooms at the same moment cannot pass the limit together.
+func TestStorageLimitConcurrentRooms(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	c, _ := env.registered()
+	var writers []*wsClient
+	for i := range 5 {
+		id := c.createDoc(fmt.Sprint("Doc ", i))["id"].(string)
+		w, _, _ := env.join(c, id)
+		w.write(1, "x")
+		writers = append(writers, w)
+	}
+	for _, w := range writers {
+		w.send(updateFrame(2, strings.Repeat("z", 300)))
+	}
+	stored := 0
+	for _, w := range writers {
+		if ackedOrFull(w) {
+			stored++
+		}
+	}
+	// 5 bytes are already stored, so 3 updates of 300 fit and a fourth does not.
+	if stored != 3 {
+		t.Fatalf("%d updates of 300 bytes stored, want 3", stored)
+	}
+}
+
+// ackedOrFull reads the answer to an update: true for its ACK, false when the
+// connection closes because the owner's storage is full.
+func ackedOrFull(w *wsClient) bool {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), wsTimeout)
+	defer cancel()
+	_, f, err := w.conn.Read(ctx)
+	if err == nil {
+		if f[0] != msgAck {
+			w.t.Fatalf("want ACK, got %x", f)
+		}
+		return true
+	}
+	if got := websocket.CloseStatus(err); got != closeStorageFull {
+		w.t.Fatalf("closed with %d (%v), want %d", got, err, closeStorageFull)
+	}
+	return false
 }
