@@ -45,3 +45,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 54 | AI agent FinOps dashboard | Orchestrator with persisted run logs and read-only access | feature, finops, ai-agent, observability, blocked |
 | 55 | Deterministic evals for AI features | Implemented AI feature and approved eval criteria | feature, ai-agent, needs-decision, blocked, ci-cd |
 | 70 | Production outage and SLO alerts to Telegram | 11 | feature, infra, observability |
+| 71 | AI On-Call Responder: read-only diagnosis attached to each alert | 70 | feature, observability, ai-agent, infra |
