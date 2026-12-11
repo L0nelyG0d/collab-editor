@@ -1,0 +1,7 @@
+{
+  "Issues": [
+    {"FromLinter": "errcheck", "Text": "Error return value of file.Close is not checked", "Pos": {"Filename": "/head/backend/existing.go", "Line": 11, "Column": 8}},
+    {"FromLinter": "gocyclo", "Text": "cyclomatic complexity 17 of func BodyOnly is high (> 15)", "Pos": {"Filename": "/head/backend/body.go", "Line": 3, "Column": 1}},
+    {"FromLinter": "errcheck", "Text": "Error return value of file.Close is not checked", "Pos": {"Filename": "/head/backend/existing.go", "Line": 26, "Column": 8}}
+  ]
+}

@@ -1,0 +1,15 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - gocyclo
+    - unused
+    - ineffassign
+    - errcheck
+    - staticcheck
+  settings:
+    gocyclo:
+      min-complexity: 15
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
