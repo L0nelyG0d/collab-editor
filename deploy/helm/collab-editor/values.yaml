@@ -17,6 +17,11 @@ replicaCount: 1
 # "development" until TLS is in front.
 appEnv: production
 
+# Proxies allowed to name the client in X-Forwarded-For (login and register
+# limits). The ALB and Traefik both have addresses in the VPC
+# (infra/environments/prod/main.tf, aws_vpc.main).
+trustedProxies: "10.42.0.0/16"
+
 # Kubernetes Secret with DATABASE_URL and JWT_SECRET, created by the deploy
 # step from AWS Secrets Manager. Never in values or in git.
 runtimeSecretName: collab-editor-runtime
@@ -27,6 +32,12 @@ resources:
     memory: 128Mi
   limits:
     memory: 256Mi
+
+# Storage limits (temporary values, #33). RDS starts at 20 GB.
+limits:
+  documentsPerUser: 100
+  versionsPerDocument: 50
+  storageMBPerUser: 200
 
 ingress:
   enabled: true

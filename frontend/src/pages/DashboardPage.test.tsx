@@ -281,7 +281,7 @@ describe('dashboard', () => {
 
 describe('sortNewestFirst', () => {
   const doc = (id: string, updatedAt: string) =>
-    ({ id, title: id, owner: 'a', role: 'owner', createdAt: updatedAt, updatedAt }) as const
+    ({ id, title: id, owner: 'a', role: 'owner', linkRole: null, viaLink: false, createdAt: updatedAt, updatedAt, trashedAt: null }) as const
 
   it.each([
     ['fraction digits differ', ['2026-12-05T10:00:00.5Z', '2026-12-05T10:00:00.51Z'], ['1', '0']],

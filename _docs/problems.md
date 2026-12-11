@@ -13,7 +13,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 | ID | Priority | Problem | Issue | Status | Held by / branch |
 |---|---|---|---|---|---|
-| P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | PR #36, `issue-30-client-ip` |
+| P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
 | P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
@@ -29,7 +29,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`
 - **Cause:** it uses the peer address, which behind Traefik is the same for everyone. The whole site gets 10 registrations and 30 failed logins per 15 minutes.
-- **Done:** `TRUSTED_PROXIES` names the proxies whose `X-Forwarded-For` counts; set in the Helm chart; tested.
+- **Done:** `TRUSTED_PROXIES` names the proxies whose `X-Forwarded-For` counts; set in the Helm chart; tested. Redone as `test: reproduce #30` then `fix: #30`; the regression test drives `run()` from the environment.
 - **Left:** QA and review. After the deploy, use up the register limit from one address and check that another address still gets through.
 
 ### P-02 Compaction can delete updates while two pods overlap

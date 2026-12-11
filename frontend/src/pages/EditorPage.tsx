@@ -258,6 +258,7 @@ export function EditorPage() {
         pageNotice={pageNotice}
         onBack={() => navigate('/')}
         onDiscard={() => void discardLocal()}
+        onRetry={() => provider?.reconnect()}
       />
       {sessionEnded && (
         <ReauthForm
@@ -458,6 +459,7 @@ function EditorBanners(props: {
   pageNotice: { text: string; error: boolean } | null
   onBack: () => void
   onDiscard: () => void
+  onRetry: () => void
 }) {
   const { loadError, stopReason, pageNotice } = props
   return (
@@ -483,6 +485,17 @@ function EditorBanners(props: {
           </p>
           <button type="button" className="button" onClick={props.onDiscard}>
             Discard unsaved changes
+          </button>
+        </div>
+      )}
+      {stopReason === 'storage-full' && (
+        <div className="editor-banner notice notice--error" role="alert">
+          <p>
+            Your last changes are not saved: the storage of this document’s owner is full. They are kept on this device.
+            The owner can make room by deleting documents for good from the trash; then try again.
+          </p>
+          <button type="button" className="button" onClick={props.onRetry}>
+            Try again
           </button>
         </div>
       )}

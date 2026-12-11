@@ -207,9 +207,21 @@ func (s *Server) createDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := documentJSON{Title: title, Owner: u.Username, Role: roleOwner}
-	err := s.DB.QueryRow(r.Context(),
-		`INSERT INTO documents (owner_id, title) VALUES ($1, $2)
-		RETURNING id::text, created_at, updated_at`, u.ID, title).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
+		count, _, err := lockUsage(r.Context(), tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if count >= s.Limits.DocumentsPerUser {
+			return s.Limits.documentsError()
+		}
+		return tx.QueryRow(r.Context(),
+			`INSERT INTO documents (owner_id, title) VALUES ($1, $2)
+			RETURNING id::text, created_at, updated_at`, u.ID, title).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+	})
+	if writeLimitError(w, err) {
+		return
+	}
 	if err != nil {
 		internalError(w, err)
 		return
@@ -366,8 +378,8 @@ func (s *Server) restoreDocument(w http.ResponseWriter, r *http.Request) {
 // duplicateDocument handles POST /api/documents/{id}/duplicate: anyone who
 // can read the document gets a copy they own, titled "Copy of <title>"
 // (cut to the title limit). The server cannot merge Yjs, so the copy takes
-// the snapshot and the update rows as they are, with their seqs, read in one
-// consistent snapshot. Members, link access, versions and access requests
+// the snapshot and the update rows as they are, with their seqs, while the
+// source is locked against updates and compaction. Members, link access, versions and access requests
 // are not copied; comments come along only as far as they live in the Yjs
 // state.
 func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
@@ -381,8 +393,30 @@ func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
 		title = title[:maxTitle]
 	}
 	var copyID string
-	err := pgx.BeginTxFunc(r.Context(), s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
-		err := tx.QueryRow(r.Context(), `
+	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
+		count, used, err := lockUsage(r.Context(), tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if count >= s.Limits.DocumentsPerUser {
+			return s.Limits.documentsError()
+		}
+		// Updates and compaction both change this row, so they wait.
+		if _, err := tx.Exec(r.Context(), "SELECT 1 FROM documents WHERE id = $1::uuid FOR SHARE", src.ID); err != nil {
+			return err
+		}
+		var size int64
+		err = tx.QueryRow(r.Context(), documentBytesSQL, src.ID).Scan(&size)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if used+size > s.Limits.StoragePerUser {
+			return s.Limits.storageError()
+		}
+		err = tx.QueryRow(r.Context(), `
 			INSERT INTO documents (owner_id, title, snapshot, snapshot_seq, last_seq)
 			SELECT $2, $3, snapshot, snapshot_seq, last_seq FROM documents
 			WHERE id = $1::uuid AND trashed_at IS NULL
@@ -398,6 +432,9 @@ func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
 			SELECT $2::uuid, seq, data FROM doc_updates WHERE doc_id = $1::uuid`, src.ID, copyID)
 		return err
 	})
+	if writeLimitError(w, err) {
+		return
+	}
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return

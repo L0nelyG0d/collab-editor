@@ -31,11 +31,19 @@ const isDoc = (v: unknown): v is DocumentInfo =>
   typeof (v as DocumentInfo).title === 'string' &&
   ['owner', 'editor', 'viewer'].includes((v as DocumentInfo).role)
 
+/**
+ * A copy saved by an older version of the app may lack fields that the API
+ * now always sends (#64), so fill them with their empty values.
+ */
+function withWireDefaults(d: DocumentInfo | null): DocumentInfo | null {
+  return d && { ...d, linkRole: d.linkRole ?? null, viaLink: d.viaLink ?? false, trashedAt: d.trashedAt ?? null }
+}
+
 export const offlineProfile = {
   saveMe: (u: User) => localStorage.setItem(ME, JSON.stringify(u)),
   loadMe: () => read(ME, isUser),
   saveDoc: (userId: number, d: DocumentInfo) => localStorage.setItem(docKey(userId, d.id), JSON.stringify(d)),
-  loadDoc: (userId: number, docId: string) => read(docKey(userId, docId), isDoc),
+  loadDoc: (userId: number, docId: string) => withWireDefaults(read(docKey(userId, docId), isDoc)),
   forgetDoc(userId: number, docId: string) {
     localStorage.removeItem(docKey(userId, docId))
     localStorage.removeItem(unsyncedKey(userId, docId))

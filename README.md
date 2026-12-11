@@ -62,7 +62,9 @@ Configuration is read from the environment, never from committed files.
 | `JWT_SECRET` | backend (required) | Session signing key, at least 32 bytes |
 | `PORT` | backend | Listen port, default 8080 |
 | `APP_ENV` | backend | `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
+| `TRUSTED_PROXIES` | backend | Comma-separated CIDRs of the reverse proxies in front. Only they may name the client in `X-Forwarded-For`, which the login and register limits use. Empty by default: the header is ignored |
 | `STATIC_DIR` | backend | Folder of the built frontend to serve (the image sets it) |
+| `MAX_DOCUMENTS_PER_USER`, `MAX_VERSIONS_PER_DOCUMENT`, `MAX_STORAGE_MB_PER_USER` | backend | Storage limits; default 100, 50 and 200 |
 | `API_PROXY_TARGET` | Vite dev and preview | Where `/api` (HTTP and WebSocket) and `/healthz` go; default `http://localhost:8080`, and `make dev` sets it from `PORT` |
 | `PGTEST_PORT` | scripts, Makefile | Port of the local test cluster (default 54330) |
 | `APP_PORT`, `POSTGRES_PASSWORD` | Docker Compose | Published port, and the database password created in `.env` by `make up` |
@@ -134,7 +136,7 @@ _docs/             plan, API spec, design, backlog, process, questions
   - Log out deletes the local copies. If one holds edits the server does not have, it asks first. Offline, the server session stays open.
   - Right after an offline reload the status says "not saved yet" until the server has confirmed the local copy.
   - When a session expires with unsent edits, the page keeps them and asks you to log in again in place.
-- **Rate limits are per client address**, IPv6 grouped by /64. Behind a reverse proxy every client shares the proxy's address; trusting a proxy header is decided with the deployment (#11).
+- **Rate limits are per client address**, IPv6 grouped by /64. Behind a reverse proxy, set `TRUSTED_PROXIES`; without it every client shares the proxy's address.
 - **Hosting.** The image and Compose file run the app anywhere Docker runs. The public deployment target is AWS (`ap-southeast-2`); the detailed architecture is pending approval (Q1, `_docs/rules.md`, #11).
 
 ## Documents

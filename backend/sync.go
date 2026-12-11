@@ -35,6 +35,8 @@ const (
 
 	closeForbidden websocket.StatusCode = 4403 // write by a viewer, lost access
 	closeNotFound  websocket.StatusCode = 4404 // document deleted
+	// closeStorageFull: the owner's storage is full, the update was not stored.
+	closeStorageFull websocket.StatusCode = 4422
 
 	syncWriteTimeout = 10 * time.Second
 	syncPingInterval = 30 * time.Second
@@ -58,6 +60,8 @@ type hub struct {
 	onRoomClosed func(docID string)
 	// compactAfter is the compaction threshold (compactAfter; tests lower it).
 	compactAfter int64
+	// maxStorage is the limit of stored bytes per owner.
+	maxStorage func() int64
 
 	mu    sync.Mutex
 	rooms map[string]*room
@@ -295,21 +299,12 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	var seq, snapshotSeq int64
-	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx,
-			"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid AND trashed_at IS NULL RETURNING last_seq, snapshot_seq",
-			rm.id).Scan(&seq, &snapshotSeq)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
-		}
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, $2, $3)", rm.id, seq, data)
-		return err
-	})
+	seq, snapshotSeq, err := rm.storeUpdate(ctx, data)
 	switch {
+	case errors.Is(err, errStorageFull):
+		c.closeWith(closeStorageFull, "storage full")
+		rm.drop(c)
+		return
 	case errors.Is(err, errNotFound):
 		rm.gone = true
 		rm.closeAll(closeNotFound, "document deleted")
@@ -332,6 +327,43 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	c.send(ackFrame(msgID, uint64(seq)))
 	rm.broadcast(c, seqFrame(msgUpdate, uint64(seq), data))
 	rm.maybeAskCompact(c, seq, snapshotSeq)
+}
+
+// storeUpdate appends data to the document's log. The owner's account is
+// locked first (see lockUsage), so writes in all of the owner's rooms, on any
+// server, are checked one after another against the byte limit: the limit is
+// never passed. errStorageFull when data does not fit.
+func (rm *room) storeUpdate(ctx context.Context, data []byte) (seq, snapshotSeq int64, err error) {
+	for range 3 { // the owner may change between reading and locking
+		err = pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
+			owner, used, err := lockDocumentOwner(ctx, tx, rm.id)
+			if err != nil {
+				return err
+			}
+			if used+int64(len(data)) > rm.hub.maxStorage() {
+				return errStorageFull
+			}
+			var now int64
+			err = tx.QueryRow(ctx,
+				"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid AND trashed_at IS NULL RETURNING last_seq, snapshot_seq, owner_id",
+				rm.id).Scan(&seq, &snapshotSeq, &now)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if now != owner {
+				return errOwnerChanged
+			}
+			_, err = tx.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, $2, $3)", rm.id, seq, data)
+			return err
+		})
+		if !errors.Is(err, errOwnerChanged) {
+			return seq, snapshotSeq, err
+		}
+	}
+	return 0, 0, err
 }
 
 // resync closes every connection with 1001 because rows were committed by
@@ -377,10 +409,24 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
+	// A full state is normally smaller than the snapshot and rows up to seq
+	// that it replaces; what it adds counts like an update. Refused, the log
+	// simply stays.
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
+		owner, used, err := lockDocumentOwner(ctx, tx, rm.id)
+		if err != nil {
+			return err
+		}
+		var replaced int64
+		if err := tx.QueryRow(ctx, compactedBytesSQL, rm.id, seq).Scan(&replaced); err != nil {
+			return err
+		}
+		if grow := int64(len(state)) - replaced; grow > 0 && used+grow > rm.hub.maxStorage() {
+			return nil
+		}
 		tag, err := tx.Exec(ctx,
-			"UPDATE documents SET snapshot = $2, snapshot_seq = $3 WHERE id = $1::uuid AND snapshot_seq < $3",
-			rm.id, state, seq)
+			"UPDATE documents SET snapshot = $2, snapshot_seq = $3 WHERE id = $1::uuid AND snapshot_seq < $3 AND owner_id = $4",
+			rm.id, state, seq, owner)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err // deleted, or already compacted further
 		}

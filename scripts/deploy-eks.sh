@@ -112,8 +112,12 @@ EOF
   dev_jwt="$(kubectl -n "$namespace" get secret collab-editor-runtime \
     -o jsonpath='{.data.JWT_SECRET}' 2>/dev/null | base64 -d || true)"
   if [[ -z "$dev_jwt" ]]; then dev_jwt="$(openssl rand -hex 32)"; fi
+  # Stop if the rewrite did not match (the URL format changed): dev would
+  # otherwise run on the prod database. The message must not hold the URL.
   runtime_json="$(jq --arg jwt "$dev_jwt" --arg db "$dev_database" \
-    '.DATABASE_URL |= sub("/collab\\?"; "/" + $db + "?") | .JWT_SECRET = $jwt' <<<"$runtime_json")"
+    '.DATABASE_URL |= sub("/collab\\?"; "/" + $db + "?") | .JWT_SECRET = $jwt
+     | if (.DATABASE_URL | contains("/" + $db + "?")) then . else error("DATABASE_URL does not point to " + $db + "; dev deploy stopped") end' \
+    <<<"$runtime_json")"
   unset dev_jwt
 fi
 

@@ -31,5 +31,6 @@ Documents - look these up when relevant, don't load them all up front
 - `_docs/testing-guidelines.md` - read before writing tests
 - `_docs/DESIGN.md` - read before anything touching the UI
 - `_docs/rules.md` - deploy, infra and cloud rules (AWS). Read before any deploy, infra or ops task
+- `_docs/deploy.md` - how to deploy, roll back and troubleshoot
 
 Test database: throwaway local Postgres 16 on port 54330, `TEST_DATABASE_URL=postgres://test@localhost:54330/collab?sslmode=disable` (`make testdb`; pg_ctl at `/opt/homebrew/opt/postgresql@16/bin`, data in the git-ignored `.pgtest/`).

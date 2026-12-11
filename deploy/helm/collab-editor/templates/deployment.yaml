@@ -37,10 +37,18 @@ spec:
             - name: http
               containerPort: 8080
           env:
+            - name: MAX_DOCUMENTS_PER_USER
+              value: {{ .Values.limits.documentsPerUser | quote }}
+            - name: MAX_VERSIONS_PER_DOCUMENT
+              value: {{ .Values.limits.versionsPerDocument | quote }}
+            - name: MAX_STORAGE_MB_PER_USER
+              value: {{ .Values.limits.storageMBPerUser | quote }}
             - name: APP_ENV
               value: {{ .Values.appEnv | quote }}
             - name: PORT
               value: "8080"
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.trustedProxies | quote }}
           envFrom:
             - secretRef:
                 name: {{ .Values.runtimeSecretName }}
