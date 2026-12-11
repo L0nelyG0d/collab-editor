@@ -17,7 +17,6 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
 | P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
-| P-05 | P1 | The deploy role and the dev database user can reach production | #44, #11 | blocked: the user approves the Terraform plan in #44 | draft PR #45, `issue-44-separate-dev-prod` (contains PR #42) |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | #46 (Q3, Q4, Q5 in `questions.md`) | blocked: protocol decision | - |
@@ -49,14 +48,6 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Done:** register, create, write and reload; two users editing together. `make e2e` passes locally, also three times in a row.
 - **Left:** QA and review. Check the first run of the E2E workflow after the merge, since it starts only on `main`.
 
-### P-05 The deploy role and the dev database user can reach production
-- **Where:** `infra/environments/prod/oidc.tf`, `deploy/k8s/deployer-rbac.yaml`, `scripts/deploy-eks.sh`
-- **Effect:** one IAM role serves dev and prod, so only GitHub's approval protects prod. Dev pods hold the RDS master user.
-- **Done:** the deploy stops if dev would use the prod database URL (PR #42).
-- **Cost:** none needed. IAM roles, RBAC and a second database user run on the existing cluster and RDS instance; the estimate is in #11.
-- **Prepared, not applied:** two roles, rights per namespace, the `collab_dev` user. Plan: 6 to add, 3 to change, 0 to destroy.
-- **Left:** approval, then the steps listed in #44. Do not merge PR #45 before the apply. The repository owner restricts the `production` environment to `main` and forbids self-review.
-
 ### P-06 Log out deletes unsynced edits of closed documents
 - **Where:** `logout` in `frontend/src/auth/AuthContext.tsx`; only an open `EditorPage` registers a guard
 - **Done:** unsynced documents are noted in `localStorage`; log out asks before clearing, online too.
@@ -87,3 +78,4 @@ Move the row here with the merge commit; delete it after the next full check.
 
 | ID | Problem | Issue | Solved in |
 |---|---|---|---|
+| P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
