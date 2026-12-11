@@ -110,7 +110,7 @@ Lambda logs (command above). `cannot read secret …` means step 4 was not done;
 
 ## AI On-Call Responder
 
-For every 🔴 ALARM the Lambda first sends the page, then replies to it with a diagnostic packet. The page never waits for the diagnosis. After the page is out nothing can fail the invocation, and the diagnosis starts only if at least 77 s of the 120 s timeout are left, so a slow or failing diagnosis never makes Lambda retry and page twice. ✅ recoveries get no diagnosis.
+The Lambda attempts every page in the invocation before starting any diagnosis. For each successfully sent 🔴 ALARM page, it replies with a diagnostic packet if at least 77 s of the 120 s timeout are left. ✅ recoveries get no diagnosis. A diagnosis or reply failure does not trigger a retry. If any page failed, the invocation fails at the end so Lambda can retry delivery.
 
 **Evidence (all read-only):**
 - ALB metrics of the last 15 minutes from CloudWatch: requests, target 5xx, ALB 5xx, p95 latency, healthy and unhealthy targets. IAM allows only `cloudwatch:GetMetricData`.
