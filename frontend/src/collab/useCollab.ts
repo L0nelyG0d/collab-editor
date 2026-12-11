@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
+import { offlineProfile } from '../lib/offlineProfile'
 import { isAwarenessUser } from './inks'
 import type { LocalDocStore } from './localStore'
 import { CollabProvider, documentSocketUrl, type StopReason, type SyncStatus, type WebSocketFactory } from './provider'
@@ -42,6 +43,17 @@ export function useCollabSession(
     const doc = new Y.Doc()
     const copy = localStore.open(userId, docId, doc)
     const provider = new CollabProvider({ url: documentSocketUrl(docId), doc, readOnly, createSocket })
+    // Log out deletes local copies, also of documents that are closed by then:
+    // note which ones hold edits the server lacks. Before the first sync
+    // nothing is known, so an earlier note stays.
+    let noted: boolean | null = null
+    const noteUnsynced = () => {
+      const unsynced = provider.hasUnsavedChanges
+      if (unsynced === noted || (!unsynced && !provider.isSynced)) return
+      noted = unsynced
+      offlineProfile.setUnsynced(userId, docId, unsynced)
+    }
+    provider.on('status', noteUnsynced)
     setSession({ doc, provider })
     const settle = () => {
       // An empty document has a one-byte state vector.
@@ -51,6 +63,7 @@ export function useCollabSession(
     const teardown = () => {
       if (!alive) return
       alive = false
+      provider.off('status', noteUnsynced)
       provider.destroy()
       copy.destroy()
       doc.destroy()
@@ -71,6 +84,7 @@ export function useCollabSession(
     if (!docId) return
     teardownRef.current?.()
     await localStore.clear(userId, docId).catch(() => undefined)
+    offlineProfile.setUnsynced(userId, docId, false)
     setGeneration((g) => g + 1)
   }, [docId, userId, localStore])
 
