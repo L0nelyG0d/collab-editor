@@ -273,6 +273,113 @@ func TestTransferRespectsNewOwnersStorage(t *testing.T) {
 	}
 }
 
+// storeSnapshot makes c's new, empty document docID hold state as its
+// snapshot through the real compaction flow (the hub needs compactAfter = 1).
+// One update of 1 byte follows the snapshot.
+func storeSnapshot(t *testing.T, env *testEnv, c *client, docID, state string) {
+	t.Helper()
+	w, _, _ := env.join(c, docID)
+	w.write(1, "a")
+	w.write(2, "b")
+	w.expectCompactRequest(2)
+	w.send(compactFrame(2, state))
+	w.write(3, "c") // the room handles it after the COMPACT
+	if d := loadStored(t, docID); d.snapshot != state || d.rows != "3:c " {
+		t.Fatalf("snapshot not stored: seq %d, rows %q", d.snapshotSeq, d.rows)
+	}
+}
+
+// refusedForStorage reports a REST write that was not refused for storage.
+func refusedForStorage(t *testing.T, what string, r response) {
+	t.Helper()
+	if msg, _ := r.Body["error"].(string); r.Code != http.StatusUnprocessableEntity || !strings.Contains(msg, "storage") {
+		t.Errorf("%s = %d %s, want 422 for storage", what, r.Code, r.Raw)
+	}
+}
+
+// Bytes stored in a snapshot count toward the owner's limit for REST writes
+// and live updates alike (#67).
+func TestStorageLimitCountsSnapshots(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	env.srv.hub.compactAfter = 1
+	c, _ := env.registered()
+	a := c.createDoc("A")["id"].(string)
+	storeSnapshot(t, env, c, a, strings.Repeat("s", 900)) // 901 bytes stored
+	b := c.createDoc("B")["id"].(string)
+
+	w, _, _ := env.join(c, b)
+	w.send(updateFrame(1, strings.Repeat("u", 100)))
+	if ackedOrFull(w) {
+		t.Errorf("a live update of 100 bytes was stored next to a 900-byte snapshot")
+	}
+	if n, _ := storedUpdates(t, b); n != 0 {
+		t.Errorf("room B stored %d updates, want 0", n)
+	}
+	refusedForStorage(t, "version of 100 bytes", c.do("POST", "/api/documents/"+b+"/versions", map[string]string{"name": "v", "state": b64(strings.Repeat("v", 100))}))
+	refusedForStorage(t, "copy of the 901-byte document", c.do("POST", "/api/documents/"+a+"/duplicate", nil))
+
+	w, _, _ = env.join(c, b)
+	w.write(1, strings.Repeat("u", 99)) // exactly full
+}
+
+// Bytes stored in saved versions count toward the owner's limit for REST
+// writes and live updates alike (#67).
+func TestStorageLimitCountsVersions(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	c, _ := env.registered()
+	a := c.createDoc("A")["id"].(string)
+	c.saveVersion(a, "Big", strings.Repeat("v", 900))
+	b := c.createDoc("B")["id"].(string)
+
+	w, _, _ := env.join(c, b)
+	w.send(updateFrame(1, strings.Repeat("u", 101)))
+	if ackedOrFull(w) {
+		t.Errorf("a live update of 101 bytes was stored next to a 900-byte version")
+	}
+	if n, _ := storedUpdates(t, b); n != 0 {
+		t.Errorf("room B stored %d updates, want 0", n)
+	}
+	refusedForStorage(t, "version of 101 bytes", c.do("POST", "/api/documents/"+b+"/versions", map[string]string{"name": "v", "state": b64(strings.Repeat("v", 101))}))
+
+	w, _, _ = env.join(c, b)
+	w.write(1, strings.Repeat("u", 100)) // exactly full
+}
+
+// Snapshots and versions of another owner's documents do not count toward
+// this owner's limit, on either write path (#67).
+func TestStorageLimitIgnoresOtherOwners(t *testing.T) {
+	t.Parallel()
+	// The other owner's bytes are stored through a server with the default
+	// limit, so that a query counting every owner cannot stop this setup.
+	setup := newTestEnv(t)
+	setup.srv.hub.compactAfter = 1
+	other, _ := setup.registered()
+	x := other.createDoc("Theirs")["id"].(string)
+	storeSnapshot(t, setup, other, x, strings.Repeat("s", 450))
+	other.saveVersion(x, "Theirs", strings.Repeat("v", 450)) // 901 bytes stored
+
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+
+	rest, _ := env.registered()
+	d := rest.createDoc("Mine")["id"].(string)
+	if r := rest.do("POST", "/api/documents/"+d+"/versions", map[string]string{"name": "v", "state": b64(strings.Repeat("v", 600))}); r.Code != http.StatusCreated {
+		t.Errorf("version of 600 bytes = %d %s, want 201", r.Code, r.Raw)
+	}
+
+	live, _ := env.registered()
+	e := live.createDoc("Mine")["id"].(string)
+	w, _, _ := env.join(live, e)
+	w.send(updateFrame(1, strings.Repeat("u", 600)))
+	if !ackedOrFull(w) {
+		t.Errorf("a live update of 600 bytes was refused for another owner's storage")
+	}
+}
+
 // A version saved while the document changes owner is checked against the
 // owner who ends up storing it (#33): the save waits for the transfer.
 func TestVersionSaveDuringTransfer(t *testing.T) {
