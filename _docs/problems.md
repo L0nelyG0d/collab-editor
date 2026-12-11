@@ -20,7 +20,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-08 | P2 | Members can forge cursor and comment names, or store broken Yjs data | #46 (Q3, Q4, Q5 in `questions.md`) | blocked: protocol decision | - |
-| P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | open, postponed by the user | - |
+| P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | in review | `issue-43-delete-versions` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 
 ## Details

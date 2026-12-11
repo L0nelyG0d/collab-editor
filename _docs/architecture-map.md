@@ -14,7 +14,7 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `ratelimit.go` | In-memory limits, `clientIP`, known-device cookie | - |
 | `documents.go` | Document CRUD, search, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
-| `versions.go` | Named versions (opaque Yjs states) | `documents.go` |
+| `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
 | `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction | `documents.go` (`roleSQL`) |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
 | `store.go`, `db/schema.sql` | Schema applied at every start under an advisory lock, user queries | - |
