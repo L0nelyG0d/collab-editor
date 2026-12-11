@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -266,61 +267,7 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := userFrom(r.Context()).ID
-	var newOwner int64
-	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
-		// The document counts for its new owner, so it must fit their limits.
-		// A name that is not a member fails below, before this is reported.
-		var targetID, size int64
-		var count int
-		var used int64
-		err := tx.QueryRow(r.Context(), "SELECT id FROM users WHERE username = $1", req.Username).Scan(&targetID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if count, used, err = lockUsage(r.Context(), tx, targetID); err != nil {
-			return err
-		}
-		// Lock the document so two transfers cannot interleave.
-		var owner int64
-		if err := tx.QueryRow(r.Context(), "SELECT owner_id FROM documents WHERE id = $1::uuid FOR UPDATE", d.ID).Scan(&owner); err != nil {
-			return err
-		}
-		if owner != me {
-			return errForbidden
-		}
-		err = tx.QueryRow(r.Context(), `
-			DELETE FROM doc_members m USING users u
-			WHERE m.doc_id = $1::uuid AND m.user_id = u.id AND u.username = $2
-			RETURNING m.user_id`, d.ID, req.Username).Scan(&newOwner)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
-		}
-		if err != nil {
-			return err
-		}
-		err = tx.QueryRow(r.Context(), `SELECT (`+documentBytesSQL+`)
-			+ (SELECT COALESCE(sum(octet_length(state)), 0) FROM doc_versions WHERE doc_id = $1::uuid)`, d.ID).Scan(&size)
-		if err != nil {
-			return err
-		}
-		if count >= s.Limits.DocumentsPerUser || used+size > s.Limits.StoragePerUser {
-			return limitError("the new owner has no room for this document; they must delete some of their own for good first")
-		}
-		if _, err := tx.Exec(r.Context(), "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", d.ID, newOwner); err != nil {
-			return err
-		}
-		// The new owner's pending request, if any, is moot now.
-		if _, err := tx.Exec(r.Context(), "DELETE FROM access_requests WHERE doc_id = $1::uuid AND user_id = $2", d.ID, newOwner); err != nil {
-			return err
-		}
-		_, err = tx.Exec(r.Context(), `
-			INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, 'editor', $2)
-			ON CONFLICT (doc_id, user_id) DO UPDATE SET role = 'editor'`, d.ID, me)
-		return err
-	})
+	newOwner, err := s.transfer(r.Context(), d.ID, me, req.Username)
 	if writeLimitError(w, err) {
 		return
 	}
@@ -343,4 +290,82 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, fresh)
+}
+
+// transfer makes the member called username the owner of document docID,
+// which me must own, and me an editor, in one transaction. errNotFound when
+// username is no member, errForbidden when me no longer owns the document,
+// a limitError when the document does not fit the new owner's limits.
+func (s *Server) transfer(ctx context.Context, docID string, me int64, username string) (newOwner int64, err error) {
+	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// The document counts for its new owner, so it must fit their limits.
+		// A name that is not a member fails below, before this is reported.
+		var targetID int64
+		err := tx.QueryRow(ctx, "SELECT id FROM users WHERE username = $1", username).Scan(&targetID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		count, used, err := lockUsage(ctx, tx, targetID)
+		if err != nil {
+			return err
+		}
+		// Lock the document so two transfers cannot interleave.
+		var owner int64
+		if err := tx.QueryRow(ctx, "SELECT owner_id FROM documents WHERE id = $1::uuid FOR UPDATE", docID).Scan(&owner); err != nil {
+			return err
+		}
+		if owner != me {
+			return errForbidden
+		}
+		err = tx.QueryRow(ctx, `
+			DELETE FROM doc_members m USING users u
+			WHERE m.doc_id = $1::uuid AND m.user_id = u.id AND u.username = $2
+			RETURNING m.user_id`, docID, username).Scan(&newOwner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.checkTransferFits(ctx, tx, docID, count, used); err != nil {
+			return err
+		}
+		return handOver(ctx, tx, docID, me, newOwner)
+	})
+	return newOwner, err
+}
+
+// checkTransferFits returns a limitError when document docID, its versions
+// included, does not fit a new owner who has count documents and used bytes.
+func (s *Server) checkTransferFits(ctx context.Context, tx pgx.Tx, docID string, count int, used int64) error {
+	var size int64
+	err := tx.QueryRow(ctx, `SELECT (`+documentBytesSQL+`)
+		+ (SELECT COALESCE(sum(octet_length(state)), 0) FROM doc_versions WHERE doc_id = $1::uuid)`, docID).Scan(&size)
+	if err != nil {
+		return err
+	}
+	if count >= s.Limits.DocumentsPerUser || used+size > s.Limits.StoragePerUser {
+		return limitError("the new owner has no room for this document; they must delete some of their own for good first")
+	}
+	return nil
+}
+
+// handOver writes a transfer of document docID from me to newOwner, whose
+// membership row is already deleted: me stays as an editor (added by
+// themself).
+func handOver(ctx context.Context, tx pgx.Tx, docID string, me, newOwner int64) error {
+	if _, err := tx.Exec(ctx, "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", docID, newOwner); err != nil {
+		return err
+	}
+	// The new owner's pending request, if any, is moot now.
+	if _, err := tx.Exec(ctx, "DELETE FROM access_requests WHERE doc_id = $1::uuid AND user_id = $2", docID, newOwner); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO doc_members (doc_id, user_id, role, added_by) VALUES ($1::uuid, $2, 'editor', $2)
+		ON CONFLICT (doc_id, user_id) DO UPDATE SET role = 'editor'`, docID, me)
+	return err
 }

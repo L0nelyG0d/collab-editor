@@ -86,6 +86,11 @@ type room struct {
 	// Owned by the room goroutine.
 	conns map[*syncConn]struct{}
 	gone  bool // the document was deleted
+	// seq is the last row every joined connection has been sent. A higher
+	// committed seq than expected means another server process wrote to the
+	// document (two pods overlap during a rolling deploy); see resync.
+	// Meaningless while conns is empty.
+	seq int64
 	// asked is the connection with an unanswered COMPACT_REQUEST for
 	// askedSeq, or nil.
 	asked    *syncConn
@@ -227,10 +232,11 @@ func (rm *room) join(c *syncConn) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
+	var lastSeq int64
 	err := pgx.BeginTxFunc(ctx, rm.hub.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
 			var snapshot []byte
-			var snapshotSeq, lastSeq int64
+			var snapshotSeq int64
 			var role *string
 			var memberRole string
 			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq, `+roleSQL("$2")+`, COALESCE(m.role, '')
@@ -277,6 +283,10 @@ func (rm *room) join(c *syncConn) {
 		log.Printf("sync %s: load: %v", rm.id, err)
 		c.closeWith(websocket.StatusInternalError, "internal error")
 	default:
+		if len(rm.conns) > 0 && lastSeq != rm.seq {
+			rm.resync() // the others miss rows that c was just sent
+		}
+		rm.seq = lastSeq
 		rm.conns[c] = struct{}{}
 	}
 }
@@ -307,6 +317,13 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 		rm.drop(c)
 		return
 	}
+	if seq != rm.seq+1 {
+		// Stored, but not acked: the sender finds its update in the state it
+		// gets after reconnecting.
+		rm.resync()
+		return
+	}
+	rm.seq = seq
 	c.send(ackFrame(msgID, uint64(seq)))
 	rm.broadcast(c, seqFrame(msgUpdate, uint64(seq), data))
 	rm.maybeAskCompact(c, seq, snapshotSeq)
@@ -349,6 +366,15 @@ func (rm *room) storeUpdate(ctx context.Context, data []byte) (seq, snapshotSeq 
 	return 0, 0, err
 }
 
+// resync closes every connection with 1001 because rows were committed by
+// another server process and never reached this room. The clients reconnect
+// and load the full state. Without this, a client that lacks those rows could
+// be asked for the snapshot that replaces them. Room goroutine only.
+func (rm *room) resync() {
+	log.Printf("sync %s: rows written by another server, resyncing %d connections", rm.id, len(rm.conns))
+	rm.closeAll(websocket.StatusGoingAway, "resync")
+}
+
 // maybeAskCompact sends COMPACT_REQUEST for lastSeq to writer (the client
 // that just wrote, so a writer that is surely active) when more than
 // compactAfter rows follow the snapshot. Only one request is outstanding; if
@@ -383,18 +409,19 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	// A full state is normally smaller than the rows it replaces; what it adds
-	// counts like an update. Refused, the log simply stays.
+	// A full state is normally smaller than the snapshot and rows up to seq
+	// that it replaces; what it adds counts like an update. Refused, the log
+	// simply stays.
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		owner, used, err := lockDocumentOwner(ctx, tx, rm.id)
 		if err != nil {
 			return err
 		}
-		var size int64
-		if err := tx.QueryRow(ctx, documentBytesSQL, rm.id).Scan(&size); err != nil {
+		var replaced int64
+		if err := tx.QueryRow(ctx, compactedBytesSQL, rm.id, seq).Scan(&replaced); err != nil {
 			return err
 		}
-		if grow := int64(len(state)) - size; grow > 0 && used+grow > rm.hub.maxStorage() {
+		if grow := int64(len(state)) - replaced; grow > 0 && used+grow > rm.hub.maxStorage() {
 			return nil
 		}
 		tag, err := tx.Exec(ctx,
