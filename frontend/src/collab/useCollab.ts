@@ -44,12 +44,15 @@ export function useCollabSession(
     const copy = localStore.open(userId, docId, doc)
     const provider = new CollabProvider({ url: documentSocketUrl(docId), doc, readOnly, createSocket })
     // Log out deletes local copies, also of documents that are closed by then:
-    // note which ones hold edits the server lacks. Before the first sync
-    // nothing is known, so an earlier note stays.
+    // note which ones hold edits the server lacks. The note is cleared only
+    // once the stored copy is in the Y.Doc and the server has all of it:
+    // before the first sync, before the copy has loaded, or if it failed to
+    // load, nothing is known, so an earlier note stays.
+    let loaded = false
     let noted: boolean | null = null
     const noteUnsynced = () => {
       const unsynced = provider.hasUnsavedChanges
-      if (unsynced === noted || (!unsynced && !provider.isSynced)) return
+      if (unsynced === noted || (!unsynced && !(loaded && provider.isSynced))) return
       noted = unsynced
       offlineProfile.setUnsynced(userId, docId, unsynced)
     }
@@ -59,7 +62,15 @@ export function useCollabSession(
       // An empty document has a one-byte state vector.
       if (alive) setLocal({ ready: true, hasContent: Y.encodeStateVector(doc).length > 1 })
     }
-    copy.whenLoaded.then(settle, settle)
+    copy.whenLoaded.then(
+      () => {
+        if (!alive) return
+        loaded = true
+        noteUnsynced()
+        settle()
+      },
+      settle,
+    )
     const teardown = () => {
       if (!alive) return
       alive = false

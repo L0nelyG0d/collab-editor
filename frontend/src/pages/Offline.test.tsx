@@ -23,6 +23,10 @@ function device() {
   // Like the lazy IndexedDB store on a slow device: while held, a local copy
   // is applied only after release (and never once its page has gone).
   let held: Promise<void> | null = null
+  let failLoads = false
+  const failLocalLoads = () => {
+    failLoads = true
+  }
   const holdLoads = () => {
     let release = () => {}
     held = new Promise<void>((r) => (release = r))
@@ -35,7 +39,9 @@ function device() {
     open(userId, docId, doc): LocalDocHandle {
       let inner: LocalDocHandle | null = null
       let destroyed = false
+      const failing = failLoads
       const whenLoaded = (held ?? Promise.resolve()).then(() => {
+        if (failing) throw new Error('local copy could not be read')
         if (destroyed) return
         inner = store.open(userId, docId, doc)
         return inner.whenLoaded
@@ -69,7 +75,7 @@ function device() {
     api.offline = false
     act(() => window.dispatchEvent(new Event('online')))
   }
-  return { api, me, docId, server, store, load, goOffline, goOnline, holdLoads }
+  return { api, me, docId, server, store, load, goOffline, goOnline, holdLoads, failLocalLoads }
 }
 
 const editorOf = async (title = 'Field notes') => ((await editorBox(title)) as unknown as { editor: Editor }).editor
@@ -242,6 +248,30 @@ describe('offline', () => {
     expect(d.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).not.toContain('Offline only')
     second.unmount()
     release()
+
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
+  })
+
+  it('keeps asking before log out when the local copy could not be loaded', async () => {
+    const d = device()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('Offline only')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only'))
+    first.unmount()
+
+    d.goOnline()
+    d.failLocalLoads()
+    const second = d.load()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    second.unmount()
 
     const { user } = d.load('/')
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
