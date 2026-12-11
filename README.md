@@ -128,7 +128,7 @@ _docs/             plan, API spec, design, backlog, process, questions
 
 ## Known limits
 
-- **Editors are trusted.** An editor can change the name or colour shown on a cursor, change who appears to have written a comment, or send invalid changes that make the document unusable. Viewers cannot write. Give edit access only to people you trust and use version history to restore an earlier copy if needed.
+- **Editors are trusted.** See Q3–Q5 in [the project questions](_docs/questions.md). An editor can change the name or colour shown on a cursor, change who appears to have written a comment, or send invalid changes that make the document unusable. The client never lets remote data overwrite your own cursor entry. Viewers cannot write. Give edit access only to people you trust and use version history to restore an earlier copy if needed.
 - **Single instance.** Rooms, rate limits and socket closes live in one server's memory; more than one instance is out of scope.
 - **Deploy all clients together.** A client older than the document's content stops instead of syncing (see above), and must reload. Tabs left open across a deploy, and the PWA cache, are where this shows up.
 - **Offline has edges.**
