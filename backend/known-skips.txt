@@ -64,4 +64,6 @@ TestTrash
 TestPurgeTrash
 TestSocketFollowsMembershipAfterLinkChange
 TestAccessRequestsDoNotOutliveAccess
+TestOverlappingServersCompactionKeepsUpdates
+TestOverlappingServersResync
 TestSchemaMatchesPlan
