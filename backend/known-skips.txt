@@ -73,3 +73,6 @@ TestAccessRequestsDoNotOutliveAccess
 TestSchemaMatchesPlan
 TestStorageLimitAcrossRooms
 TestStorageLimitConcurrentRooms
+TestStorageLimitCountsSnapshots
+TestStorageLimitCountsVersions
+TestStorageLimitIgnoresOtherOwners
