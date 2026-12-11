@@ -4,9 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -169,11 +171,33 @@ func loginKeys(ip, username string, knownDevice bool) ([]string, []int) {
 	return keys, limits
 }
 
-// clientIP is the client address of RemoteAddr: an IPv4 address as is, an
-// IPv6 address as its /64 prefix. Forwarding headers are ignored on purpose:
-// a client could pick a fresh value for every request (trusting a reverse
-// proxy is decided with the deployment, #11).
-func clientIP(r *http.Request) string {
+// parseTrustedProxies reads TRUSTED_PROXIES: comma-separated CIDRs.
+func parseTrustedProxies(v string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for part := range strings.SplitSeq(v, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(part)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("TRUSTED_PROXIES: %s would trust every address", part)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// clientIP is the client address used for rate limits: an IPv4 address as is,
+// an IPv6 address as its /64 prefix.
+//
+// X-Forwarded-For counts only when the peer is in trusted. Every proxy appends
+// the address it saw, so the list is read from the right, past our own
+// proxies; the first other address is the client. Entries further left are
+// whatever the caller sent and are never reached.
+func clientIP(r *http.Request, trusted []netip.Prefix) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
@@ -182,11 +206,22 @@ func clientIP(r *http.Request) string {
 	if err != nil {
 		return host
 	}
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
+	isProxy := func(a netip.Addr) bool {
+		return slices.ContainsFunc(trusted, func(p netip.Prefix) bool { return p.Contains(a) })
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0 && isProxy(addr); i-- {
+		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break // not written by a proxy of ours: keep the last known hop
+		}
+		addr = hop.Unmap().WithZone("")
+	}
 	if addr.Is4() {
 		return addr.String()
 	}
-	prefix, err := addr.WithZone("").Prefix(64)
+	prefix, err := addr.Prefix(64)
 	if err != nil {
 		return host
 	}
