@@ -1,7 +1,7 @@
-# App namespaces and the rights of the GitHub Actions deploy role inside them.
-# The role's EKS access entry maps it to the group "collab-deployers"
-# (infra/environments/prod/oidc.tf); this file is the only place that grants
-# that group anything. Cluster-scoped objects (namespaces, Traefik) stay
+# App namespaces and the rights of the two GitHub Actions deploy roles. Their
+# EKS access entries map them to the groups "collab-deployers-dev" and
+# "collab-deployers-prod" (infra/environments/prod/oidc.tf), each with rights
+# in its own namespace only; this file is the only place that grants them. Cluster-scoped objects (namespaces, Traefik) stay
 # with a cluster admin, so apply this file as an admin:
 #
 #   kubectl apply -f deploy/k8s/deployer-rbac.yaml
@@ -34,10 +34,6 @@ rules:
     verbs: [get, create]
   - apiGroups: [apps]
     resources: [deployments, replicasets]
-    verbs: [get, list, watch, create, update, patch, delete]
-  # One-off database init Job for the dev namespace.
-  - apiGroups: [batch]
-    resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
@@ -73,10 +69,6 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, replicasets]
     verbs: [get, list, watch, create, update, patch, delete]
-  # One-off database init Job for the dev namespace.
-  - apiGroups: [batch]
-    resources: [jobs]
-    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [get, list, watch, create, update, patch, delete]
@@ -97,7 +89,7 @@ metadata:
   namespace: collab-dev
 subjects:
   - kind: Group
-    name: collab-deployers
+    name: collab-deployers-dev
     apiGroup: rbac.authorization.k8s.io
 roleRef:
   kind: Role
@@ -111,7 +103,7 @@ metadata:
   namespace: collab-prod
 subjects:
   - kind: Group
-    name: collab-deployers
+    name: collab-deployers-prod
     apiGroup: rbac.authorization.k8s.io
 roleRef:
   kind: Role

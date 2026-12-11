@@ -276,6 +276,29 @@ resource "aws_secretsmanager_secret_version" "app" {
   })
 }
 
+# Dev runs on the same RDS instance with its own database and login
+# (scripts/setup-dev-db.sh creates them). A standard SSM parameter is free; a
+# second Secrets Manager secret is not.
+resource "random_password" "database_dev" {
+  length  = 32
+  special = false
+}
+
+resource "random_password" "jwt_dev" {
+  length  = 48
+  special = false
+}
+
+resource "aws_ssm_parameter" "dev_runtime" {
+  name = "/${var.project}/dev/runtime"
+  type = "SecureString"
+  tier = "Standard"
+  value = jsonencode({
+    DATABASE_URL = "postgres://collab_dev:${random_password.database_dev.result}@${aws_db_instance.main.address}:5432/collab_dev?sslmode=require"
+    JWT_SECRET   = random_password.jwt_dev.result
+  })
+}
+
 resource "aws_security_group" "alb" {
   name        = "${local.name}-alb"
   description = "Public HTTP and HTTPS"

@@ -4,9 +4,10 @@ name: Deploy
 # deploy to collab-dev automatically -> promote the same image to
 # collab-prod only after a human approves the "production" environment.
 #
-# AWS access is GitHub OIDC only (role collab-editor-prod-github-deploy,
-# trusted for this repo's main branch and the production environment). The
-# repo owner must set, once:
+# AWS access is GitHub OIDC only, with two roles: dev (trusted for main) and
+# prod (trusted only for the production environment). The repo owner must
+# set, once:
+#   - secret AWS_DEPLOY_DEV_ROLE_ARN (terraform output github_deploy_dev_role_arn)
 #   - secret AWS_DEPLOY_ROLE_ARN (terraform output github_deploy_role_arn)
 #   - environment "production" with required reviewers; the prod job
 #     refuses to run while that rule is missing.
@@ -61,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_DEV_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       - name: Log in to ECR
         id: ecr
@@ -114,7 +115,7 @@ jobs:
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_DEV_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       # deploy-eks.sh uses Helm 4 flags (--rollback-on-failure); the runner
       # image ships Helm 3.
