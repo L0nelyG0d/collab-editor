@@ -92,10 +92,11 @@ def alb_metrics(alarm_time: datetime, config: dict, cloudwatch) -> dict:
         }
         for metric_id, name, stat, dims in METRICS
     ]
+    window_end = alarm_time.replace(second=0, microsecond=0)
     response = cloudwatch.get_metric_data(
         MetricDataQueries=queries,
-        StartTime=alarm_time - timedelta(minutes=WINDOW_MINUTES),
-        EndTime=alarm_time,
+        StartTime=window_end - timedelta(minutes=WINDOW_MINUTES),
+        EndTime=window_end,
         ScanBy="TimestampAscending",
     )
     return {
