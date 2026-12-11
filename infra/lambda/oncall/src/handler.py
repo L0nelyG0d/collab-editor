@@ -1,8 +1,16 @@
 """Lambda entry point: CloudWatch alarm (via SNS) → Telegram message.
 
+Every alarm is sent at once; for ALARM states the AI On-Call Responder then replies to that
+message with a read-only diagnostic packet, so a slow or failing diagnosis never delays the page.
+
 Configuration (environment variables, set by infra/environments/prod/alerts.tf):
-  SECRET_ID    Secrets Manager secret with JSON {"telegram_bot_token": "...", "telegram_chat_id": "..."}
-  ENVIRONMENT  label shown in the message, e.g. "prod"
+  SECRET_ID       Secrets Manager secret with JSON {"telegram_bot_token", "telegram_chat_id",
+                  optional "gemini_api_key"}
+  ENVIRONMENT     label shown in the message, e.g. "prod"
+  ALB_DIMENSION, TARGET_GROUP_DIMENSION  CloudWatch dimensions of the production ALB
+  GITHUB_REPO     owner/name of the public repository, for production deploys, their diff and commits
+  GEMINI_MODEL    Gemini model for the AI summary (default gemini-flash-latest)
+  DIAGNOSIS       "off" disables the diagnostic reply
 """
 
 import json
@@ -11,7 +19,11 @@ import os
 import re
 import time
 
-from alarm import alarms_from_event, format_alarm
+import awsclient
+import diagnose
+import evidence as evidence_module
+import gemini
+from alarm import Alarm, alarms_from_event, format_alarm, truncate
 from telegram import TelegramError, send_message
 
 logger = logging.getLogger()
@@ -20,17 +32,9 @@ logger.setLevel(logging.INFO)
 _SECRET_TTL_SECONDS = 300
 _TOKEN_FORMAT = re.compile(r"^[0-9]+:[A-Za-z0-9_-]{20,}$")
 _CHAT_FORMAT = re.compile(r"^-?[0-9]+$|^@[A-Za-z0-9_]{5,}$")
-# Short timeouts and few retries: the page must go out well inside the Lambda timeout.
-_AWS_CLIENT_CONFIG = {"connect_timeout": 3, "read_timeout": 5, "retries": {"max_attempts": 2, "mode": "standard"}}
-
-
-def aws_client(service: str):
-    import boto3  # Provided by the Lambda Python runtime; imported lazily for unit tests.
-    from botocore.config import Config
-
-    return boto3.client(service, config=Config(**_AWS_CLIENT_CONFIG))
-
-
+# Seconds the diagnosis needs at worst (evidence + Gemini) and the reply send needs at worst.
+_DIAGNOSIS_BUDGET = 55  # ≤ 8 GitHub calls × 3 s + CloudWatch 2 × 8 s + Gemini 8 s
+_REPLY_BUDGET = 22
 _secret_cache: dict = {"value": None, "loaded_at": 0.0}
 
 
@@ -44,7 +48,7 @@ def load_secret(secret_id: str, *, client=None, now=time.monotonic) -> dict:
     if cached is not None and now() - _secret_cache["loaded_at"] < _SECRET_TTL_SECONDS:
         return cached
     if client is None:
-        client = aws_client("secretsmanager")
+        client = awsclient.client("secretsmanager")
     try:
         raw = client.get_secret_value(SecretId=secret_id)["SecretString"]
     except Exception as error:  # noqa: BLE001 - report the AWS error type only
@@ -69,7 +73,38 @@ def load_secret(secret_id: str, *, client=None, now=time.monotonic) -> dict:
     return value
 
 
-def handler(event, context=None, *, secret_loader=load_secret, sender=send_message):
+def diagnostic_packet(alarm: Alarm, secret: dict, *, collect=evidence_module.collect, summarize=gemini.summarize) -> str:
+    """Read-only diagnosis for one alarm. Never raises: a failure becomes a short note."""
+    try:
+        alarm_time = evidence_module.parse_time(alarm.time)
+        config = {
+            "alb_dimension": os.environ.get("ALB_DIMENSION", ""),
+            "target_group_dimension": os.environ.get("TARGET_GROUP_DIMENSION", ""),
+            "github_repo": os.environ.get("GITHUB_REPO", ""),
+        }
+        found = collect(alarm_time, config)
+        result = diagnose.findings(alarm.name, alarm_time, found)
+        ai_summary = summarize(
+            secret.get("gemini_api_key", ""),
+            os.environ.get("GEMINI_MODEL", "gemini-flash-latest"),
+            {"name": alarm.name, "description": alarm.description, "reason": alarm.reason, "time": alarm.time},
+            {key: value for key, value in result.items() if key != "actions"},
+            found.to_dict(),
+        )
+        return diagnose.format_packet(result, found, ai_summary)
+    except Exception as error:  # noqa: BLE001 - the page must not depend on the diagnosis
+        logger.error(json.dumps({"msg": "diagnosis failed", "alarm": alarm.name, "error": type(error).__name__}))
+        return f"🩺 Diagnosis unavailable ({type(error).__name__}). Follow the Runbook in _docs/alerts.md."
+
+
+def _remaining_seconds(context) -> float:
+    try:
+        return context.get_remaining_time_in_millis() / 1000
+    except AttributeError:
+        return float("inf")  # unit tests and local runs have no Lambda context
+
+
+def handler(event, context=None, *, secret_loader=load_secret, sender=send_message, packet=diagnostic_packet):
     environment = os.environ.get("ENVIRONMENT", "prod")
     alarms = alarms_from_event(event)
     if not alarms:
@@ -81,13 +116,32 @@ def handler(event, context=None, *, secret_loader=load_secret, sender=send_messa
     failures = []
     for alarm in alarms:
         text = format_alarm(alarm, environment)
+        token, chat_id = secret["telegram_bot_token"], str(secret["telegram_chat_id"])
         try:
-            sender(secret["telegram_bot_token"], str(secret["telegram_chat_id"]), text)
+            message_id = sender(token, chat_id, text)
             sent += 1
             logger.info(json.dumps({"msg": "alert sent", "alarm": alarm.name, "state": alarm.state}))
         except TelegramError as error:
             failures.append(alarm.name)
             logger.error(json.dumps({"msg": "alert not sent", "alarm": alarm.name, "error": str(error)}))
+            continue
+        if alarm.state != "ALARM" or os.environ.get("DIAGNOSIS", "on") == "off":
+            continue
+        # Once the page is out, nothing below may fail the invocation or run past the timeout:
+        # either would make Lambda retry the event and page everyone a second time.
+        if _remaining_seconds(context) < _DIAGNOSIS_BUDGET + _REPLY_BUDGET:
+            logger.warning(json.dumps({"msg": "diagnosis skipped: not enough time left", "alarm": alarm.name}))
+            continue
+        try:
+            text = packet(alarm, secret)
+            if _remaining_seconds(context) < _REPLY_BUDGET:
+                logger.warning(json.dumps({"msg": "diagnosis reply skipped: not enough time left", "alarm": alarm.name}))
+                continue
+            sender(token, chat_id, truncate(text), reply_to=message_id)
+            logger.info(json.dumps({"msg": "diagnosis sent", "alarm": alarm.name}))
+        except Exception as error:  # noqa: BLE001
+            reason = str(error) if isinstance(error, TelegramError) else type(error).__name__
+            logger.error(json.dumps({"msg": "diagnosis not sent", "alarm": alarm.name, "error": reason}))
     if failures:
         # Failing the invocation lets Lambda retry the asynchronous SNS delivery.
         raise TelegramError(f"{len(failures)} alert(s) not sent: {', '.join(failures)}")
