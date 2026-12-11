@@ -5,6 +5,7 @@ import { BODY_FIELD } from '../editor/CollabEditor'
 import { editorBox, syncStatus } from '../test/editorSetup'
 import { FakeApi } from '../test/fakeApi'
 import { FakeSyncServer, FakeWebSocket } from '../test/fakeSync'
+import type { LocalDocHandle, LocalDocStore } from '../collab/localStore'
 import { MemoryDocStore } from '../test/memoryDocStore'
 import { renderApp } from '../test/renderApp'
 
@@ -19,6 +20,37 @@ function device() {
   const docId = api.addDoc('Field notes', 'amara', { tomas: 'editor' })
   const server = new FakeSyncServer({ autoFlush: true })
   const store = new MemoryDocStore()
+  // Like the lazy IndexedDB store on a slow device: while held, a local copy
+  // is applied only after release (and never once its page has gone).
+  let held: Promise<void> | null = null
+  const holdLoads = () => {
+    let release = () => {}
+    held = new Promise<void>((r) => (release = r))
+    return () => {
+      held = null
+      release()
+    }
+  }
+  const localStore: LocalDocStore = {
+    open(userId, docId, doc): LocalDocHandle {
+      let inner: LocalDocHandle | null = null
+      let destroyed = false
+      const whenLoaded = (held ?? Promise.resolve()).then(() => {
+        if (destroyed) return
+        inner = store.open(userId, docId, doc)
+        return inner.whenLoaded
+      })
+      return {
+        whenLoaded,
+        destroy() {
+          destroyed = true
+          inner?.destroy()
+        },
+      }
+    },
+    clear: (userId, docId) => store.clear(userId, docId),
+    clearAll: () => store.clearAll(),
+  }
   const net = { down: false }
   const createSocket = (url: string) => {
     const ws = new FakeWebSocket(url)
@@ -26,7 +58,7 @@ function device() {
     else server.accept(ws, 'owner')
     return ws
   }
-  const load = (path = `/d/${docId}`) => renderApp(api.services(createSocket, store), path)
+  const load = (path = `/d/${docId}`) => renderApp(api.services(createSocket, localStore), path)
   const goOffline = () => {
     net.down = true
     api.offline = true
@@ -37,7 +69,7 @@ function device() {
     api.offline = false
     act(() => window.dispatchEvent(new Event('online')))
   }
-  return { api, me, docId, server, store, load, goOffline, goOnline }
+  return { api, me, docId, server, store, load, goOffline, goOnline, holdLoads }
 }
 
 const editorOf = async (title = 'Field notes') => ((await editorBox(title)) as unknown as { editor: Editor }).editor
@@ -187,6 +219,34 @@ describe('offline', () => {
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
     expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
     expect(d.store.data.size).toBe(0)
+  })
+
+  it('keeps asking before log out when the page is left after the server sync but before the local copy loaded (#87)', async () => {
+    const d = device()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('Offline only')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only'))
+    first.unmount()
+
+    // Back online on a slow device: the server sync finishes while the local
+    // copy (with the offline edit) is still loading, and the page is left then.
+    d.goOnline()
+    const release = d.holdLoads()
+    const second = d.load()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    expect(d.server.storedDoc().getXmlFragment(BODY_FIELD).toString()).not.toContain('Offline only')
+    second.unmount()
+    release()
+
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
   })
 
   it('clears the document’s local data when access is lost', async () => {
