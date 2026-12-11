@@ -16,8 +16,9 @@ Needs the AWS profile `collab`, Terraform, Helm 4, kubectl, jq and Docker.
 
 1. `infra/bootstrap` creates the state bucket and the budget alert. Set `TF_VAR_budget_alert_email`; never commit it.
 2. `infra/environments/prod`: run `terraform init -backend-config="bucket=<state bucket>"`, then `terraform plan`, have it approved, then `terraform apply`.
-3. In GitHub, set the secret `AWS_DEPLOY_ROLE_ARN` (output `github_deploy_role_arn`) and required reviewers on the `production` environment.
+3. In GitHub, set the secrets `AWS_DEPLOY_DEV_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (outputs `github_deploy_dev_role_arn` and `github_deploy_role_arn`) and required reviewers on the `production` environment.
 4. Push an image to ECR, then run `AWS_PROFILE=collab scripts/deploy-eks.sh <sha> collab-prod` once as a cluster admin. This also creates the namespaces, the CI permissions and Traefik, which the workflow cannot do.
+5. Run `AWS_PROFILE=collab scripts/setup-dev-db.sh` once. It creates the dev database and its user `collab_dev`, which cannot connect to the prod database.
 
 ## Roll back
 
@@ -38,7 +39,8 @@ Then revert the commit on `main`, or the next deploy brings the fault back. The 
 | Deploy does not start | CI on `main` must be green; the workflow ignores pull requests |
 | `image tag ... is not in ECR` | The build job failed, or the image was removed (ECR keeps the last 20) |
 | Trivy fails the build | A fixable HIGH or CRITICAL finding: update the base image or the dependency |
-| `DATABASE_URL does not point to collab_dev` | The secret's URL format changed; fix the rewrite in `scripts/deploy-eks.sh`. Dev was not deployed |
+| `DATABASE_URL does not point to collab_dev` | The SSM parameter `/collab-editor/dev/runtime` is wrong; it comes from Terraform. Dev was not deployed |
+| Dev only: `password authentication failed` | Run `scripts/setup-dev-db.sh` again; the password in SSM changed |
 | Pod runs but is not ready | `/healthz` pings the database: `kubectl -n collab-prod logs deploy/collab-editor`, then the RDS status |
 | Pod restarts | `kubectl -n collab-prod describe pod`: `OOMKilled` means the memory limit in `values.yaml` |
 | 502 or 503 from the address | Traefik (`kubectl -n traefik get pods`), then the ALB target health |
