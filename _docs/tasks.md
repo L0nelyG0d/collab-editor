@@ -44,3 +44,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 53 | Red-team QA subagent and skill | 52 (merged and closed) | feature, ai-agent, skills, security |
 | 54 | AI agent FinOps dashboard | Orchestrator with persisted run logs and read-only access | feature, finops, ai-agent, observability, blocked |
 | 55 | Deterministic evals for AI features | Implemented AI feature and approved eval criteria | feature, ai-agent, needs-decision, blocked, ci-cd |
+| 70 | Production outage and SLO alerts to Telegram | 11 | feature, infra, observability |
