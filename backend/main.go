@@ -83,7 +83,7 @@ func healthcheck(url string) error {
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer res.Body.Close() //nolint:errcheck // only the status code matters
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("healthcheck: %s answered %d", url, res.StatusCode)
 	}

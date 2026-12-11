@@ -32,7 +32,7 @@ func readPlanOperations(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only file
 
 	var operations []string
 	scanner := bufio.NewScanner(file)
