@@ -245,3 +245,29 @@ func ackedOrFull(w *wsClient) bool {
 	}
 	return false
 }
+
+// A transfer the new owner has room for by count but not by bytes is refused,
+// and nothing about the document changes (#68).
+func TestTransferRespectsNewOwnersStorage(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	s := env.sharedDoc()
+	w, _, _ := env.join(s.owner, s.id)
+	w.write(1, strings.Repeat("a", 600))
+	own := s.editor.createDoc("Their own")["id"].(string)
+	e, _, _ := env.join(s.editor, own)
+	e.write(1, strings.Repeat("b", 500))
+
+	name := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+	expectLimit(t, s.owner.do("POST", "/api/documents/"+s.id+"/transfer", map[string]string{"username": name}), "new owner has no room")
+	if r := s.owner.do("GET", "/api/documents/"+s.id, nil); r.Body["role"] != roleOwner {
+		t.Fatalf("after the refusal the owner's role is %v", r.Body["role"])
+	}
+	if r := s.editor.do("GET", "/api/documents/"+s.id, nil); r.Body["role"] != roleEditor {
+		t.Fatalf("after the refusal the editor's role is %v", r.Body["role"])
+	}
+	if got := membersOf(t, s.owner, s.id); !strings.Contains(got, name+":editor") {
+		t.Fatalf("members after the refusal: %s", got)
+	}
+}
