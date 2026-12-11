@@ -175,6 +175,11 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     return this.synced
   }
 
+  /** A read-only provider never sends local changes, so they can never be acked. */
+  get isReadOnly(): boolean {
+    return this.readOnly
+  }
+
   setReadOnly(readOnly: boolean) {
     this.readOnly = readOnly
   }

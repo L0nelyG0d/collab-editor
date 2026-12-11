@@ -17,7 +17,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
 | P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
-| P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | PR #39, `issue-32-unsynced-logout` |
+| P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-10 | P2 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | open, postponed by the user | - |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |

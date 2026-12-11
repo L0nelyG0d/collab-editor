@@ -132,7 +132,7 @@ _docs/             plan, API spec, design, backlog, process, questions
 - **Single instance.** Rooms, rate limits and socket closes live in one server's memory; more than one instance is out of scope.
 - **Deploy all clients together.** A client older than the document's content stops instead of syncing (see above), and must reload. Tabs left open across a deploy, and the PWA cache, are where this shows up.
 - **Offline has edges.**
-  - Log out needs the server; offline it fails and keeps the local data.
+  - Log out deletes the local copies. If one holds edits the server does not have, it asks first. Offline, the server session stays open.
   - Right after an offline reload the status says "not saved yet" until the server has confirmed the local copy.
   - When a session expires with unsent edits, the page keeps them and asks you to log in again in place.
 - **Rate limits are per client address**, IPv6 grouped by /64. Behind a reverse proxy, set `TRUSTED_PROXIES`; without it every client shares the proxy's address.
