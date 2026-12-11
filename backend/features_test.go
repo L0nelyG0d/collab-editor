@@ -219,9 +219,7 @@ func TestTrash(t *testing.T) {
 	if r := other.do("POST", "/api/documents/"+gone+"/access-requests", nil); r.Code != 202 {
 		t.Fatalf("request on trashed = %d", r.Code)
 	}
-	var n int
-	env.srv.DB.QueryRow(context.Background(), "SELECT count(*) FROM access_requests WHERE doc_id = $1::uuid", gone).Scan(&n)
-	if n != 0 {
+	if n := scanInt(t, env.srv.DB.QueryRow(context.Background(), "SELECT count(*) FROM access_requests WHERE doc_id = $1::uuid", gone)); n != 0 {
 		t.Fatalf("%d requests stored for a trashed document", n)
 	}
 }
@@ -234,18 +232,34 @@ func TestPurgeTrash(t *testing.T) {
 	live := c.createDoc("Live")["id"].(string)
 	db := env.srv.DB
 	ctx := context.Background()
-	db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", old)
-	db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '29 days' WHERE id = $1::uuid", recent)
+	if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '29 days' WHERE id = $1::uuid", recent); err != nil {
+		t.Fatal(err)
+	}
 	n, err := purgeTrash(ctx, db)
 	if err != nil || n < 1 {
 		t.Fatalf("purge = %d, %v", n, err)
 	}
 	exists := func(id string) bool {
 		var ok bool
-		db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1::uuid)", id).Scan(&ok)
+		if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1::uuid)", id).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
 		return ok
 	}
 	if exists(old) || !exists(recent) || !exists(live) {
 		t.Fatalf("after purge: old %v recent %v live %v; want false true true", exists(old), exists(recent), exists(live))
 	}
+}
+
+// scanInt scans a one-column integer row and fails the test on error.
+func scanInt(t *testing.T, row interface{ Scan(...any) error }) int {
+	t.Helper()
+	var n int
+	if err := row.Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

@@ -42,8 +42,12 @@ func webDir(t *testing.T) string {
 	// A precompressed sibling, as the Dockerfile produces.
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
-	zw.Write([]byte(files["assets/index-abc123.js"]))
-	zw.Close()
+	if _, err := zw.Write([]byte(files["assets/index-abc123.js"])); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "assets/index-abc123.js.gz"), buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}

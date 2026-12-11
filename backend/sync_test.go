@@ -40,7 +40,7 @@ func (e *testEnv) dial(c *client, docID string, hdr ...string) (*wsClient, *http
 		return nil, res, err
 	}
 	conn.SetReadLimit(-1)
-	e.t.Cleanup(func() { conn.CloseNow() })
+	e.t.Cleanup(func() { conn.CloseNow() }) //nolint:errcheck // test cleanup
 	return &wsClient{t: e.t, conn: conn}, res, nil
 }
 
@@ -540,7 +540,9 @@ func TestSyncRoomStopsWhenEmpty(t *testing.T) {
 	c, _ := env.registered()
 	id := c.createDoc("Room")["id"].(string)
 	w, _, _ := env.join(c, id)
-	w.conn.Close(websocket.StatusNormalClosure, "bye")
+	if err := w.conn.Close(websocket.StatusNormalClosure, "bye"); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case got := <-closed:
 		if got != id {
