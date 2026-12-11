@@ -119,6 +119,32 @@ func lockDocumentOwner(ctx context.Context, tx pgx.Tx, docID string) (owner, byt
 	return owner, bytes, err
 }
 
+// lockOwnerForShare locks the account of document docID's owner like
+// lockDocumentOwner, then the document's row FOR SHARE: that waits for a
+// transfer in progress and keeps a new one from committing before tx ends,
+// so what tx stores counts for the owner whose storage it checked.
+// errOwnerChanged when a transfer committed between the two locks.
+func lockOwnerForShare(ctx context.Context, tx pgx.Tx, docID string) (bytes int64, err error) {
+	owner, bytes, err := lockDocumentOwner(ctx, tx, docID)
+	if err != nil {
+		return 0, err
+	}
+	var now int64
+	if err := tx.QueryRow(ctx, "SELECT owner_id FROM documents WHERE id = $1::uuid FOR SHARE", docID).Scan(&now); err != nil {
+		return 0, err
+	}
+	if now != owner {
+		return 0, errOwnerChanged
+	}
+	return bytes, nil
+}
+
+// compactedBytesSQL is what a COMPACT at seq $2 replaces in document $1:
+// the snapshot and the log rows up to $2 (later rows stay).
+const compactedBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0)
+	+ (SELECT COALESCE(sum(octet_length(data)), 0) FROM doc_updates WHERE doc_id = d.id AND seq <= $2)
+	FROM documents d WHERE d.id = $1::uuid`
+
 // documentBytesSQL is the size of document $1 without its versions.
 const documentBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0)
 	+ (SELECT COALESCE(sum(octet_length(data)), 0) FROM doc_updates WHERE doc_id = d.id)

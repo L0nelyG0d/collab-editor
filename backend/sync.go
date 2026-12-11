@@ -409,18 +409,19 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	// A full state is normally smaller than the rows it replaces; what it adds
-	// counts like an update. Refused, the log simply stays.
+	// A full state is normally smaller than the snapshot and rows up to seq
+	// that it replaces; what it adds counts like an update. Refused, the log
+	// simply stays.
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		owner, used, err := lockDocumentOwner(ctx, tx, rm.id)
 		if err != nil {
 			return err
 		}
-		var size int64
-		if err := tx.QueryRow(ctx, documentBytesSQL, rm.id).Scan(&size); err != nil {
+		var replaced int64
+		if err := tx.QueryRow(ctx, compactedBytesSQL, rm.id, seq).Scan(&replaced); err != nil {
 			return err
 		}
-		if grow := int64(len(state)) - size; grow > 0 && used+grow > rm.hub.maxStorage() {
+		if grow := int64(len(state)) - replaced; grow > 0 && used+grow > rm.hub.maxStorage() {
 			return nil
 		}
 		tag, err := tx.Exec(ctx,
