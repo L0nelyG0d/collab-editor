@@ -35,15 +35,19 @@ type Server struct {
 	// outside /api and /healthz (see static.go).
 	StaticDir string
 
+	// Limits bound what is stored per user and document (limits.go).
+	Limits limits
+
 	limiter *limiter
 	hub     *hub
 }
 
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
-	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout}
+	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout, Limits: defaultLimits}
 	s.limiter = newLimiter(func() time.Time { return s.Now() })
 	s.hub = newHub(db)
+	s.hub.maxStorage = func() int64 { return s.Limits.StoragePerUser }
 	return s
 }
 

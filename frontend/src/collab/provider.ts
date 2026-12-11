@@ -29,6 +29,7 @@ export type SyncStatus = 'offline' | 'syncing' | 'saved'
 export type StopReason =
   | 'forbidden' // 4403: viewer wrote, or the role changed or was removed
   | 'deleted' // 4404: the document was deleted
+  | 'storage-full' // 4422: the owner's storage is full; the change is kept locally
   | 'too-large' // 1009, or a local change over the frame limit
   | 'protocol-error' // 1002: the server could not parse a frame
   | 'incompatible' // the document holds content this build cannot show; only a reload resumes
@@ -279,11 +280,13 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
         ? 'forbidden'
         : code === CloseCode.DELETED
           ? 'deleted'
-          : code === CloseCode.TOO_LARGE
-            ? 'too-large'
-            : code === CloseCode.PROTOCOL_ERROR
-              ? 'protocol-error'
-              : null
+          : code === CloseCode.STORAGE_FULL
+            ? 'storage-full'
+            : code === CloseCode.TOO_LARGE
+              ? 'too-large'
+              : code === CloseCode.PROTOCOL_ERROR
+                ? 'protocol-error'
+                : null
 
     if (stop) {
       this.stop(stop)

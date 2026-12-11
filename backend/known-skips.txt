@@ -25,6 +25,12 @@ TestListDocuments
 TestGetDocumentPermissions
 TestRenameDocument
 TestDeleteDocument
+TestDocumentLimit
+TestLimitsHoldUnderConcurrency
+TestVersionLimit
+TestStorageLimit
+TestStorageLimitCompaction
+TestTransferRespectsNewOwnersLimits
 TestSyncHandshakeErrors
 TestSyncUpdateAckBroadcastAndJoin
 TestSyncSendsSnapshotThenLog
@@ -67,3 +73,7 @@ TestAccessRequestsDoNotOutliveAccess
 TestOverlappingServersCompactionKeepsUpdates
 TestOverlappingServersResync
 TestSchemaMatchesPlan
+TestStorageLimitAcrossRooms
+TestStorageLimitConcurrentRooms
+TestVersionSaveDuringTransfer
+TestStorageLimitCompactionAfterNewRows
