@@ -1,0 +1,5 @@
+[{"data":{"repository":{"issues":{"nodes":[
+  {"number":54,"closedAt":"2026-12-11T09:00:00Z","labels":{"nodes":[{"name":"feature"}]},"timelineItems":{"nodes":[{"createdAt":"2026-12-11T09:00:01Z","closer":{"__typename":"PullRequest","merged":true}}]}},
+  {"number":99,"closedAt":"2026-12-11T09:00:00Z","labels":{"nodes":[{"name":"bug"}]},"timelineItems":{"nodes":[{"createdAt":"2026-12-11T09:00:00Z","closer":null}]}},
+  {"number":100,"closedAt":"2026-12-11T09:00:00Z","labels":{"nodes":[{"name":"documentation"}]},"timelineItems":{"nodes":[{"createdAt":"2026-12-11T09:00:00Z","closer":{"__typename":"PullRequest","merged":true}}]}}
+]}}}}]

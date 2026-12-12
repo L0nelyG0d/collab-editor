@@ -1,0 +1,4 @@
+{"type":"assistant","sessionId":"claude-fixture","gitBranch":"issue-54-finops-dashboard","timestamp":"2026-12-11T08:00:00Z","agentRole":"engineer","retryIndex":0,"outcome":"success","message":{"id":"msg-1","model":"claude-sonnet-4-6","usage":{"input_tokens":20000,"output_tokens":10000,"cache_read_input_tokens":10000,"cache_creation_input_tokens":5000}}}
+{"type":"assistant","sessionId":"claude-fixture","gitBranch":"issue-54-finops-dashboard","timestamp":"2026-12-11T08:00:00Z","agentRole":"engineer","retryIndex":0,"outcome":"success","message":{"id":"msg-1","model":"claude-sonnet-4-6","usage":{"input_tokens":20000,"output_tokens":10000,"cache_read_input_tokens":10000,"cache_creation_input_tokens":5000}}}
+{"type":"assistant","sessionId":"claude-fixture","gitBranch":"main","timestamp":"2026-12-11T08:01:00Z","message":{"id":"msg-2","model":"claude-sonnet-4-6","usage":{"input_tokens":10000,"output_tokens":1000}}}
+fixture-invalid-json
