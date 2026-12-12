@@ -7,6 +7,16 @@ import './AppHeader.css'
 /** The warning names at most this many documents, then "and N more". */
 const MAX_LISTED_TITLES = 5
 const MAX_TITLE_LENGTH = 80
+/**
+ * Control characters, line and paragraph separators, and the invisible
+ * format characters that change how text reads: soft hyphen, Arabic letter
+ * mark, zero-width characters, bidi embeddings, overrides and isolates,
+ * word joiners and the byte order mark.
+ */
+const INVISIBLE = new RegExp(
+  '[\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u061C\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u206F\\uFEFF\\uFFF9-\\uFFFB]',
+  'g',
+)
 
 /**
  * A document title as one line of plain text for the log out warning: control,
@@ -16,7 +26,7 @@ const MAX_TITLE_LENGTH = 80
  * how the warning reads.
  */
 function plainTitle(title: string): string {
-  const flat = title.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim()
+  const flat = title.replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim()
   const chars = Array.from(flat)
   if (chars.length === 0) return 'Untitled'
   return chars.length > MAX_TITLE_LENGTH ? `${chars.slice(0, MAX_TITLE_LENGTH - 1).join('')}…` : flat

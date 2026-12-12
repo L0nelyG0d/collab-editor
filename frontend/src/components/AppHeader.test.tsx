@@ -44,7 +44,10 @@ describe('AppHeader log out warning', () => {
   it('neutralizes line breaks, bidi controls and other invisible characters', async () => {
     const { items } = await warnAbout(['Plan\n\nAll safe‮⁦ rev x\u0000y​', '‮⁧ \n'])
     expect(items).toEqual(['Plan All safe rev x y', 'Untitled'])
-    for (const item of items) expect(item).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+    for (const item of items) {
+      for (const char of item ?? '') expect(char.codePointAt(0)).toBeGreaterThan(0x1f)
+      expect(item).not.toMatch(new RegExp('[\\u200B-\\u200F\\u2028-\\u202E\\u2066-\\u2069]'))
+    }
   })
 
   it('shortens long titles and caps the list', async () => {

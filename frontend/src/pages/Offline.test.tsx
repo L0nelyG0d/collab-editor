@@ -325,7 +325,8 @@ describe('offline', () => {
 
     const { user } = d.load('/')
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
-    expect(await screen.findByText(/not saved to the server yet.*“Shared notes”/)).toBeInTheDocument()
+    const titles = await screen.findByRole('list', { name: 'Documents with unsaved changes' })
+    expect(within(titles).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Shared notes'])
     expect(d.store.textOf(d.me.id, docId)).toContain('Offline only')
   })
 
