@@ -48,6 +48,7 @@ TestSyncDeleteClosesWith4404
 TestSyncUpdatesSurviveRestart
 TestSyncConcurrentWritersSeeOneOrder
 TestSyncRoomStopsWhenEmpty
+TestSyncPanicLeavesRoomAndClosesSocket
 TestSyncSlowJoinerGetsALargeLog
 TestMembersRequireAuth
 TestListMembers
