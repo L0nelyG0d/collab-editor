@@ -12,7 +12,31 @@
 #
 # The Grafana Cloud endpoints and token come from the Secret "grafana-cloud" in
 # namespace "monitoring", which the owner creates by hand (_docs/alerts.md).
-# Nothing secret is in this file, in the repo or in Terraform state.
+# Nothing secret is in this file, in the repo or in Terraform state. Alloy gets
+# the token only through extraEnv secretKeyRef below (the kubelet injects it),
+# never through the Kubernetes API, so its ClusterRole needs no secrets access.
+
+# RBAC (#129): the chart's default ClusterRole can read every Secret and
+# ConfigMap in the cluster. Both lists are replaced (Helm replaces lists, it
+# does not merge them) with only what the config below uses. In chart 1.16.1
+# both rbac.rules and rbac.clusterRules go into the one ClusterRole.
+rbac:
+  create: true
+  rules:
+    # discovery.kubernetes "pods" + loki.source.kubernetes "pods"
+    - apiGroups: [""]
+      resources: ["pods", "pods/log"]
+      verbs: ["get", "list", "watch"]
+  clusterRules:
+    # discovery.kubernetes "nodes"
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "watch"]
+    # prometheus.scrape "cadvisor": the kubelet authorizes /metrics/cadvisor
+    # as get on nodes/metrics.
+    - apiGroups: [""]
+      resources: ["nodes/metrics"]
+      verbs: ["get"]
 
 controller:
   type: deployment
@@ -49,8 +73,8 @@ alloy:
       // ---------- Metrics (#116): cAdvisor straight from the kubelet ----------
       // The node role's __address__ is already the node's InternalIP and the
       // kubelet port (10250). The kubelet authorizes /metrics/cadvisor as
-      // nodes/metrics, which the chart's default ClusterRole grants; the API
-      // server proxy path would need nodes/proxy, which it does not.
+      // nodes/metrics, which the rbac block above grants; the API server
+      // proxy path would need nodes/proxy, which it does not.
       discovery.kubernetes "nodes" {
         role = "node"
       }

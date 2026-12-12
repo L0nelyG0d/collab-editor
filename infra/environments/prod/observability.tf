@@ -11,10 +11,12 @@
 # the read-only role below ("Grafana Assume Role"). See _docs/alerts.md,
 # "Grafana Cloud".
 #
-# The role is created only once both variables are set, so a plain plan or
-# CI validate needs no values. Neither has a default: the owner copies both
-# from the instructions box on the CloudWatch data source's Settings tab in
-# Grafana Cloud.
+# The role is created only once both variables are set, so CI validate needs
+# no values. The values live in the tracked grafana-cloud.auto.tfvars next to
+# this file (#130), which Terraform loads on every plan/apply, so a run
+# without -var flags keeps the role. The owner copies both from the
+# instructions box on the CloudWatch data source's Settings tab in Grafana
+# Cloud and commits them there.
 
 variable "grafana_cloud_aws_account_id" {
   description = "Grafana Cloud's AWS account ID, as shown in the CloudWatch data source's Grafana Assume Role instructions box."
