@@ -128,6 +128,24 @@ func TestClientIPBehindProxies(t *testing.T) {
 	}
 }
 
+// A TRUSTED_PROXIES entry written in the IPv4-mapped form, as IPv6 logs show
+// it, must still match the unmapped peer (#86).
+func TestClientIPBehindMappedTrustedProxy(t *testing.T) {
+	t.Parallel()
+	trusted, err := parseTrustedProxies("::ffff:10.42.0.0/112")
+	if err != nil {
+		t.Fatalf("parseTrustedProxies: %v", err)
+	}
+	for _, remote := range []string{"10.42.1.5:4000", "[::ffff:10.42.1.5]:4000"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		r.Header.Set("X-Forwarded-For", "192.0.2.7")
+		if got := clientIP(r, trusted); got != "192.0.2.7" {
+			t.Errorf("peer %s: clientIP = %q, want %q", remote, got, "192.0.2.7")
+		}
+	}
+}
+
 // The walk stops after maxForwardedHops entries (#99): a trusted peer that
 // sends a longer chain of trusted addresses gets the hop at the cap as its
 // key, never a deeper one, so the work is bounded however long the chain is.
