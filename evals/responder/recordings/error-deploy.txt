@@ -1,0 +1,2 @@
+The ALB is returning 5xx. Deploy a1c203e ended in error and Helm may have restored the prior release.
+Next action: Check revision status with helm -n collab-prod history collab-editor.

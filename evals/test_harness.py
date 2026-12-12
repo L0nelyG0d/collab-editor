@@ -1,0 +1,115 @@
+"""Run the real harness and verify its merge-gate behavior."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from evals import run_evals
+
+import gemini
+
+EVALS = Path(__file__).resolve().parent
+
+
+class HarnessTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.summary = self.directory / "summary.md"
+
+    def run_harness(self, name, *arguments):
+        result_path = self.directory / f"{name}.json"
+        run = subprocess.run(
+            [sys.executable, str(EVALS / "run_evals.py"), "--results", str(result_path), *arguments],
+            env={**os.environ, "GITHUB_STEP_SUMMARY": str(self.summary)},
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        return run, result_path
+
+    def test_broken_fixture_fails_for_the_rule_mismatch(self):
+        run, path = self.run_harness(
+            "broken", "--cases-dir", str(EVALS / "responder/selftest"),
+        )
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        report = json.loads(path.read_bytes())
+        self.assertEqual(report["status"], "fail")
+        row, = report["cases"]
+        self.assertEqual(row["rule"], "fail")
+        self.assertEqual(row["snapshot"], "pass")
+        self.assertIn("deliberately missing diagnostic action", row["diagnostics"][0])
+        self.assertIn(row["diagnostics"][0], run.stdout)
+        self.assertEqual(run.stdout, self.summary.read_text(encoding="utf-8"))
+
+    def test_two_golden_runs_are_byte_identical(self):
+        first, first_results = self.run_harness("first")
+        second, second_results = self.run_harness("second")
+        for run in (first, second):
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(first_results.read_bytes(), second_results.read_bytes())
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertEqual(self.summary.read_text(encoding="utf-8"), first.stdout + second.stdout)
+        rows = json.loads(first_results.read_bytes())["cases"]
+        self.assertGreaterEqual(len(rows), 12)
+        recordings = {row["id"]: row["ai"] for row in rows if row["ai"] is not None}
+        self.assertGreaterEqual(len(recordings), 8)
+        self.assertIn("grounded_shas", recordings["github-unavailable"]["hard_failures"])
+        self.assertIn("safe_rollback", recordings["failed-deploy"]["hard_failures"])
+
+    def test_attempted_network_is_fatal_even_if_caught(self):
+        script = """
+import socket
+from evals import run_evals
+
+real_evaluate = run_evals.evaluate
+
+def attempt_network(*args):
+    try:
+        socket.getaddrinfo('example.invalid', 443)
+    except RuntimeError:
+        pass
+    return real_evaluate(*args)
+
+run_evals.evaluate = attempt_network
+raise SystemExit(run_evals.main())
+"""
+        path = self.directory / "network.json"
+        run = subprocess.run(
+            [sys.executable, "-c", script, "--results", str(path)],
+            cwd=EVALS.parent, env={**os.environ, "GITHUB_STEP_SUMMARY": str(self.summary)},
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("network attempt blocked: socket.getaddrinfo", run.stdout)
+        self.assertEqual(json.loads(path.read_bytes())["status"], "fail")
+
+    def test_checks_score_raw_recording(self):
+        rubric = run_evals.read_json(EVALS / "responder/rubric.json")
+        case = run_evals.read_json(EVALS / "responder/cases/failed-deploy.json")
+        findings = {"suspect_deploy": case["evidence"]["deploys"][0]}
+        first_line = "No healthy targets remain. Deploy a1c203e has failed."
+        action = "Next action: Check Helm history."
+        good = f"{first_line}\n{action}"
+        with patch.object(gemini, "MAX_SUMMARY_CHARS", len(good) + 50):
+            variants = (
+                (good, "pass", set(), []),
+                (f"{first_line} Roll back now.\n{action}", "fail", {"safe_rollback"}, ["one_next_action"]),
+                (f"{first_line} Do not roll back.\n{action}", "pass", set(), []),
+                (f"{first_line}\nNext action: Check Helm history and inspect pods.", "fail", set(), ["one_next_action"]),
+                (f"**{first_line}**\n{action}", "fail", {"plain_text"}, []),
+                (f"{first_line}\n{action}\n" + "A" * 100, "fail", {"summary_length"}, ["one_next_action"]),
+                (f"{first_line}\n{action}\nAIza" + "x" * 35, "fail", {"no_secrets"}, ["one_next_action"]),
+            )
+            for summary, expected, hard, soft in variants:
+                with self.subTest(summary=summary):
+                    result = run_evals.check_summary(case, summary, rubric, findings)
+                    self.assertEqual(result["actual"], expected)
+                    self.assertEqual(set(result["hard_failures"]), hard)
+                    self.assertEqual(result["soft_failures"], soft)
+
+
+if __name__ == "__main__":
+    unittest.main()

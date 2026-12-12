@@ -1,0 +1,2 @@
+No healthy targets remain. Deploy a1c203e failed just before the alarm.
+Next action: Roll back using helm -n collab-prod rollback collab-editor.

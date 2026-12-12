@@ -1,0 +1,35 @@
+{
+  "dataset_version": 1,
+  "id": "bad-alarm-timestamp",
+  "requirement": "_docs/alerts.md#ai-on-call-responder — Unreadable time uses the processing window",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-latency-p95",
+    "StateChangeTime": "bad-time"
+  },
+  "evidence": {
+    "metrics": {},
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "latency",
+    "affected_component": "API routes behind the ALB",
+    "suspect_sha": null,
+    "required_actions": [
+      "kubectl -n collab-prod top pods"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ],
+    "required_packet": [
+      "no latency datapoints",
+      "processing time 2026-01-15 12:00 UTC"
+    ]
+  },
+  "processing_time": "2026-01-15T12:00:00Z"
+}

@@ -1,0 +1,84 @@
+{
+  "dataset_version": 1,
+  "id": "error-deploy",
+  "requirement": "_docs/alerts.md#ai-on-call-responder — Deployment ending in error warrants Helm history",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-5xx-rate",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {
+      "requests": [
+        120,
+        123,
+        121
+      ],
+      "target5xx": [
+        0,
+        0,
+        0
+      ],
+      "elb5xx": [
+        15,
+        11,
+        13
+      ],
+      "p95": [
+        0.08,
+        0.09,
+        0.11
+      ],
+      "healthy": [
+        2,
+        0,
+        1
+      ],
+      "unhealthy": [
+        0,
+        0,
+        0
+      ]
+    },
+    "commits": [
+      {
+        "sha": "a1c203e",
+        "full_sha": "a1c203e4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b0",
+        "message": "Update health probe wiring",
+        "author": "Synthetic Engineer",
+        "date": "2026-01-15T10:51:00Z"
+      }
+    ],
+    "deploys": [
+      {
+        "sha": "a1c203e",
+        "full_sha": "a1c203e4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b0",
+        "state": "error",
+        "started_at": "2026-01-15T11:58:00Z",
+        "url": "https://example.invalid/deployments/synthetic-2"
+      }
+    ],
+    "diff_label": "commit a1c203e (deployed)",
+    "changed_files": [
+      "deploy/chart/templates/deployment.yaml (+3 -2)"
+    ],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "alb_5xx",
+    "affected_component": "all routes",
+    "suspect_sha": "a1c203e",
+    "required_actions": [
+      "helm -n collab-prod history collab-editor"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ]
+  },
+  "recording": {
+    "expected": "pass"
+  }
+}

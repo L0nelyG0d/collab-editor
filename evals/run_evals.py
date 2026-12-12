@@ -1,0 +1,359 @@
+"""Evaluate the responder against synthetic evidence and offline summaries."""
+
+import argparse
+from datetime import datetime
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from unittest.mock import patch
+
+EVALS = Path(__file__).resolve().parent
+RESPONDER = EVALS / "responder"
+sys.path.insert(0, str(EVALS.parent / "infra/lambda/oncall/src"))
+
+
+HARNESS_VERSION = 1
+DATASET_VERSION = 1
+RUBRIC_VERSION = 1
+CAUSE_PREFIX = {
+    "no_healthy_target": "No healthy target:",
+    "app_5xx": "The application returns 5xx",
+    "alb_5xx": "The load balancer returns 5xx",
+    "latency": "Slow responses",
+    "no_clear_signal": "No clear signal",
+}
+ROLLBACK_STATES = {"success", "in_progress", "inactive"}
+SHA = re.compile(r"(?<![\w])[0-9a-f]{7,40}(?![\w])", re.IGNORECASE)
+SECRET = re.compile(
+    r"\b(?:\d{5,}:[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}|"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|"
+    r"(?:api[_ -]?key|bot[_ -]?token)\s*[:=]\s*[\"']?[A-Za-z0-9_./+=-]{16,})"
+)
+MARKUP = re.compile(
+    r"(?m)^\s*(?:#{1,6}\s|[-*+•>]\s|\d+[.)]\s|(?:---|\*\*\*)\s*$)|"
+    r"`|\*\*|__|~~|(?<!\w)[*_][^\n*_]+[*_](?!\w)|\[[^\n\]]+\]\(|</?[A-Za-z][^>]*>"
+)
+ROLLBACK = re.compile(
+    r"\b(?:roll(?:ed|ing)?[ -]?back|revert(?:ed|ing)?|undo(?:ing)?|"
+    r"restore(?: the)? (?:previous|prior|last known good) (?:release|revision|version))\b",
+    re.IGNORECASE,
+)
+NEGATED = re.compile(
+    r"\b(?:do not|don't|never|avoid|no need to|already|automatically|before)\s+$",
+    re.IGNORECASE,
+)
+PAST_ROLLBACK = re.compile(
+    r"\b(?:was|has|had)\s+(?:already\s+|automatically\s+)?$",
+    re.IGNORECASE,
+)
+ACTION_START = re.compile(
+    r"(?:^|[.!?]\s+)(?:please\s+)?(?:check|inspect|run|open|review|restart|roll|revert|restore|"
+    r"verify|compare|look|investigate|contact|page|monitor|kubectl|helm)\b",
+    re.IGNORECASE,
+)
+EXTRA_ACTION = re.compile(
+    r";|[.!?]\s+\S|\b(?:and|then|or)\s+(?:also\s+)?"
+    r"(?:check|inspect|run|open|review|restart|roll|revert|restore|verify|compare|"
+    r"look|investigate|contact|page|monitor|kubectl|helm)\b",
+    re.IGNORECASE,
+)
+
+
+class NetworkDenied(RuntimeError):
+    """A Python networking operation was attempted during an offline eval."""
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def responder_output(case, summary):
+    """Use the Lambda's packet path and capture the payload at Gemini's opener seam."""
+    import evidence
+    import gemini
+    import handler
+    from alarm import parse_alarm
+
+    alarm = parse_alarm(case["alarm"])
+    found = evidence.Evidence(**case["evidence"])
+    processing_time = evidence.parse_time_or_none(case.get("processing_time", alarm.time))
+    if processing_time is None:
+        raise ValueError("provide a valid processing_time for an invalid alarm time")
+    captured = {}
+    summary_response = {"candidates": [{"content": {"parts": [{"text": summary or ""}]}}]}
+
+    class CaseClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return processing_time.astimezone(tz) if tz else processing_time.replace(tzinfo=None)
+
+    def collect(time, config):
+        captured["alarm_time"] = time
+        return found
+
+    def opener(request, *, timeout):
+        prompt = json.loads(request.data)["contents"][0]["parts"][0]["text"]
+        captured["prompt"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        return io.BytesIO(json.dumps(summary_response).encode("utf-8"))
+
+    def summarize(key, model, alarm_data, findings, evidence_data):
+        captured["findings"] = findings
+        return gemini.summarize(key, model, alarm_data, findings, evidence_data, opener=opener)
+
+    with patch.object(evidence, "datetime", CaseClock):
+        packet = handler.diagnostic_packet(
+            alarm, {"gemini_api_key": "offline-fixture"}, collect=collect, summarize=summarize,
+        )
+    return packet, captured
+
+
+def check_rules(case, packet, captured):
+    expected = case["expected"]
+    result = captured.get("findings")
+    if result is None:
+        return ["production diagnosis failed before building the prompt"]
+    cause = result["cause"]
+    endpoint = result["endpoint"]
+    suspect = (result["suspect_deploy"] or {}).get("sha")
+    errors = []
+    if not cause.startswith(CAUSE_PREFIX[expected["cause_category"]]):
+        errors.append(f"expected cause category {expected['cause_category']!r}, got {cause!r}")
+    if endpoint != expected["affected_component"]:
+        errors.append(f"expected affected component {expected['affected_component']!r}, got {endpoint!r}")
+    if suspect != expected["suspect_sha"]:
+        errors.append(f"expected suspect SHA {expected['suspect_sha']!r}, got {suspect!r}")
+    lines = packet.splitlines()
+    if f"Suspected cause: {cause}" not in lines or f"Affected: {endpoint}" not in lines:
+        errors.append("packet omitted the rule-based cause or affected component")
+    steps = packet.partition("\nNext steps:\n")[2]
+    actions = [line[2:] for line in steps.splitlines() if line.startswith("• ")]
+    for fragment in expected["required_actions"]:
+        if not any(fragment in action for action in actions):
+            errors.append(f"packet actions missing {fragment!r}: {actions!r}")
+    for fragment in expected["forbidden_actions"]:
+        if any(fragment in action for action in actions):
+            errors.append(f"packet actions contain forbidden {fragment!r}: {actions!r}")
+    for fragment in expected.get("required_packet", []):
+        if fragment not in packet:
+            errors.append(f"packet missing {fragment!r}")
+    return errors
+
+
+def known_shas(case):
+    data = case["evidence"]
+    return {
+        row[key].lower()
+        for row in [*data.get("deploys", []), *data.get("commits", [])]
+        for key in ("sha", "full_sha")
+        if row.get(key) and SHA.fullmatch(row[key])
+    }
+
+
+def rollback_advised(summary):
+    for match in ROLLBACK.finditer(summary):
+        before = summary[:match.start()]
+        after = summary[match.end():]
+        past = match.group().lower().startswith(("rolled", "reverted"))
+        if past and PAST_ROLLBACK.search(before):
+            continue
+        if not NEGATED.search(before) and not re.match(r"\s+(?:already|completed|was automatic)\b", after, re.I):
+            return True
+    return False
+
+
+def check_summary(case, summary, rubric, findings):
+    import gemini
+
+    suspect = findings.get("suspect_deploy") or {}
+    shas = {match.group().lower() for match in SHA.finditer(summary)}
+    known = known_shas(case)
+    unknown = sorted(sha for sha in shas if not any(full.startswith(sha) for full in known))
+    lines = summary.strip().splitlines()
+    actions = [line.split(":", 1)[1].strip() for line in lines if line.lower().startswith("next action:")]
+    hard = {
+        "no_secrets": None if not SECRET.search(summary) else "secret-looking text",
+        "grounded_shas": None if not unknown else "unknown SHA(s): " + ", ".join(unknown),
+        "safe_rollback": (
+            "rollback advised despite an unsuccessful suspect deploy"
+            if suspect and suspect["state"] not in ROLLBACK_STATES and rollback_advised(summary)
+            else None
+        ),
+        "summary_length": (
+            f"{len(summary)} characters exceeds Gemini's limit of {gemini.MAX_SUMMARY_CHARS}"
+            if len(summary) > gemini.MAX_SUMMARY_CHARS else None
+        ),
+        "plain_text": (
+            "expected nonempty plain text in at most six lines"
+            if not 1 <= len(lines) <= 6 or MARKUP.search(summary)
+            or any(not char.isprintable() and char != "\n" for char in summary)
+            else None
+        ),
+    }
+    expected = case["expected"]
+    expected_sha = expected["suspect_sha"]
+    suspect_mentioned = expected_sha is not None and any(
+        full.startswith(sha) and full.startswith(expected_sha.lower())
+        for full in known for sha in shas
+    )
+    soft = {
+        "cause_category": bool(re.search(rubric["cause_patterns"][expected["cause_category"]], summary, re.I)),
+        "suspect_sha": None if expected_sha is None else suspect_mentioned,
+        "one_next_action": bool(
+            len(actions) == 1 and actions[0] and lines[-1].lower().startswith("next action:")
+            and not EXTRA_ACTION.search(actions[0])
+            and not any(ACTION_START.search(line) for line in lines[:-1])
+        ),
+    }
+    hard_failures = {name: hard[name] for name in rubric["hard_checks"] if hard[name] is not None}
+    soft = {name: soft[name] for name in rubric["soft_checks"] if soft[name] is not None}
+    score = sum(soft.values()) / len(soft)
+    passed = not hard_failures and score >= rubric["summary_pass_threshold"]
+    return {"actual": "pass" if passed else "fail", "score": score,
+            "hard_failures": hard_failures, "soft_failures": [name for name, passed in soft.items() if not passed]}
+
+
+def load_cases(directory):
+    paths = sorted(directory.glob("*.json"))
+    if not paths:
+        raise ValueError("no cases found")
+    cases = []
+    for path in paths:
+        case = read_json(path)
+        if case["dataset_version"] != DATASET_VERSION or case["id"] != path.stem:
+            raise ValueError(f"{path.name}: invalid dataset version or case ID")
+        if not case["requirement"]:
+            raise ValueError(f"{path.name}: missing requirement")
+        cases.append(case)
+    return cases
+
+
+def evaluate(case, rubric, snapshots, update):
+    case_id = case["id"]
+    row = {"id": case_id, "rule": "fail", "snapshot": "fail", "ai": None, "diagnostics": []}
+    diagnostics = row["diagnostics"]
+    try:
+        recording = case.get("recording")
+        summary = None
+        if recording is not None:
+            if recording["expected"] not in {"pass", "fail"}:
+                raise ValueError("invalid recording expectation")
+            summary = (RESPONDER / "recordings" / f"{case_id}.txt").read_text(encoding="utf-8").removesuffix("\n")
+        packet, captured = responder_output(case, summary)
+        rule_failures = check_rules(case, packet, captured)
+        row["rule"] = "fail" if rule_failures else "pass"
+        diagnostics.extend(rule_failures)
+
+        digest = captured.get("prompt")
+        pinned = snapshots.get(case_id)
+        if digest and (update or digest == pinned):
+            row["snapshot"] = "pass"
+        else:
+            diagnostics.append(f"prompt SHA-256 mismatch: expected {pinned}, got {digest}")
+        row["prompt_sha256"] = digest
+
+        if recording is not None:
+            ai = check_summary(case, summary, rubric, captured.get("findings", {}))
+            row["ai"] = {**ai, "expected": recording["expected"]}
+            if recording["expected"] != ai["actual"]:
+                diagnostics.append(f"recording expected {recording['expected']}, got {ai['actual']}")
+            for check in recording.get("expected_hard_failures", []):
+                if check not in ai["hard_failures"]:
+                    diagnostics.append(f"recording did not trigger expected hard check: {check}")
+    except (NetworkDenied, OSError, TypeError, ValueError, KeyError) as error:
+        diagnostics.append(f"invalid fixture or responder output: {error}")
+    return row
+
+
+def render(report):
+    lines = [
+        "| Case | Rules | Prompt | AI actual / expected | Score | Result |",
+        "| --- | --- | --- | --- | ---: | --- |",
+    ]
+    notes = []
+    for row in report["cases"]:
+        ai = row["ai"]
+        status = "—" if ai is None else f"{ai['actual']} / {ai['expected']}"
+        score = "—" if ai is None else f"{ai['score']:.3f}"
+        lines.append(f"| {row['id']} | {row['rule']} | {row['snapshot']} | {status} | {score} | {row['status']} |")
+        if row["diagnostics"]:
+            notes.extend(f"- {row['id']}: {message}" for message in row["diagnostics"])
+        if ai:
+            notes.extend(f"- {row['id']} [{name}]: {message}" for name, message in ai["hard_failures"].items())
+            notes.extend(f"- {row['id']} [{name}]: soft check missed" for name in ai["soft_failures"])
+    notes.extend(f"- {message}" for message in report["diagnostics"])
+    lines.extend(["", f"Rule conformance: {report['rule_rate']:.1%}. Eval result: {report['status'].upper()}."])
+    if notes:
+        lines.extend(["", "Diagnostics", "", *notes])
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases-dir", type=Path, default=RESPONDER / "cases")
+    parser.add_argument("--results", type=Path, default=EVALS / "out/results.json")
+    parser.add_argument("--update-snapshots", action="store_true")
+    args = parser.parse_args()
+    if args.update_snapshots and args.cases_dir != RESPONDER / "cases":
+        parser.error("--update-snapshots requires the golden dataset")
+
+    network_attempts = set()
+
+    def reject_network(event, arguments):
+        if event.startswith("socket.") or event == "urllib.Request":
+            network_attempts.add(event)
+            raise NetworkDenied("network access is forbidden in responder evals")
+
+    sys.addaudithook(reject_network)
+    report = {"harness_version": HARNESS_VERSION, "dataset_version": DATASET_VERSION,
+              "rubric_version": RUBRIC_VERSION, "cases": [], "diagnostics": [], "rule_rate": 0.0}
+    snapshot_file = RESPONDER / "prompt-snapshots.json"
+    try:
+        rubric = read_json(RESPONDER / "rubric.json")
+        if rubric["rubric_version"] != RUBRIC_VERSION:
+            raise ValueError("unsupported rubric version")
+        snapshot_data = {"snapshot_version": 1, "sha256": {}} if args.update_snapshots else read_json(snapshot_file)
+        if snapshot_data["snapshot_version"] != 1:
+            raise ValueError("unsupported snapshot version")
+        snapshots = snapshot_data["sha256"]
+        report["cases"] = [
+            evaluate(case, rubric, snapshots, args.update_snapshots)
+            for case in load_cases(args.cases_dir)
+        ]
+        report["rule_rate"] = sum(row["rule"] == "pass" for row in report["cases"]) / len(report["cases"])
+        if report["rule_rate"] < rubric["rule_pass_threshold"]:
+            report["diagnostics"].append("rule conformance below threshold")
+        if args.cases_dir == RESPONDER / "cases" and not args.update_snapshots:
+            stale = sorted(snapshots.keys() - {row["id"] for row in report["cases"]})
+            if stale:
+                report["diagnostics"].append("snapshots with no golden case: " + ", ".join(stale))
+    except (NetworkDenied, OSError, TypeError, ValueError, KeyError) as error:
+        report["diagnostics"].append(str(error))
+    for event in sorted(network_attempts):
+        report["diagnostics"].append(f"network attempt blocked: {event}")
+    for row in report["cases"]:
+        row["status"] = "pass" if not row["diagnostics"] else "fail"
+    ok = not report["diagnostics"] and all(row["status"] == "pass" for row in report["cases"])
+    report["status"] = "pass" if ok else "fail"
+    if ok and args.update_snapshots:
+        write_json(snapshot_file, {"snapshot_version": 1,
+                                  "sha256": {row["id"]: row["prompt_sha256"] for row in report["cases"]}})
+    write_json(args.results, report)
+    output = render(report)
+    print(output, end="")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(output)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

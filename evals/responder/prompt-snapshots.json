@@ -1,0 +1,21 @@
+{
+  "sha256": {
+    "alb-only-5xx": "aaeb982d2ee08db7fd4c35e27dd48948e4ed9044cb09f5fefcad632e7bf95b97",
+    "app-5xx": "8111b664f74e178366fe43bcee7c20637171955bb4f454e4bce11dff41e74152",
+    "bad-alarm-timestamp": "29125605e77bce19eaea68b3f65b181a26e749dc2927b5f92f4ddc1ba3e81fdc",
+    "deploy-exactly-30-minutes": "eff0aab947bd405bd9746dbb80b857c03ca6f5b86756ab5c921dee1ce49a5c75",
+    "deploy-one-second-after": "621545b3b8f621270c62811084000b56c15d4c0156eab0122bea563029d108d6",
+    "down-after-deploy": "d8bc4f2515c254a52de894d37c746013e7f119fe408ae0502f7742d4419d3d67",
+    "empty-metrics": "227351dbb14031c0def5af4a06ff5e236faed43642a66156441a3a1a136e2dd5",
+    "error-deploy": "96977e9ae665f27497824b0c787a3aab4f1850eebcb0f7b9be0de5c804c1471f",
+    "failed-deploy": "450010c48543953c9fe0619f55713b10354ea05d43f15d1edcf990fc128f3965",
+    "github-unavailable": "608cfd44f0304094cfb79d9a3861218d66338cfe1ad975bac014b786d7a57343",
+    "latency-with-stray-5xx": "a46d865a337e90a2492ec731d5999260be732734d65b849e126191bae5ede63b",
+    "logs-unavailable": "c14141d98261fc1fab23617e8238e0ded91799af331bee6007cf03fb36ea2829",
+    "low-traffic": "42ad36b6aac30a3b0d07ee38e198f5e7c6e450f17f798930e098543d9b5c37a8",
+    "missing-fields": "e6f7d4f548ab2042b8af054d11b1f8bd86a972b289d671608753e10847d27ed6",
+    "no-production-deploys": "c6c025b6710061861cbbdd1af328a41da4261665cd3f84438eabd314f6dd780d",
+    "unknown-alarm": "93bb697717d68f100fec3dbd89d61b1e199a237a1148ecbc3140a48abea9b1be"
+  },
+  "snapshot_version": 1
+}

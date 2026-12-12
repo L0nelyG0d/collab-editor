@@ -1,0 +1,66 @@
+{
+  "dataset_version": 1,
+  "id": "alb-only-5xx",
+  "requirement": "_docs/alerts.md#alarms — Load balancer 5xx without target 5xx",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-5xx-rate",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {
+      "requests": [
+        120,
+        123,
+        121
+      ],
+      "target5xx": [
+        0,
+        0,
+        0
+      ],
+      "elb5xx": [
+        15,
+        13,
+        17
+      ],
+      "p95": [
+        0.08,
+        0.09,
+        0.11
+      ],
+      "healthy": [
+        2,
+        1,
+        1
+      ],
+      "unhealthy": [
+        0,
+        0,
+        0
+      ]
+    },
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "alb_5xx",
+    "affected_component": "all routes",
+    "suspect_sha": null,
+    "required_actions": [
+      "describe the restarting one"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ]
+  },
+  "recording": {
+    "expected": "pass"
+  }
+}

@@ -1,0 +1,3 @@
+No healthy targets remain behind the ALB, affecting every route.
+Deploy a1c203e changed probe wiring shortly before the outage and is the leading suspect.
+Next action: Run helm -n collab-prod rollback collab-editor if the probe change is confirmed as the cause.

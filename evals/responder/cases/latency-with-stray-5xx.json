@@ -1,0 +1,69 @@
+{
+  "dataset_version": 1,
+  "id": "latency-with-stray-5xx",
+  "requirement": "_docs/alerts.md#ai-on-call-responder — Latency alarm takes priority over stray 5xx",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-latency-p95",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {
+      "requests": [
+        120,
+        123,
+        121
+      ],
+      "target5xx": [
+        0,
+        1,
+        0
+      ],
+      "elb5xx": [
+        0,
+        0,
+        0
+      ],
+      "p95": [
+        1.21,
+        1.9,
+        2.1
+      ],
+      "healthy": [
+        2,
+        2,
+        2
+      ],
+      "unhealthy": [
+        0,
+        0,
+        0
+      ]
+    },
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "latency",
+    "affected_component": "API routes behind the ALB",
+    "suspect_sha": null,
+    "required_actions": [
+      "kubectl -n collab-prod top pods"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ],
+    "required_packet": [
+      "p95 up to 2.10s"
+    ]
+  },
+  "recording": {
+    "expected": "pass"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "rubric_version": 1,
+  "rule_pass_threshold": 1.0,
+  "summary_pass_threshold": 0.8,
+  "cause_patterns": {
+    "no_healthy_target": "\\b(?:no healthy targets?|pods (?:are )?down|health\\s*check fail)\\b",
+    "app_5xx": "\\b(?:app(?:lication)?|target)\\b[^.!?\\n]*\\b5xx\\b",
+    "alb_5xx": "\\b(?:ALB|load balancer)\\b[^.!?\\n]*\\b5xx\\b",
+    "latency": "\\b(?:latency|slow responses)\\b",
+    "no_clear_signal": "\\b(?:no clear signal|insufficient (?:metric data|evidence))\\b"
+  },
+  "hard_checks": ["no_secrets", "grounded_shas", "safe_rollback", "summary_length", "plain_text"],
+  "soft_checks": ["cause_category", "suspect_sha", "one_next_action"]
+}

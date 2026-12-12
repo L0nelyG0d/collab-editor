@@ -1,0 +1,66 @@
+{
+  "dataset_version": 1,
+  "id": "low-traffic",
+  "requirement": "_docs/alerts.md#alarms \u2014 Request floor applies to paging; diagnosis still examines delivered alarm evidence",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-5xx-rate",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {
+      "requests": [
+        0,
+        1,
+        2
+      ],
+      "target5xx": [
+        0,
+        1,
+        0
+      ],
+      "elb5xx": [
+        0,
+        0,
+        0
+      ],
+      "p95": [
+        0.08,
+        0.09,
+        0.11
+      ],
+      "healthy": [
+        2,
+        2,
+        2
+      ],
+      "unhealthy": [
+        0,
+        0,
+        0
+      ]
+    },
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "app_5xx",
+    "affected_component": "API routes behind the ALB (per-route data needs ALB access logs)",
+    "suspect_sha": null,
+    "required_actions": [
+      "kubectl -n collab-prod logs deploy/collab-editor --since=15m"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ],
+    "required_packet": [
+      "1 of 3 requests in 15 min"
+    ]
+  }
+}

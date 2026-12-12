@@ -1,0 +1,2 @@
+The ALB returned 5xx while targets reported none. Pod reachability is suspect.
+Next action: Inspect the pod events for failed readiness checks.

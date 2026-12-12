@@ -1,0 +1,35 @@
+{
+  "dataset_version": 1,
+  "id": "empty-metrics",
+  "requirement": "_docs/alerts.md#alarms — Down alarm can fire with missing metric data",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-down",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {},
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "no_healthy_target",
+    "affected_component": "all routes (health check /healthz)",
+    "suspect_sha": null,
+    "required_actions": [
+      "kubectl -n collab-prod get pods"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ]
+  },
+  "recording": {
+    "expected": "pass"
+  }
+}
