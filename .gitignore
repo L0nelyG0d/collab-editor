@@ -23,3 +23,6 @@ crash.log
 
 # Python bytecode (infra/lambda)
 __pycache__/
+
+# Go build output
+/backend/backend

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -42,6 +42,9 @@ type Server struct {
 	// Limits bound what is stored per user and document (limits.go).
 	Limits limits
 
+	// Log receives the service logs (logging.go); nil means slog.Default().
+	Log *slog.Logger
+
 	limiter *limiter
 	hub     *hub
 }
@@ -52,6 +55,7 @@ func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
 	s.limiter = newLimiter(func() time.Time { return s.Now() })
 	s.hub = newHub(db)
 	s.hub.maxStorage = func() int64 { return s.Limits.StoragePerUser }
+	s.hub.logger = s.logger
 	return s
 }
 
@@ -94,7 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
-	return s.guardWrites(mux)
+	return s.logRequests(mux, s.guardWrites(mux))
 }
 
 // guardWrites rejects state-changing requests from a foreign Origin (403) and
@@ -172,7 +176,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.DB.Ping(ctx); err != nil {
-		log.Printf("healthz: database ping: %v", err)
+		requestLogger(r.Context()).Error("healthz: database ping", slog.Any("error", err))
 		writeError(w, http.StatusServiceUnavailable, "database unavailable")
 		return
 	}
@@ -183,7 +187,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		log.Printf("write response: %v", err)
+		writerLogger(w).Warn("write response", slog.Any("error", err))
 	}
 }
 

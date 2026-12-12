@@ -50,7 +50,7 @@ func (s *Server) setLinkAccess(w http.ResponseWriter, r *http.Request) {
 	tag, err := s.DB.Exec(r.Context(),
 		"UPDATE documents SET link_role = $2 WHERE id = $1::uuid AND owner_id = $3 AND trashed_at IS NULL", d.ID, link, userFrom(r.Context()).ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if tag.RowsAffected() == 0 { // deleted or transferred meanwhile
@@ -76,7 +76,7 @@ func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) {
 				AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = d.id AND m.user_id = $2)
 			ON CONFLICT (doc_id, user_id) DO NOTHING`, id, userFrom(r.Context()).ID)
 		if err != nil {
-			internalError(w, err)
+			internalError(w, r, err)
 			return
 		}
 	}
@@ -113,12 +113,12 @@ func (s *Server) listAccessRequests(w http.ResponseWriter, r *http.Request) {
 		SELECT u.username, q.created_at FROM access_requests q JOIN users u ON u.id = q.user_id
 		WHERE q.doc_id = $1::uuid ORDER BY q.created_at, u.username`, d.ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	reqs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[accessRequestJSON])
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if reqs == nil {
@@ -198,7 +198,7 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 		m, err = upsertMember(r.Context(), tx, d.ID, userID, req.Role, userFrom(r.Context()).ID)
 		return err
 	})
-	if writeApproveError(w, err) {
+	if writeApproveError(w, r, err) {
 		return
 	}
 	// A requester who was connected through the link gets the new role.
@@ -207,7 +207,7 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeApproveError answers a failed approval and reports whether err was one.
-func writeApproveError(w http.ResponseWriter, err error) bool {
+func writeApproveError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case err == nil:
 		return false
@@ -220,7 +220,7 @@ func writeApproveError(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, errConflict):
 		writeError(w, http.StatusConflict, "this user already has access; change their role in the member list")
 	default:
-		internalError(w, err)
+		internalError(w, r, err)
 	}
 	return true
 }
@@ -235,7 +235,7 @@ func (s *Server) denyAccessRequest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such request")
 		return
 	} else if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -279,14 +279,14 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "only the owner can transfer the document")
 		return
 	case err != nil:
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	s.hub.closeUserUnlessRole(d.ID, newOwner, roleOwner, "", "role changed")
 	s.hub.closeUserUnlessRole(d.ID, me, effectiveRole(roleEditor, deref(d.LinkRole)), roleEditor, "role changed")
 	fresh, err := documentFor(r.Context(), s.DB, d.ID, me)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, fresh)

@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -174,14 +174,14 @@ func (s *Server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.Query(r.Context(),
 		`SELECT `+docColumns+` `+docFrom+` WHERE `+where+` ORDER BY `+order, args...)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	docs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (documentJSON, error) {
 		return scanDocument(row)
 	})
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if docs == nil {
@@ -223,7 +223,7 @@ func (s *Server) createDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, d)
@@ -243,7 +243,7 @@ func (s *Server) loadDocument(w http.ResponseWriter, r *http.Request) (documentJ
 		return d, false
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return d, false
 	}
 	return d, true
@@ -291,7 +291,7 @@ func (s *Server) renameDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	d.Title = title
@@ -315,7 +315,7 @@ func (s *Server) deleteDocument(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			d = owned
 		} else if !errors.Is(err, errNotFound) {
-			internalError(w, err)
+			internalError(w, r, err)
 			return
 		}
 	}
@@ -337,7 +337,7 @@ func (s *Server) deleteDocument(w http.ResponseWriter, r *http.Request) {
 			"UPDATE documents SET trashed_at = now() WHERE id = $1::uuid AND owner_id = $2 AND trashed_at IS NULL", d.ID, me)
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	s.hub.closeDoc(d.ID, closeNotFound, "document deleted")
@@ -359,7 +359,7 @@ func (s *Server) restoreDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if d.TrashedAt == nil {
@@ -368,7 +368,7 @@ func (s *Server) restoreDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.DB.Exec(r.Context(),
 		"UPDATE documents SET trashed_at = NULL WHERE id = $1::uuid AND owner_id = $2", d.ID, me); err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	d.TrashedAt = nil
@@ -440,12 +440,12 @@ func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	d, err := documentFor(r.Context(), s.DB, copyID, u.ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, d)
@@ -466,9 +466,9 @@ func purgeTrashLoop(ctx context.Context, db *pgxpool.Pool) {
 	for {
 		pctx, cancel := context.WithTimeout(ctx, time.Minute)
 		if n, err := purgeTrash(pctx, db); err != nil {
-			log.Printf("purge trash: %v", err)
+			slog.Error("purge trash", slog.Any("error", err))
 		} else if n > 0 {
-			log.Printf("purge trash: deleted %d documents trashed over 30 days ago", n)
+			slog.Info("purge trash: deleted documents trashed over 30 days ago", slog.Int64("deleted", n))
 		}
 		cancel()
 		select {
