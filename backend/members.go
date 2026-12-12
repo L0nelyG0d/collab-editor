@@ -36,12 +36,12 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 			WHERE m.doc_id = $1::uuid
 		) t ORDER BY ord, username`, d.ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	members, err := pgx.CollectRows(rows, pgx.RowToStructByPos[memberJSON])
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if members == nil {
@@ -85,7 +85,7 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	m, err := upsertMember(r.Context(), s.DB, d.ID, userID, req.Role, userFrom(r.Context()).ID)
@@ -94,7 +94,7 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
@@ -160,7 +160,7 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole("", deref(d.LinkRole)), "", "access removed")

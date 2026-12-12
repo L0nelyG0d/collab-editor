@@ -46,12 +46,12 @@ func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
 		WHERE v.doc_id = $1::uuid
 		ORDER BY v.created_at DESC, v.id DESC`, d.ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	versions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[versionJSON])
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if versions == nil {
@@ -108,7 +108,7 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, v)
@@ -177,7 +177,7 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
@@ -207,7 +207,7 @@ func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request) {
 			SELECT 1 FROM doc_members WHERE doc_id = d.id AND user_id = $3 AND role = 'editor'))))`,
 		id, d.ID, u.ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if tag.RowsAffected() == 1 {
@@ -220,13 +220,13 @@ func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	} else if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	var exists bool
 	if err := s.DB.QueryRow(r.Context(),
 		"SELECT EXISTS (SELECT 1 FROM doc_versions WHERE id = $1 AND doc_id = $2::uuid)", id, d.ID).Scan(&exists); err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if !exists {

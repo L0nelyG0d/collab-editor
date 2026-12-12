@@ -22,7 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -82,8 +82,10 @@ func main() {
 		}
 		return
 	}
+	slog.SetDefault(newLogger(os.Stdout))
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("server stopped", slog.Any("error", err))
+		os.Exit(1)
 	}
 }
 
@@ -146,7 +148,7 @@ func run() error {
 	httpSrv.RegisterOnShutdown(srv.Shutdown)
 	errc := make(chan error, 1)
 	go func() {
-		log.Printf("listening on %s", httpSrv.Addr)
+		slog.Info("listening", slog.String("addr", httpSrv.Addr))
 		errc <- httpSrv.ListenAndServe()
 	}()
 
@@ -155,7 +157,7 @@ func run() error {
 		return err
 	case <-ctx.Done():
 	}
-	log.Print("shutting down")
+	slog.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return httpSrv.Shutdown(shutdownCtx)
