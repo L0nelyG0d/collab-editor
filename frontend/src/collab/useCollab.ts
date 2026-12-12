@@ -59,19 +59,38 @@ export function useCollabSession(
     let offered = false
     let noted: boolean | null = null
     const mayClear = () => provider.isSynced && offered && (loaded || (!notedAtStart && noted === true))
-    const noteUnsynced = () => {
+    // The note is one key per user and document, shared by every tab, so
+    // another tab that has synced may clear it while this one still holds
+    // unacked edits (#88). Each edit here, and each change of the key by
+    // another tab, therefore writes the note again if it is gone while this
+    // tab has unacked edits.
+    const noteUnsynced = (reassert = false) => {
       if (provider.isReadOnly) offered = false
       const unsynced = provider.hasUnsavedChanges
+      if (reassert && unsynced && noted === true && !offlineProfile.isUnsynced(userId, docId)) {
+        offlineProfile.setUnsynced(userId, docId, true)
+        return
+      }
       if (unsynced === noted || (!unsynced && !mayClear())) return
       noted = unsynced
       offlineProfile.setUnsynced(userId, docId, unsynced)
+    }
+    const onStatus = () => noteUnsynced()
+    const onLocalEdit = () => {
+      if (alive) noteUnsynced(true)
+    }
+    const onStorage = (e: StorageEvent) => {
+      // A whole clear (e.key null) is a log out elsewhere: leave it alone.
+      if (alive && e.key !== null && offlineProfile.isUnsyncedKey(e.key, userId, docId)) noteUnsynced(true)
     }
     const onSynced = () => {
       offered = !provider.isReadOnly
       noteUnsynced()
     }
-    provider.on('status', noteUnsynced)
+    provider.on('status', onStatus)
     provider.on('synced', onSynced)
+    doc.on('update', onLocalEdit)
+    window.addEventListener('storage', onStorage)
     setSession({ doc, provider })
     const settle = () => {
       // An empty document has a one-byte state vector.
@@ -89,8 +108,10 @@ export function useCollabSession(
     const teardown = () => {
       if (!alive) return
       alive = false
-      provider.off('status', noteUnsynced)
+      provider.off('status', onStatus)
       provider.off('synced', onSynced)
+      doc.off('update', onLocalEdit)
+      window.removeEventListener('storage', onStorage)
       provider.destroy()
       copy.destroy()
       doc.destroy()
