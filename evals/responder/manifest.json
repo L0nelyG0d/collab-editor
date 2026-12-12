@@ -29,5 +29,23 @@
     "failed-deploy",
     "github-unavailable",
     "latency-with-stray-5xx"
-  ]
+  ],
+  "fixture_sha256": {
+    "alb-only-5xx": "d30bfd175392a832ad013d42bc4e58c553eea67b53e75c48fe83ae865361f702",
+    "app-5xx": "f7562264a49554777796726ebcc371cedaaaa18874775967c941abacf75620ad",
+    "bad-alarm-timestamp": "b7f70d213f988f4000384b3ed89ef49f08a2a5cef2b77d5a4edfa45a8724ce5c",
+    "deploy-exactly-30-minutes": "bc743e7c79cc8ea4a3cfe7cb1078ee1dc126f6263f3c4ab8616221b69e9dc8bb",
+    "deploy-one-second-after": "bdc7c2638fdc360d52f0fae9202a7eba0bbea3394a54c9eb289539c22c952edb",
+    "down-after-deploy": "9831c5b94ab2b5c14ede8ab5b88a5cbbc90c27b41e9fd7d10b0914608cd7d8c7",
+    "empty-metrics": "a4403c89b8c1051b1b857554d9cffe55dc1330183db68b35babe297c6b69b932",
+    "error-deploy": "fc95be4c774745efbd5de8ad243a42f88ab9d07e560dd00e394a8c640a00de2c",
+    "failed-deploy": "38d9b93af50dc64f7df7f81231ef5ca08642a8cb6fca5f3039e03bc2302c11cb",
+    "github-unavailable": "742ef70da92d5f989054c94b04cf6dab5809a66676f2c71dbfc99911fd94a488",
+    "latency-with-stray-5xx": "f716aa82dcd1ac757c9b2d9c42d80c6d272690b5962792e65e10ac483e81256d",
+    "logs-unavailable": "5ba20452d03084026d78bf75792cccaa5fc590b801433f4405c03e3e233ede18",
+    "low-traffic": "28c32adf8b2c50ac61213870af6751ac96f198db73554a3abd42b925120ac568",
+    "missing-fields": "ff465cc87911503a42ce69b3a4f9e3a176aabea78f3ab74b006f29d218e096a3",
+    "no-production-deploys": "2daccddc0c05047aa1b46c4934fa38afe9d778584597ea80bd81e903caaaa7f0",
+    "unknown-alarm": "c1780cffaa9176ea43bedc4e0291233d8a553aa4e5c123c96df89e5ce69248c5"
+  }
 }
