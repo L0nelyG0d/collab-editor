@@ -24,6 +24,7 @@ preserves the other source. Pass all desired files for a source in one call.
 Run the imports sequentially. Sidecar files record skipped malformed lines,
 unreadable files and Claude snapshot duplicates. Input lines that are valid
 JSON but carry no eligible usage are ignored.
+Both importers count JSONL lines larger than 1 MiB (excluding the line ending) as skipped.
 
 Export closed issues using the authenticated GitHub CLI. These fields contain
 issue numbers, labels and closure metadata. The scripts themselves are offline.
