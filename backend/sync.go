@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -62,6 +62,8 @@ type hub struct {
 	compactAfter int64
 	// maxStorage is the limit of stored bytes per owner.
 	maxStorage func() int64
+	// logger returns the logger for room-wide events (nil: slog.Default).
+	logger func() *slog.Logger
 
 	mu    sync.Mutex
 	rooms map[string]*room
@@ -280,7 +282,7 @@ func (rm *room) join(c *syncConn) {
 	case errors.Is(err, errRoleChanged):
 		c.closeWith(closeForbidden, "access changed")
 	case err != nil:
-		log.Printf("sync %s: load: %v", rm.id, err)
+		c.log.Error("sync: load", slog.String("doc_id", rm.id), slog.Any("error", err))
 		c.closeWith(websocket.StatusInternalError, "internal error")
 	default:
 		if len(rm.conns) > 0 && lastSeq != rm.seq {
@@ -312,7 +314,7 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	case err != nil:
 		// Not acked: the client keeps the update and sends it again after
 		// reconnecting.
-		log.Printf("sync %s: store update: %v", rm.id, err)
+		c.log.Error("sync: store update", slog.String("doc_id", rm.id), slog.Any("error", err))
 		c.closeWith(websocket.StatusInternalError, "internal error")
 		rm.drop(c)
 		return
@@ -371,7 +373,8 @@ func (rm *room) storeUpdate(ctx context.Context, data []byte) (seq, snapshotSeq 
 // and load the full state. Without this, a client that lacks those rows could
 // be asked for the snapshot that replaces them. Room goroutine only.
 func (rm *room) resync() {
-	log.Printf("sync %s: rows written by another server, resyncing %d connections", rm.id, len(rm.conns))
+	rm.hub.log().Warn("sync: rows written by another server, resyncing",
+		slog.String("doc_id", rm.id), slog.Int("connections", len(rm.conns)))
 	rm.closeAll(websocket.StatusGoingAway, "resync")
 }
 
@@ -435,7 +438,7 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 	})
 	if err != nil {
 		// The log is intact; a later update asks again.
-		log.Printf("sync %s: compact at %d: %v", rm.id, seq, err)
+		c.log.Error("sync: compact", slog.String("doc_id", rm.id), slog.Int64("seq", seq), slog.Any("error", err))
 	}
 }
 
@@ -498,6 +501,8 @@ type syncConn struct {
 	// compactSeq is the seq this connection was asked to compact at, or 0.
 	// Room goroutine only.
 	compactSeq int64
+	// log carries the IDs of the request that opened the connection.
+	log *slog.Logger
 
 	mu      sync.Mutex
 	queue   [][]byte
@@ -508,7 +513,7 @@ type syncConn struct {
 }
 
 func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syncConn {
-	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer, wake: make(chan struct{}, 1)}
+	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer, wake: make(chan struct{}, 1), log: slog.Default()}
 }
 
 func (c *syncConn) signal() {
@@ -622,6 +627,7 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(maxCompactFrame)
 	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role, d.memberRole)
+	c.log = requestLogger(r.Context())
 
 	writerDone := make(chan struct{})
 	go func() {
@@ -700,4 +706,12 @@ func (c *syncConn) handleFrame(rm *room, data []byte) (websocket.StatusCode, str
 		return websocket.StatusProtocolError, "unknown message type"
 	}
 	return 0, ""
+}
+
+// log returns the hub's logger.
+func (h *hub) log() *slog.Logger {
+	if h.logger != nil {
+		return h.logger()
+	}
+	return slog.Default()
 }

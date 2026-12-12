@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -62,13 +62,14 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		u, ok, err := s.authenticate(r)
 		if err != nil {
-			internalError(w, err)
+			internalError(w, r, err)
 			return
 		}
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
 		}
+		setLogUser(r.Context(), u.ID)
 		h(w, r.WithContext(context.WithValue(r.Context(), userCtxKey{}, u)))
 	}
 }
@@ -122,10 +123,11 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, value string, maxAge in
 }
 
 // startSession issues the session cookie and answers {id,username}.
-func (s *Server) startSession(w http.ResponseWriter, status int, u userJSON) {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, status int, u userJSON) {
+	setLogUser(r.Context(), u.ID)
 	token, err := s.issueToken(u.ID)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	s.setSessionCookie(w, token, int(sessionTTL/time.Second))
@@ -152,7 +154,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptCost)
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	id, err := createUser(r.Context(), s.DB, req.Username, string(hash))
@@ -161,11 +163,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	s.setKnownDeviceCookie(w, req.Username)
-	s.startSession(w, http.StatusCreated, userJSON{ID: id, Username: req.Username})
+	s.startSession(w, r, http.StatusCreated, userJSON{ID: id, Username: req.Username})
 }
 
 // login handles POST /api/login.
@@ -194,7 +196,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	found := err == nil
 	if err != nil && !errors.Is(err, errNotFound) {
 		s.limiter.giveBack(keys...)
-		internalError(w, err)
+		internalError(w, r, err)
 		return
 	}
 	if !found {
@@ -209,7 +211,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.limiter.giveBack(keys[1:]...)
 	s.limiter.forget(keys[0])
 	s.setKnownDeviceCookie(w, req.Username)
-	s.startSession(w, http.StatusOK, userJSON{ID: id, Username: req.Username})
+	s.startSession(w, r, http.StatusOK, userJSON{ID: id, Username: req.Username})
 }
 
 // logout handles POST /api/logout; it works with or without a session.
@@ -224,7 +226,8 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, userJSON(u))
 }
 
-func internalError(w http.ResponseWriter, err error) {
-	log.Printf("internal error: %v", err)
+// internalError logs err with the request's IDs and answers 500.
+func internalError(w http.ResponseWriter, r *http.Request, err error) {
+	requestLogger(r.Context()).Error("internal error", slog.Any("error", err))
 	writeError(w, http.StatusInternalServerError, "internal error")
 }

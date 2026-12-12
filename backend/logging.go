@@ -1,0 +1,229 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"regexp"
+	"time"
+)
+
+// Structured logging: every log line is one JSON object on stdout. Each HTTP
+// request, and each upgraded WebSocket session, ends with one completion
+// record carrying request_id and trace_id (and user_id once authenticated);
+// error logs about that request carry the same IDs. Logs never hold tokens,
+// passwords, cookies, document content or usernames, and header values are
+// only used after validation.
+
+// newLogger returns the service's JSON logger writing to w.
+func newLogger(w io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, nil))
+}
+
+// unmatchedRoute is the route of a request that matches no pattern.
+const unmatchedRoute = "unmatched"
+
+var (
+	// traceparentRe is the W3C Trace Context header: version, trace ID,
+	// parent ID, flags, and further fields for versions after 00.
+	traceparentRe = regexp.MustCompile(`^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(-.*)?$`)
+	// requestIDRe accepts the usual request ID shapes (UUIDs, hex, base32/64
+	// URL tokens) and nothing that could carry free text.
+	requestIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$`)
+)
+
+const (
+	zeroTraceID  = "00000000000000000000000000000000"
+	zeroParentID = "0000000000000000"
+)
+
+// traceIDFrom returns the trace ID of a valid traceparent header.
+func traceIDFrom(h string) (string, bool) {
+	m := traceparentRe.FindStringSubmatch(h)
+	if m == nil || m[1] == "ff" || (m[1] == "00" && m[4] != "") {
+		return "", false
+	}
+	if m[2] == zeroTraceID || m[3] == zeroParentID {
+		return "", false
+	}
+	return m[2], true
+}
+
+// requestIDFrom returns the X-Request-ID header when it has a safe shape.
+func requestIDFrom(h string) (string, bool) {
+	return h, requestIDRe.MatchString(h)
+}
+
+// newID returns 16 random bytes in hex (the size of a W3C trace ID).
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // never fails (crypto/rand, Go 1.24+)
+	return hex.EncodeToString(b)
+}
+
+// requestLog holds the IDs of one request.
+type requestLog struct {
+	base      *slog.Logger
+	requestID string
+	traceID   string
+	userID    int64 // set by requireAuth; 0 while anonymous
+}
+
+func newRequestLog(r *http.Request, base *slog.Logger) *requestLog {
+	l := &requestLog{base: base}
+	var ok bool
+	if l.traceID, ok = traceIDFrom(r.Header.Get("traceparent")); !ok {
+		l.traceID = newID()
+	}
+	if l.requestID, ok = requestIDFrom(r.Header.Get("X-Request-ID")); !ok {
+		l.requestID = newID()
+	}
+	return l
+}
+
+// logger returns the base logger with the request's IDs.
+func (l *requestLog) logger() *slog.Logger {
+	lg := l.base.With(slog.String("request_id", l.requestID), slog.String("trace_id", l.traceID))
+	if l.userID != 0 {
+		lg = lg.With(slog.Int64("user_id", l.userID))
+	}
+	return lg
+}
+
+type requestLogKey struct{}
+
+func requestLogFrom(ctx context.Context) *requestLog {
+	l, _ := ctx.Value(requestLogKey{}).(*requestLog)
+	return l
+}
+
+// requestLogger returns the logger of the request ctx belongs to, or the
+// default logger outside a request.
+func requestLogger(ctx context.Context) *slog.Logger {
+	if l := requestLogFrom(ctx); l != nil {
+		return l.logger()
+	}
+	return slog.Default()
+}
+
+// writerLogger is requestLogger for code that only has the ResponseWriter.
+func writerLogger(w http.ResponseWriter) *slog.Logger {
+	if sw, ok := w.(*statusWriter); ok {
+		return sw.rl.logger()
+	}
+	return slog.Default()
+}
+
+// setLogUser records the authenticated user of the request.
+func setLogUser(ctx context.Context, userID int64) {
+	if l := requestLogFrom(ctx); l != nil {
+		l.userID = userID
+	}
+}
+
+// statusWriter records the response status and whether the connection was
+// hijacked (a WebSocket upgrade). Unwrap keeps http.ResponseController
+// working (read deadlines).
+type statusWriter struct {
+	http.ResponseWriter
+	rl       *requestLog
+	status   int
+	hijacked bool
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	// 1xx other than 101 are informational; the final status follows.
+	if w.status == 0 || (w.status < 200 && w.status != http.StatusSwitchingProtocols) {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusWriter) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush() // as http.Flusher: no error to return
+}
+
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, brw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.hijacked = true
+	}
+	return conn, brw, err
+}
+
+// knownMethods are logged as sent; any other method is logged as OTHER.
+var knownMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true,
+	http.MethodPatch: true, http.MethodDelete: true, http.MethodOptions: true,
+	http.MethodConnect: true, http.MethodTrace: true,
+}
+
+func logMethod(m string) string {
+	if knownMethods[m] {
+		return m
+	}
+	return "OTHER"
+}
+
+// routePattern returns the mux pattern that matched r, also for requests
+// answered before the mux ran (guardWrites), else unmatchedRoute.
+func routePattern(mux *http.ServeMux, r *http.Request) string {
+	if r.Pattern != "" {
+		return r.Pattern
+	}
+	if _, p := mux.Handler(r); p != "" {
+		return p
+	}
+	return unmatchedRoute
+}
+
+// logRequests gives every request its IDs and writes its completion record:
+// "http request", or "websocket session" (status 101) once the handler of an
+// upgraded connection returns at the end of the session.
+func (s *Server) logRequests(mux *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rl := newRequestLog(r, s.logger())
+		sw := &statusWriter{ResponseWriter: w, rl: rl}
+		r = r.WithContext(context.WithValue(r.Context(), requestLogKey{}, rl))
+		next.ServeHTTP(sw, r)
+		status, msg, level := sw.status, "http request", slog.LevelInfo
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if sw.hijacked {
+			msg = "websocket session"
+		}
+		if status >= 500 {
+			level = slog.LevelError
+		}
+		rl.logger().LogAttrs(r.Context(), level, msg,
+			slog.String("method", logMethod(r.Method)),
+			slog.String("route", routePattern(mux, r)),
+			slog.Int("status", status),
+			slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
+		)
+	})
+}
+
+// logger returns s.Log, or the default logger when unset.
+func (s *Server) logger() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
