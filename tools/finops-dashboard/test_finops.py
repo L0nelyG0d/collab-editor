@@ -135,21 +135,43 @@ class FinOpsTest(unittest.TestCase):
         return [*import_claude.import_rows([claude]), *import_codex.import_rows(codex)]
 
     def test_generated_files_exclude_model_canaries(self):
-        numeric = "98765432101234567890"
-        secret = "gpt-sk-proj-finops-canary"
+        # Synthetic credentials, assembled from public prefixes and dummy data.
+        canaries = (
+            "glpat-" + "qa" * 10,
+            "ghp_" + "qa" * 18,
+            "github_pat_" + "qa" * 30,
+            "sk-" + "qa" * 16,
+            "AIza" + "qa" * 17 + "q",
+            "AKIA" + "QA" * 8,
+            "xoxb-" + "000-000-" + "qa" * 12,
+            ".".join(("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJmaXh0dXJlIn0", "qa" * 22)),
+            "000000001:" + "qa" * 17 + "q",
+            "r6mfk2zs4t7p9q3x8n5v",
+            "gpt-5.4-8xk7p3q2r9m4v6",
+            "98765432101234567890",
+        )
+        models = (*canaries[:-1], f"gpt-{canaries[-1]}")
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             claude = out / "claude.jsonl"
             codex = out / "rollout.jsonl"
-            claude.write_text(json.dumps({"type": "assistant", "message": {
-                "id": "abcdef0123456789", "model": f"gpt-{numeric}", "content": secret,
-                "usage": {"input_tokens": 1},
-            }}) + "\n")
-            codex.write_text("\n".join(map(json.dumps, [
-                {"type": "turn_context", "payload": {"model": secret}},
-                {"type": "event_msg", "payload": {"type": "token_count",
-                 "info": {"last_token_usage": {"input_tokens": 1}}}},
-            ])) + "\n")
+            claude_rows = []
+            codex_rows = []
+            for index, model in enumerate(models):
+                stamp = f"2026-12-11T12:00:{index:02d}Z"
+                claude_rows.append({"type": "assistant", "timestamp": stamp, "message": {
+                    "id": f"{index:016x}", "model": model, "usage": {"input_tokens": 1},
+                }})
+                codex_rows.extend([
+                    {"type": "turn_context", "payload": {"model": model}},
+                    {"type": "event_msg", "timestamp": stamp, "payload": {
+                        "type": "token_count", "info": {"last_token_usage": {
+                            "input_tokens": 1, "cached_input_tokens": 0,
+                        }},
+                    }},
+                ])
+            for path, rows in ((claude, claude_rows), (codex, codex_rows)):
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
             events = out / "events.jsonl"
             for importer, source in (("import_claude.py", claude), ("import_codex.py", codex)):
                 subprocess.run([sys.executable, str(ROOT / importer), str(source),
@@ -158,12 +180,29 @@ class FinOpsTest(unittest.TestCase):
                             "--closed-issues", str(FIXTURES / "closed-issues.json"),
                             "--out", str(out)], check=True, capture_output=True)
             for path in (events, out / "report.html", out / "report.json"):
-                with self.subTest(file=path.name):
-                    contents = path.read_text()
-                    for canary in (numeric, secret):
-                        self.assertNotIn(canary, contents)
+                contents = path.read_text()
+                for index, canary in enumerate(canaries):
+                    with self.subTest(file=path.name, canary=index):
+                        self.assertFalse(canary in contents)
+            normalized = read_events(events)
+            self.assertEqual(len(normalized), 2 * len(models))
+            for row in normalized:
+                self.assertEqual(row["model"], "invalid")
             report = read_json(out / "report.json")
-            self.assertEqual(report["rejected_fields"], 2)
+            self.assertEqual(report["rejected_fields"], 2 * len(models))
+            self.assertEqual(report["unpriced_tokens"]["input"], 2 * len(models))
+            self.assertEqual({row["model"] for row in report["by_model_source"]}, {"invalid"})
+
+    def test_accepts_supported_model_families(self):
+        models = (
+            "claude-opus-4-5-20251101", "claude-sonnet-4-6", "claude-haiku-4-5",
+            "claude-fable-5", "claude-mythos-5", "gpt-5.4-mini", "gpt-5.3-codex-spark",
+            "o1", "o3-mini", "o4-mini", "gemini-2.5-flash", "codex-mini-latest",
+        )
+        for model in models:
+            for item in self.untrusted_events("model", model):
+                with self.subTest(model=model, source=item["source"]):
+                    self.assertEqual(item["model"], model)
 
     def test_cli_import_replaces_source_and_counts_bad_lines(self):
         with tempfile.TemporaryDirectory() as directory:
