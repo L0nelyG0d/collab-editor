@@ -13,6 +13,8 @@ python evals/run_evals.py
 
 The harness prints a case table and diagnostics, appends the same report to `GITHUB_STEP_SUMMARY` when set, and writes `evals/out/results.json`. Exit code 1 means an unexpected result. The workflow also compares the JSON from two runs byte for byte. Case order comes from filenames, clock fallbacks come from fixture timestamps, and a Python network attempt fails the run even when production catches the exception.
 
+The self-test runs a deliberately broken fixture and checks that the harness exits with status 1.
+
 ## Versions and thresholds
 
 Dataset, rubric, harness and prompt snapshot format are at version 1. The golden cases live in `evals/responder/cases/`, rubric settings in `evals/responder/rubric.json`, and baseline prompt digests in `evals/responder/prompt-snapshots.json`.
