@@ -159,15 +159,43 @@ Next steps:
 **Signals, checked against standard mode:** utilization and limits/requests, restarts and node saturation are exported. CPU throttling is not a standard-mode metric (enhanced mode adds it, billed per observation); memory pressure shows as memory % of limit near 100 plus restarts.
 
 **Owner steps (on the MacBook, profile `collab`, region `ap-southeast-2`)** — nothing changes in AWS until these are done:
-1. `terraform -chdir=infra/environments/prod init`
-2. `terraform -chdir=infra/environments/prod plan` must show only additions: 4 log groups, 1 IAM policy attachment, the EKS addon, the dashboard, and an in-place update of the on-call IAM policy. If any log group above already exists (the addon was installed by hand), import it first instead of letting the plan fail: `terraform -chdir=infra/environments/prod import aws_cloudwatch_log_group.ci_application /aws/containerinsights/collab-editor-prod/application` (same for the others).
+1. `terraform -chdir=infra/environments/prod init` (a fresh checkout needs the `-backend-config` shown at the top of `infra/environments/prod/backend.tf`)
+2. `terraform -chdir=infra/environments/prod plan` must show only these changes: 4 log groups, 1 IAM policy attachment, the EKS addon, the dashboard, and an in-place update of the on-call IAM policy. If any log group above already exists (the addon was installed by hand), import it first instead of letting the plan fail: `terraform -chdir=infra/environments/prod import aws_cloudwatch_log_group.ci_application /aws/containerinsights/collab-editor-prod/application` (same for the others).
 3. Apply after approval: `terraform -chdir=infra/environments/prod apply`.
 4. Check: `kubectl -n amazon-cloudwatch get pods` shows the agent and Fluent Bit running; after ~10 minutes the dashboard shows pods, and `aws logs tail /aws/containerinsights/collab-editor-prod/application --profile collab --region ap-southeast-2 --since 10m` shows pod logs.
 
-**Cost — what is billed** (no figures here; check current Sydney prices and the Free Plan allowance on the [CloudWatch pricing page](https://aws.amazon.com/cloudwatch/pricing/) before applying):
-- Container Insights metrics (standard mode: billed as custom metrics, one per metric name × dimension set, so it grows with the number of pods)
-- Log ingestion for all four groups (pod logs, the metric records in `performance`, node logs)
-- Log storage for the retention periods above
-- Logs Insights queries, by GB scanned (the on-call queries)
-- The dashboard counts toward the free dashboard allowance; RDS metrics are free.
-The addon itself has no charge. Enhanced mode is billed differently (per observation) and is not used.
+**Cost — monthly estimate (estimate only; the owner confirms with Cost Explorer after applying)**
+
+Sources, read 2026-12-12: [AWS CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) and [Grafana Cloud Free](https://grafana.com/get/). Region: `ap-southeast-2` (Sydney), the only region `infra/environments/prod/variables.tf` allows. The AWS page, as read, shows only US East rates ("Pricing values displayed here are based on US East Regions"; "Pricing varies by Region"), so the dollar figures below use those rates; check the Sydney rates with the page's region selector before approval.
+
+Assumptions from the repo: 1 cluster, 1 node (`aws_eks_node_group.main`: `t3.small`, desired/min/max 1, `infra/environments/prod/main.tf`). About 10 pods: collab-editor in `collab-prod` and `collab-dev` (1 replica each, `replicaCount: 1`, autoscaling off in `deploy/helm/collab-editor/values.yaml`), Traefik (1, `deploy/k8s/traefik-values.yaml`), EKS system pods (CoreDNS ×2, aws-node, kube-proxy) and the addon's own pods (CloudWatch agent, Fluent Bit, controller). About 5 services and 5 namespaces (`collab-prod`, `collab-dev`, `traefik`, `kube-system`, `amazon-cloudwatch`). Pod stdout plus node logs: about 1 GB a month (a guess; nothing in the repo measures it).
+
+Container Insights, standard mode (counts and per-unit log sizes from the AWS page's EKS example):
+
+| Item | Arithmetic | Monthly |
+|---|---|---|
+| Metrics: 24/cluster, 8/node, 9/pod, 6/service, 6/namespace | 24 + 8×1 + 9×10 + 6×5 + 6×5 = 182 metrics | |
+| Metrics cost (free tier: 10 custom metrics; $0.30 per metric, first 10,000) | (182 − 10) × $0.30 | $51.60 |
+| Performance log records (GB per cluster 0.01621, node 0.21365, pod 0.45845, service 0.02182, namespace 0.0185) | 0.01621 + 0.21365 + 10×0.45845 + 5×0.02182 + 5×0.0185 ≈ 5.02 GB | |
+| Pod and node logs (assumption above) | ≈ 1 GB | |
+| Log ingestion (free tier: 5 GB shared by ingestion, archive storage and Logs Insights scans; $0.50 per GB) | (5.02 + 1 − 5) × $0.50 ≈ 1.02 × $0.50 | ≈ $0.51 |
+| Log storage ($0.03 per GB per month; 1–7 day retention keeps well under 1 GB stored) | < 1 GB × $0.03 | < $0.03 |
+| Logs Insights scans (on-call queries on the ~1 GB application group) | no per-GB rate on the page as read | not priced here |
+| Dashboard (free tier: 3 custom dashboards, up to 50 metrics each) and RDS metrics | free | $0 |
+| **Total** | | **≈ $52 a month** (US East rates) |
+
+Metrics are almost all of it, and they scale with pods: each extra pod adds 9 metrics (9 × $0.30 = $2.70) and about 0.46 GB of performance logs. The free 5 GB of logs is also used by the on-call Lambda logs, so ingestion may cost slightly more.
+
+Grafana Cloud Free (metrics-server + kube-state-metrics + a collector shipping to Grafana Cloud):
+
+| Item | Free tier limit (grafana.com/get) | This setup |
+|---|---|---|
+| Metrics | 10k billable series, 14 days retention | fits only with the collector's series filtered to the needed signals (estimate, not from the page) |
+| Logs | 50 GB, 14 days retention | ≈ 1 GB pod/node logs: fits |
+| Users | 3 active users | fits |
+| Grafana bill | "Free forever access" | $0 |
+| Collector CPU/RAM | not a Grafana charge | extra pods on the single `t3.small` node, which competes with the app pods for its capacity |
+| Egress | not priced on either page read | data sent from the node to Grafana Cloud may add AWS data-transfer charges; check before choosing |
+| RDS panels | — | still need CloudWatch data (`GetMetricData`, see the on-call cost table above) |
+
+**Comparison:** about $52 a month for Container Insights (US East rates, before Sydney adjustment) against about $0 a month for Grafana Cloud Free plus collector capacity on the node and possible egress. The user chose Container Insights anyway (decision above: one AWS-native agent set shared with log shipping in #118, no collector to run on a 1-node cluster). The addon itself has no charge. Enhanced mode ($0.21 per 1M observations) is not used.
