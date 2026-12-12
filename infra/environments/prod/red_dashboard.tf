@@ -5,8 +5,11 @@
 # production traffic.
 #
 # Rates are divided by PERIOD(), so the units stay correct when CloudWatch
-# widens the period for long time ranges. The error rate is 0 % in periods
-# with no requests instead of a division by zero.
+# widens the period for long time ranges. The 5xx rate divides by
+# RequestCount + HTTPCode_ELB_5XX_Count, because RequestCount leaves out 5xx
+# the ALB returns itself when no target is reached (a full outage would
+# otherwise show 0 %). It is 0 % in periods with no requests and no ELB 5xx,
+# instead of a division by zero.
 #
 # Cost: CloudWatch bills per dashboard per month beyond the free allowance.
 # The owner checks the dashboard budget and pricing before apply (see the PR
@@ -30,7 +33,7 @@ resource "aws_cloudwatch_dashboard" "red" {
         width  = 24
         height = 2
         properties = {
-          markdown = "## ${local.name} RED (production ALB)\nRate, errors and duration from the load balancer. Same metrics as the alarms in `alerts.tf`. Error rate is 0 % when there are no requests."
+          markdown = "## ${local.name} RED (production ALB)\nRate, errors and duration from the load balancer. Same metrics as the alarms in `alerts.tf`. Total 5xx rate counts ALB-generated 5xx in the denominator too (RequestCount leaves out requests that never reach a target), so an outage shows 100 %, not 0 %. It is 0 % when there are no requests."
         }
       },
       {
@@ -89,7 +92,7 @@ resource "aws_cloudwatch_dashboard" "red" {
             ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", local.red_alb, { id = "req", visible = false }],
             ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", local.red_alb, { id = "e5xx", visible = false }],
             ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", local.red_alb, { id = "t5xx", visible = false }],
-            [{ id = "err_pct", expression = "IF(FILL(req, 0) > 0, 100 * (FILL(t5xx, 0) + FILL(e5xx, 0)) / FILL(req, 0), 0)", label = "5xx share of requests (%)" }],
+            [{ id = "err_pct", expression = "IF(FILL(req, 0) + FILL(e5xx, 0) > 0, 100 * (FILL(t5xx, 0) + FILL(e5xx, 0)) / (FILL(req, 0) + FILL(e5xx, 0)), 0)", label = "5xx share of requests (%)" }],
           ]
           yAxis = { left = { label = "%", min = 0, showUnits = false } }
           annotations = {
