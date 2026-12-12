@@ -22,6 +22,10 @@ resource "aws_internet_gateway" "main" {
   tags   = { Name = local.name }
 }
 
+# Accepted risk (Semgrep aws-subnet-has-public-ip-address, #62): the EKS nodes run
+# in these subnets with no NAT gateway (Free Plan budget), so map_public_ip_on_launch
+# gives them the public IPs they need to reach ECR and the AWS APIs. Revisit if a
+# NAT gateway or VPC endpoints are added.
 resource "aws_subnet" "public" {
   count = 2
 
@@ -370,6 +374,9 @@ resource "aws_autoscaling_attachment" "nginx" {
   lb_target_group_arn    = aws_lb_target_group.nginx.arn
 }
 
+# Accepted risk until #11 (Semgrep insecure-load-balancer-tls-version, #62): with
+# no domain_name this listener serves the app over plain HTTP (testing only, P-03);
+# with a domain it only redirects to the TLS 1.3/1.2 HTTPS listener below.
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.main.arn
   port              = 80
