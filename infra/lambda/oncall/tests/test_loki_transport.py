@@ -1,6 +1,8 @@
-"""#135 #136: the Loki request never follows a redirect (the token must not reach another host) and
-never runs past its total time budget, however slowly the server sends. Local servers only."""
+"""#135 #136 #137: the Loki request never follows a redirect (the token must not reach another host),
+never runs past its total time budget however slowly the server sends, and leaves no worker thread or
+socket behind once it gives up. Local servers only."""
 
+import os
 import sys
 import threading
 import time
@@ -114,6 +116,41 @@ class LokiTransportTest(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             fetch(urllib.request.Request(url), budget=1.0)
         self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_137_a_timed_out_call_leaves_no_worker_thread_or_socket_behind(self):
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        class DripForever(Quiet):
+            def do_GET(self):
+                try:  # one header byte every 50 ms: each read restarts any per-read timeout
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Pad: ")
+                    while not stop.is_set():
+                        self.wfile.write(b"y")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+        url = self.start(DripForever)
+        fds = Path("/proc/self/fd")
+
+        def open_fds():
+            return len(os.listdir(fds)) if fds.is_dir() else 0
+
+        def workers():
+            return [t for t in threading.enumerate() if t.name == "loki-get" and t.is_alive() and t not in before]
+
+        before = set(threading.enumerate())
+        baseline_fds = open_fds()
+        for _ in range(3):  # a reused Lambda container: no thread or socket may pile up across calls
+            with self.assertRaises(TimeoutError):
+                fetch(urllib.request.Request(url), budget=0.3)
+        settle = time.monotonic() + 1.5
+        while (workers() or open_fds() > baseline_fds) and time.monotonic() < settle:
+            time.sleep(0.05)
+        self.assertEqual(workers(), [], "the loki-get worker must exit soon after the deadline")
+        self.assertLessEqual(open_fds(), baseline_fds, "the timed-out connection's socket must be closed")
 
     def test_136_an_oversized_response_is_refused(self):
         class Big(Quiet):
