@@ -247,6 +247,26 @@ class FinOpsTest(unittest.TestCase):
                     self.assertIn(f"<td>Skipped input lines</td><td>{len(bad_lines)}</td>",
                                   (out / "report.html").read_text())
 
+    def test_cli_import_counts_bare_cr_at_eof_toward_line_limit(self):
+        limit = 1024 * 1024
+        importers = (
+            ("claude", "claude-code", "claude.jsonl", 0),
+            ("codex", "codex", "rollout-fixture.jsonl", 2),
+        )
+        for importer, source, fixture, record_index in importers:
+            record = (FIXTURES / fixture).read_bytes().splitlines()[record_index]
+            for ending, skipped in ((b"\n", 0), (b"\r\n", 0), (b"\r", 1)):
+                with self.subTest(importer=importer, ending=ending), tempfile.TemporaryDirectory() as directory:
+                    input_path = Path(directory) / "input.jsonl"
+                    events = Path(directory) / "events.jsonl"
+                    input_path.write_bytes(record.ljust(limit) + ending)
+                    subprocess.run([sys.executable, str(ROOT / f"import_{importer}.py"),
+                                    str(input_path), "--output", str(events)],
+                                   check=True, capture_output=True)
+                    stats = read_json(events.with_suffix(f".{source}.stats.json"))
+                    self.assertEqual(stats["skipped_lines"], skipped)
+                    self.assertEqual(len(read_events(events)), 1 - skipped)
+
     def test_unknown_cache_split_keeps_observed_input_unpriced(self):
         rows = [{"type": "event_msg", "payload": {"type": "token_count",
                  "info": {"last_token_usage": {"input_tokens": 21, "output_tokens": 2}}}}]
