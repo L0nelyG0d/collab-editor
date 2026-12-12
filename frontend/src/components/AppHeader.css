@@ -49,6 +49,24 @@
   margin: 0 24px 12px;
 }
 
+.app-header__error-text {
+  margin: 0;
+}
+
+.app-header__titles {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.app-header__titles li {
+  overflow-wrap: anywhere;
+}
+
+.app-header__titles-more {
+  list-style: none;
+  margin-left: -20px;
+}
+
 @media (max-width: 600px) {
   .app-header__bar {
     flex-wrap: wrap;
