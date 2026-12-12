@@ -58,6 +58,9 @@ type hub struct {
 	cancel context.CancelFunc
 	// onRoomClosed, if set, is called after a room stops (tests use it).
 	onRoomClosed func(docID string)
+	// onFrame, if set, sees every client frame before it is handled (tests
+	// use it to inject a panic inside a session).
+	onFrame func(data []byte)
 	// compactAfter is the compaction threshold (compactAfter; tests lower it).
 	compactAfter int64
 	// maxStorage is the limit of stored bytes per owner.
@@ -638,15 +641,21 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	go c.pingLoop(ctx)
 
+	// Everything acquired below is released by defers, so a panic in the
+	// session (re-panicked by logRequests, which does not close a hijacked
+	// connection) still leaves the room, stops the writer and closes the
+	// socket. Defers run in reverse: leave, release, then close.
+	code, reason := websocket.StatusInternalError, "internal error"
+	defer func() {
+		c.closeWith(code, reason)
+		<-writerDone
+		ws.CloseNow() //nolint:errcheck // make sure the socket is released
+	}()
 	rm := s.hub.acquire(d.ID, true)
+	defer s.hub.release(rm)
 	rm.post(func() { rm.join(c) })
-	code, reason := c.readLoop(ctx, rm)
-	rm.post(func() { rm.leave(c) })
-	s.hub.release(rm)
-
-	c.closeWith(code, reason)
-	<-writerDone
-	ws.CloseNow() //nolint:errcheck // make sure the socket is released
+	defer rm.post(func() { rm.leave(c) })
+	code, reason = c.readLoop(ctx, rm)
 }
 
 // readLoop handles client frames until the connection fails or the client
@@ -662,6 +671,9 @@ func (c *syncConn) readLoop(ctx context.Context, rm *room) (websocket.StatusCode
 		}
 		if data[0] != msgCompact && len(data) > maxFrame {
 			return websocket.StatusMessageTooBig, "frame too large"
+		}
+		if rm.hub.onFrame != nil {
+			rm.hub.onFrame(data)
 		}
 		if code, reason := c.handleFrame(rm, data); code != 0 {
 			return code, reason
