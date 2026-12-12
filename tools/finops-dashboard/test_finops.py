@@ -81,6 +81,90 @@ class FinOpsTest(unittest.TestCase):
                     self.assertNotIn(forbidden, encoded)
                 self.assertIsNone(item["model"])
 
+    def test_rejects_untrusted_fields_in_both_importers(self):
+        samples = (
+            "sk-proj-finops-canary", "98765432101234567890",
+            "synthetic private prompt", "/Users/fixture/private", "<b>finops-canary</b>",
+        )
+        fields = {
+            "model": "model", "sessionId": "session_id", "parentId": "parent_id",
+            "attemptId": "attempt_id", "gitBranch": "issue", "agentRole": "agent_role",
+            "provider": "provider", "retryReason": "retry_reason",
+            "failureCategory": "failure_category", "outcome": "outcome", "timestamp": "timestamp",
+        }
+        for field, output_field in fields.items():
+            for sample in samples:
+                value = sample
+                if field == "model" and sample.isdigit():
+                    value = f"gpt-{sample}"
+                if field == "gitBranch" and sample.isdigit():
+                    value = f"issue-{sample}-fixture"
+                for item in self.untrusted_events(field, value):
+                    with self.subTest(field=field, sample=sample, source=item["source"]):
+                        self.assertEqual(item[output_field], "invalid")
+                        self.assertNotIn(sample, json.dumps(item))
+
+    def untrusted_events(self, field, value):
+        valid_id = "abcdef0123456789"
+        claude = {
+            "type": "assistant", "sessionId": valid_id, "timestamp": "2026-12-11T12:00:00Z",
+            "message": {"id": valid_id, "model": "claude-sonnet-4-6", "usage": {"input_tokens": 1}},
+        }
+        meta = {"id": valid_id, "model_provider": "openai"}
+        turn = {"model": "gpt-5.4"}
+        tokens = {"type": "event_msg", "timestamp": "2026-12-11T12:00:00Z", "payload": {
+            "type": "token_count", "info": {"last_token_usage": {"input_tokens": 1}},
+        }}
+        if field == "model":
+            claude["message"]["model"] = turn["model"] = value
+        elif field == "sessionId":
+            claude[field] = meta["id"] = value
+        elif field == "parentId":
+            claude["parentUuid"] = meta[field] = value
+        elif field == "gitBranch":
+            claude[field] = value
+            meta["git"] = {"branch": value}
+        elif field == "provider":
+            claude[field] = meta["model_provider"] = value
+        elif field == "timestamp":
+            claude[field] = tokens[field] = value
+        else:
+            claude[field] = turn[field] = value
+        codex = [{"type": "session_meta", "payload": meta},
+                 {"type": "turn_context", "payload": turn}, tokens]
+        return [*import_claude.import_rows([claude]), *import_codex.import_rows(codex)]
+
+    def test_generated_files_exclude_model_canaries(self):
+        numeric = "98765432101234567890"
+        secret = "gpt-sk-proj-finops-canary"
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            claude = out / "claude.jsonl"
+            codex = out / "rollout.jsonl"
+            claude.write_text(json.dumps({"type": "assistant", "message": {
+                "id": "abcdef0123456789", "model": f"gpt-{numeric}", "content": secret,
+                "usage": {"input_tokens": 1},
+            }}) + "\n")
+            codex.write_text("\n".join(map(json.dumps, [
+                {"type": "turn_context", "payload": {"model": secret}},
+                {"type": "event_msg", "payload": {"type": "token_count",
+                 "info": {"last_token_usage": {"input_tokens": 1}}}},
+            ])) + "\n")
+            events = out / "events.jsonl"
+            for importer, source in (("import_claude.py", claude), ("import_codex.py", codex)):
+                subprocess.run([sys.executable, str(ROOT / importer), str(source),
+                                "--output", str(events)], check=True, capture_output=True)
+            subprocess.run([sys.executable, str(ROOT / "report.py"), "--events", str(events),
+                            "--closed-issues", str(FIXTURES / "closed-issues.json"),
+                            "--out", str(out)], check=True, capture_output=True)
+            for path in (events, out / "report.html", out / "report.json"):
+                with self.subTest(file=path.name):
+                    contents = path.read_text()
+                    for canary in (numeric, secret):
+                        self.assertNotIn(canary, contents)
+            report = read_json(out / "report.json")
+            self.assertEqual(report["rejected_fields"], 2)
+
     def test_cli_import_replaces_source_and_counts_bad_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "events.jsonl"
