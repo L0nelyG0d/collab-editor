@@ -131,12 +131,14 @@ func setLogUser(ctx context.Context, userID int64) {
 	}
 }
 
-// statusWriter records the response status and whether the connection was
-// hijacked (a WebSocket upgrade). Unwrap keeps http.ResponseController
-// working (read deadlines).
+// statusWriter records the response status (also once a flush has sent the
+// status line) and whether the connection was hijacked (a WebSocket upgrade).
+// outer holds the headers set before logRequests ran, by outer middleware.
+// Unwrap keeps http.ResponseController working (read deadlines).
 type statusWriter struct {
 	http.ResponseWriter
 	rl       *requestLog
+	outer    http.Header
 	status   int
 	hijacked bool
 }
@@ -159,7 +161,10 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *statusWriter) Flush() {
-	_ = http.NewResponseController(w.ResponseWriter).Flush() // as http.Flusher: no error to return
+	// A flush sends the header, with status 200 if none was set.
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err == nil && w.status == 0 {
+		w.status = http.StatusOK
+	}
 }
 
 func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -204,13 +209,18 @@ func routePattern(mux *http.ServeMux, r *http.Request) string {
 // IDs instead of as net/http's plain-text line: the completion record then
 // has status 500 and level ERROR, and a "handler panic" error record names
 // the panic's type and location, never its value. When nothing was sent yet
-// the client gets a 500; otherwise the connection is aborted, as net/http
-// does for any panic. http.ErrAbortHandler is re-panicked unchanged.
+// the client gets a 500 that carries none of the headers the handler set,
+// only those set before logRequests ran. Once the status line was sent
+// (WriteHeader, Write or Flush) the middleware re-panics with
+// http.ErrAbortHandler and net/http aborts the connection without logging.
+// After a hijack (WebSocket upgrade) net/http no longer owns the connection,
+// so the re-panic does not close it; closing it is the handler's job.
+// http.ErrAbortHandler is re-panicked unchanged.
 func (s *Server) logRequests(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rl := newRequestLog(r, s.logger())
-		sw := &statusWriter{ResponseWriter: w, rl: rl}
+		sw := &statusWriter{ResponseWriter: w, rl: rl, outer: w.Header().Clone()}
 		r = r.WithContext(context.WithValue(r.Context(), requestLogKey{}, rl))
 		defer func() {
 			p := recover()
@@ -252,8 +262,9 @@ func logCompletion(sw *statusWriter, r *http.Request, route string, panicked boo
 
 // recoverHandler handles the panic value p of the handler of r. It returns
 // what to re-panic with: p itself for http.ErrAbortHandler,
-// http.ErrAbortHandler when the response has started (net/http then aborts
-// the connection without logging), or nil once it has answered 500.
+// http.ErrAbortHandler when the response has started or the connection was
+// hijacked (net/http then logs nothing; it aborts a connection it still
+// owns), or nil once it has answered 500.
 func recoverHandler(sw *statusWriter, r *http.Request, p any) any {
 	if p == http.ErrAbortHandler { //nolint:errorlint // net/http compares the value itself
 		return p
@@ -264,6 +275,12 @@ func recoverHandler(sw *statusWriter, r *http.Request, p any) any {
 	)
 	if sw.status != 0 || sw.hijacked {
 		return http.ErrAbortHandler
+	}
+	// Drop what the handler staged (cookies, caching, length, encoding).
+	h := sw.Header()
+	clear(h)
+	for k, v := range sw.outer {
+		h[k] = v
 	}
 	writeError(sw, http.StatusInternalServerError, "internal error")
 	return nil
