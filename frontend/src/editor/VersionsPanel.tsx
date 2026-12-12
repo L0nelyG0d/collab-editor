@@ -59,9 +59,13 @@ export function VersionsPanel({
     void load()
   }, [load])
 
-  async function onSave(e: FormEvent) {
+  async function onSave(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    const n = name.trim()
+    // Read the field itself: a submit that follows the last keystroke at once
+    // (Enter on a busy device) may run before the state update for that
+    // keystroke has rendered (#111).
+    const field = e.currentTarget.elements.namedItem('name')
+    const n = (field instanceof HTMLInputElement ? field.value : name).trim()
     if (!n) return setError('Give the version a name.')
     setPending(true)
     setError(null)
@@ -121,7 +125,7 @@ export function VersionsPanel({
         <form className="side-form" onSubmit={onSave} noValidate>
           <div className="field">
             <label htmlFor={`${id}-name`}>Version name</label>
-            <input id={`${id}-name`} value={name} onChange={(e) => setName(e.target.value)} placeholder="Before the review" />
+            <input id={`${id}-name`} name="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Before the review" />
           </div>
           <button type="submit" className="button button--primary" disabled={pending}>
             {pending ? 'Saving…' : 'Save version'}
