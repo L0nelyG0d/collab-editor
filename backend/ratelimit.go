@@ -171,23 +171,42 @@ func loginKeys(ip, username string, knownDevice bool) ([]string, []int) {
 	return keys, limits
 }
 
-// parseTrustedProxies reads TRUSTED_PROXIES: comma-separated CIDRs.
+// minTrustedProxyBits is the widest prefix TRUSTED_PROXIES accepts, for IPv4
+// and IPv6 alike (#86). A wider entry, or several that add up to the whole
+// space, such as 0.0.0.0/1,128.0.0.0/1, would let any client name its own
+// rate-limit key in X-Forwarded-For. /8 still allows 10.0.0.0/8 and fd00::/8.
+const minTrustedProxyBits = 8
+
+// parseTrustedProxies reads TRUSTED_PROXIES: comma-separated CIDRs, each at
+// least /8. An IPv4-mapped prefix (::ffff:10.42.0.0/112) is stored unmapped
+// (10.42.0.0/16), because clientIP unmaps the peer before matching.
 func parseTrustedProxies(v string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for part := range strings.SplitSeq(v, ",") {
 		if part = strings.TrimSpace(part); part == "" {
 			continue
 		}
-		p, err := netip.ParsePrefix(part)
+		p, err := parseTrustedProxy(part)
 		if err != nil {
 			return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
 		}
-		if p.Bits() == 0 {
-			return nil, fmt.Errorf("TRUSTED_PROXIES: %s would trust every address", part)
-		}
-		out = append(out, p.Masked())
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+func parseTrustedProxy(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	if p.Bits() < minTrustedProxyBits {
+		return netip.Prefix{}, fmt.Errorf("%s is wider than /%d and would trust far too many addresses; list only your proxies' networks", s, minTrustedProxyBits)
+	}
+	return p.Masked(), nil
 }
 
 // clientIP is the client address used for rate limits: an IPv4 address as is,

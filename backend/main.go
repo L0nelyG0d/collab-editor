@@ -11,7 +11,7 @@
 //	MAX_STORAGE_MB_PER_USER  storage limits (defaults in limits.go)
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
-//	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front;
+//	TRUSTED_PROXIES  comma-separated CIDRs (each /8 or narrower) of the reverse proxies in front;
 //	              only they may name the client in X-Forwarded-For (optional)
 //
 // "server healthcheck" exits 0 when GET /healthz on PORT answers 200; the
