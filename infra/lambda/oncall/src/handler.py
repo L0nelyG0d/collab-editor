@@ -78,7 +78,12 @@ def load_secret(secret_id: str, *, client=None, now=time.monotonic) -> dict:
 def diagnostic_packet(alarm: Alarm, secret: dict, *, collect=evidence_module.collect, summarize=gemini.summarize) -> str:
     """Read-only diagnosis for one alarm. Never raises: a failure becomes a short note."""
     try:
-        alarm_time = evidence_module.parse_time(alarm.time)
+        alarm_time = evidence_module.parse_time_or_none(alarm.time)
+        time_note = None
+        if alarm_time is None:  # #107: no StateChangeTime, so the window is anchored to now
+            alarm_time = evidence_module.parse_time("")
+            time_note = (f"Alarm time missing: the metric window ends at processing time "
+                         f"{alarm_time:%Y-%m-%d %H:%M} UTC, not when the alarm fired.")
         config = {
             "alb_dimension": os.environ.get("ALB_DIMENSION", ""),
             "target_group_dimension": os.environ.get("TARGET_GROUP_DIMENSION", ""),
@@ -96,7 +101,11 @@ def diagnostic_packet(alarm: Alarm, secret: dict, *, collect=evidence_module.col
             {key: value for key, value in result.items() if key != "actions"},
             found.to_dict(),
         )
-        return diagnose.format_packet(result, found, ai_summary)
+        text = diagnose.format_packet(result, found, ai_summary)
+        if time_note:
+            head, _, rest = text.partition("\n")
+            text = f"{head}\n{time_note}\n{rest}"
+        return text
     except Exception as error:  # noqa: BLE001 - the page must not depend on the diagnosis
         logger.error(json.dumps({"msg": "diagnosis failed", "alarm": alarm.name, "error": type(error).__name__}))
         return f"🩺 Diagnosis unavailable ({type(error).__name__}). Follow the Runbook in _docs/alerts.md."

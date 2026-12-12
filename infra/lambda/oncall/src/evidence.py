@@ -293,11 +293,16 @@ def _describe(error: Exception) -> str:
 
 
 def parse_time(value: str) -> datetime:
-    """CloudWatch uses 2026-12-10T20:15:00.123+0000; GitHub uses 2026-12-10T20:15:00Z."""
+    """CloudWatch uses 2026-12-10T20:15:00.123+0000; GitHub uses 2026-12-10T20:15:00Z.
+    A missing or unreadable time falls back to the current (processing) time."""
+    return parse_time_or_none(value) or datetime.now(timezone.utc)
+
+
+def parse_time_or_none(value: str) -> datetime | None:
     value = (value or "").strip()
     for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
         try:
             return datetime.strptime(value.replace("Z", "+0000"), fmt)
         except ValueError:
             continue
-    return datetime.now(timezone.utc)
+    return None

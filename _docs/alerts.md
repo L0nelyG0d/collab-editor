@@ -147,6 +147,76 @@ Next steps:
 
 **Tests.** `python -m unittest discover -s infra/lambda/oncall/tests` (CI: Oncall workflow). The golden cases in `test_responder.py` pin the deterministic diagnosis for each failure type, so a change to the rules shows up as a failing case.
 
+## Grafana Cloud: pod metrics, pod logs, USE dashboard (#116, #118)
+
+**Decision (user, 2026-12-12, "Switch to Grafana"):** Grafana Cloud Free instead of CloudWatch Container Insights (about $52 a month at US East rates against $0). One Grafana Alloy pod ships both pod metrics (#116) and pod logs (#118), so logs are shipped once. Tracing (#117) is not part of this. The on-call responder's bounded log query (#118) follows separately.
+
+**What is in the repo**
+- `deploy/k8s/alloy-values.yaml`: chart `grafana/alloy` 1.16.1 (latest on Artifact Hub, read 2026-12-12) as **one Deployment pod** in namespace `monitoring`, no DaemonSet, no kube-state-metrics, no node-exporter, no config reloader. Installed with Helm like Traefik (no Helm or Kubernetes provider in Terraform: the prod root creates the cluster, and a provider configured from a cluster made in the same apply is fragile).
+  - Metrics: the kubelet's cAdvisor endpoint of each node, scraped directly at `https://<node InternalIP>:10250/metrics/cadvisor` with the pod's service-account token (needs only `get` on `nodes/metrics`; the API server proxy path would need `nodes/proxy`, which it does not), every 60 s, filtered by an allowlist: container CPU, memory working set, memory limit, CPU quota/period (limit), CPU throttling (`container_cpu_cfs_*`), OOM events, container start time, filesystem usage, node CPU cores and memory. Only containers in `collab-prod`, `collab-dev`, `traefik`, `kube-system`, `monitoring` plus the node itself.
+  - Logs: stdout/stderr of pods in `collab-prod`, `collab-dev`, `traefik`, read from the Kubernetes API (no host paths), labels `cluster`, `namespace`, `pod`, `container`, `app`.
+  - RBAC (#129): the values file replaces the chart's default ClusterRole (which can read every Secret and ConfigMap) with only `get/list/watch` on `pods`, `pods/log`, `nodes` and `get` on `nodes/metrics`. The Grafana Cloud token reaches the pod through `secretKeyRef` env vars set by the kubelet, so Alloy needs no `secrets` permission. Check after install: `kubectl auth can-i list secrets --as=system:serviceaccount:monitoring:alloy` answers `no`.
+- `deploy/grafana/collab-editor-prod.json`: **one Grafana dashboard with the pod and the DB panels** (#116 asks for both on the same dashboard; user decision 2026-12-12, "Move them to Grafana"). Pod rows: CPU cores, memory working set, memory % of limit, CPU throttling, restarts (approx.), OOM kills, node CPU/memory/filesystem %, all from series in the Alloy allowlist. DB row: RDS `CPUUtilization`, `DatabaseConnections`, `FreeableMemory` (Average, 5 min) through the CloudWatch data source. Data sources are template variables (`prom`, `cloudwatch`), picked on import; `cluster`, `namespace`, `db_instance` (`collab-editor-prod`) and `region` (`ap-southeast-2`) are plain variables. No account ID, ARN or token is in the file.
+- `infra/environments/prod/observability.tf`: the IAM role `collab-editor-prod-grafana-cloudwatch` that Grafana Cloud assumes ("Grafana Assume Role"). Trust: only the Grafana Cloud AWS account in `var.grafana_cloud_aws_account_id`, only with `sts:ExternalId` = `var.grafana_cloud_external_id`. Both variables default to null and the role is created only when both are set, so CI validate needs nothing. Their values sit in the tracked, non-secret `infra/environments/prod/grafana-cloud.auto.tfvars` (null until the owner fills them), which Terraform loads automatically, so a plain plan or apply without `-var` flags never deletes the role (#130). The `.gitignore` excludes `*.tfvars` but makes an exception for this one file. Permissions: `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`, `ec2:DescribeRegions` (region list only), `Resource "*"` because these read actions support no resource scoping; no logs, alarms or any write action. This is a narrower subset of the metrics-only policy in Grafana's CloudWatch docs (which also lists alarm, EC2 tag/instance, `tag:GetResources` and Performance Insights reads that these 3 panels do not use). Output: `grafana_cloudwatch_role_arn`. The separate CloudWatch dashboard `collab-editor-prod-db` of the previous version is removed.
+- Removed against the first version of this PR: the `amazon-cloudwatch-observability` addon, its 4 log groups, `CloudWatchAgentServerPolicy` on the node role (#128: no pod gets CloudWatch write rights any more) and the on-call role's Logs Insights grant.
+
+**USE signals in Grafana (Explore or a dashboard, data source of the stack's Prometheus):**
+- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app sets no CPU limit, so this is empty for it; use usage in cores instead)
+- Memory % of limit: `container_memory_working_set_bytes / container_spec_memory_limit_bytes`
+- Throttling: `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])`
+- Errors: restarts as `changes(container_start_time_seconds{namespace="collab-prod"}[1h])` (approximate: there is no kube-state-metrics, to save a pod) and `increase(container_oom_events_total[1h])`
+- Node saturation: `rate(container_cpu_usage_seconds_total{container=""}[5m]) / machine_cpu_cores`, `container_memory_working_set_bytes{container=""} / machine_memory_bytes`, `container_fs_usage_bytes{container=""} / container_fs_limit_bytes{container=""}`
+- Not collected: CPU/memory **requests** % of node (that is kube-state-metrics data); `kubectl describe node` shows them.
+- DB: the DB row of the same dashboard (CloudWatch data source).
+- All of the above are panels in `deploy/grafana/collab-editor-prod.json`.
+
+**Pod capacity (#127).** The single `t3.small` node takes at most **11 pods** (no prefix delegation or `max_pods` override). Pods after this change: collab-prod 1, collab-dev 1, Traefik 1, CoreDNS 2, aws-node 1, kube-proxy 1, Alloy 1 = **8** (the Container Insights version had 10). A `maxSurge: 1` rollout of prod and dev at the same time needs 10; Traefik rolling at the same moment, 11. So there is room for both rollouts; the 11th slot is the last. Anything new (a Job, another add-on, a second replica) has to be counted against this. Alloy requests 50m CPU and 128Mi memory (limit 256Mi) of the node's 2 vCPU / 2 GiB.
+
+**Expected volume.** Metrics: about 9 containers × about 11 kept series each + about 15 node series + `up` ≈ **150 active series**; each rollout adds about 15 new series for the new pod name for a while. Even at 100 rollouts a month this stays far below 10k. Logs: about **1 GB a month** (a guess; nothing in the repo measures it; node and kubelet logs are no longer shipped), against 50 GB. Check the real numbers after a day in the stack's usage/billing page.
+
+**Owner steps** — nothing changes in AWS or Grafana until these are done.
+1. Create the stack: sign up at grafana.com (Free, no card) and create a Grafana Cloud stack. In the Cloud Portal, open the stack's **Prometheus** tile and note the remote write URL (ends in `/api/prom/push`) and the username (number); open the **Loki** tile and note its URL (ends in `/loki/api/v1/push`) and username.
+2. Create one token: Cloud Portal → Access Policies → create a policy with scopes `metrics:write` and `logs:write` for this stack only, then add a token to it. Copy it once; do not paste it into a file, chat or issue.
+3. Create the Kubernetes Secret on the MacBook (kube context of the prod cluster). Exact names: namespace `monitoring`, Secret `grafana-cloud`, keys `prom-url`, `prom-user`, `loki-url`, `loki-user`, `token`. The token is read without echo so it stays out of shell history:
+   ```
+   kubectl create namespace monitoring
+   read -rs GC_TOKEN
+   kubectl -n monitoring create secret generic grafana-cloud \
+     --from-literal=prom-url='<Prometheus URL>' --from-literal=prom-user='<Prometheus user>' \
+     --from-literal=loki-url='<Loki URL>' --from-literal=loki-user='<Loki user>' \
+     --from-file=token=<(printf %s "$GC_TOKEN")
+   unset GC_TOKEN
+   ```
+4. Terraform (profile `collab`, region `ap-southeast-2`): `terraform -chdir=infra/environments/prod init` (a fresh checkout needs the `-backend-config` at the top of `backend.tf`), then `terraform -chdir=infra/environments/prod plan`. While `grafana-cloud.auto.tfvars` still holds the two `null`s it must show **no changes** (if the previous version of this PR was applied: destroy `aws_cloudwatch_dashboard.db`; if the earlier Container Insights version was applied: the addon, 4 log groups, the policy attachment and the on-call policy change being removed; all expected). The role comes in step 8.
+5. Install Alloy: the two `helm` commands at the top of `deploy/k8s/alloy-values.yaml`.
+6. Check: `kubectl -n monitoring get pods` shows one `alloy-…` pod Running; `kubectl -n monitoring logs deploy/alloy | grep -i error` shows no 401/403; `kubectl describe node` shows `Non-terminated Pods: (8 in total)` against `pods: 11` in Allocatable, and the CPU/memory requests. In Grafana, Explore → Prometheus: `up{cluster="collab-editor-prod"}` is 1; Explore → Loki: `{cluster="collab-editor-prod", namespace="collab-prod"}` shows pod logs.
+7. **CloudWatch data source in Grafana Cloud** (needs the stack from step 1): Connections → Data sources → Add → **CloudWatch**. On its Settings tab, Authentication provider **Grafana Assume Role**; the instructions box there shows Grafana's AWS account ID and the **External ID** of this stack. Copy both (Grafana's docs give neither value; the trust policy in [AWS authentication](https://grafana.com/docs/grafana/latest/datasources/aws-cloudwatch/aws-authentication/), read 2026-12-12, is `sts:AssumeRole` from Grafana's AWS account with the condition `sts:ExternalId` = the stack's External ID, both taken from that box). The permissions follow the metrics-only policy in [Configure the CloudWatch data source](https://grafana.com/docs/grafana/latest/datasources/aws-cloudwatch/configure/), read the same day. Default region `ap-southeast-2`. Leave the page open.
+8. **Role:** in `infra/environments/prod/grafana-cloud.auto.tfvars`, replace the two `null`s with the account ID and the External ID from the box (quoted strings), and commit the file through a PR (neither value is a secret; AWS treats the External ID as not secret). Then `terraform -chdir=infra/environments/prod plan`, with no `-var` flags. It must show only: create `aws_iam_role.grafana_cloudwatch[0]` and `aws_iam_role_policy.grafana_cloudwatch[0]` (plus the removals of step 4, if any). Apply after approval, then `terraform -chdir=infra/environments/prod output grafana_cloudwatch_role_arn`. Every later plan and apply reads the same file automatically, so the role stays; if a plan ever shows it being destroyed, stop and check that file. Back in the data source: paste the ARN into **Assume Role ARN**, Save & test.
+9. **Dashboard:** Dashboards → New → Import → upload `deploy/grafana/collab-editor-prod.json`, then choose the stack's Prometheus data source in the `Prometheus` dropdown and the CloudWatch data source from step 7 in the `CloudWatch` dropdown at the top. All pod and DB panels should show data within a few minutes.
+10. To rotate the token: create a new one, `kubectl -n monitoring delete secret grafana-cloud`, repeat step 3, `kubectl -n monitoring rollout restart deploy/alloy`, then delete the old token in the portal.
+
+**Cost: Grafana Cloud Free limits** (source: [grafana.com/pricing](https://grafana.com/pricing/), read 2026-12-12)
+
+| Item | Free tier, as the page states it | This setup |
+|---|---|---|
+| Price | "Always $0", "No charges ever", "No credit card required" | $0 |
+| Metrics | "Limited to 10k active series per month", 14 days retention | ≈ 150 series |
+| Logs | "Limited to 50 GB ingested per month", 14 day retention | ≈ 1 GB |
+| Users | "Limited to 3 active users per month" | team fits |
+| Kubernetes Monitoring app | 2,232 host hours and 37,944 container hours a month | not used (plain Alloy) |
+| AWS side | not a Grafana charge | Alloy's share of the existing node; data out to the internet from the node may add a little AWS data transfer (about 1–2 GB a month) |
+| DB panels in Grafana | CloudWatch `GetMetricData`, billed per metric requested (see below) | a few cents a month at most |
+
+**CloudWatch API cost of the DB panels.** Each time the dashboard loads or refreshes, Grafana calls `GetMetricData` for the 3 RDS metrics, and AWS bills `GetMetricData` per metric requested; the [CloudWatch pricing page](https://aws.amazon.com/cloudwatch/pricing/) lists the unit price ($0.01 per 1,000 metrics requested, the same figure used for the on-call responder above) and states that `GetMetricData` is not part of the free API request allowance. So one dashboard load costs 3 metrics, and 1,000 loads (or 5-minute auto-refreshes of an open tab over about 3.5 days) cost about $0.03. `ListMetrics` (used while editing queries) is inside the free 1 million API requests. Closing the tab stops the calls; there is no CloudWatch dashboard any more.
+
+**Known risk: kubelet serving certificate (x509).** The cAdvisor scrape (previous commit) verifies the kubelet at `https://<node IP>:10250` against the cluster CA (`ca.crt` of the service account). That only works if the kubelet's serving certificate is signed by the cluster CA. The node group sets no `ami_type`, and with Kubernetes 1.37 EKS uses Amazon Linux 2023, whose `nodeadm` kubelet defaults set `serverTLSBootstrap: true` and the `RotateKubeletServerCertificate` feature gate ([amazon-eks-ami, `nodeadm/internal/kubelet/config.go`](https://github.com/awslabs/amazon-eks-ami/blob/main/nodeadm/internal/kubelet/config.go), read 2026-12-12). So the kubelet asks for its serving certificate with a CSR (signer `kubernetes.io/kubelet-serving`), and once that CSR is approved the certificate is signed by the cluster CA and the scrape works. If the CSR is not approved, the kubelet serves a self-signed certificate and the scrape fails. The EKS [certificate signing page](https://docs.aws.amazon.com/eks/latest/userguide/cert-signing.html) (read 2026-12-12) does not describe kubelet serving CSRs, so check it on the cluster instead of assuming:
+- Symptom: `up{cluster="collab-editor-prod"}` is 0 or missing and `kubectl -n monitoring logs deploy/alloy` shows `x509: certificate signed by unknown authority` (or `certificate is valid for …, not <IP>`).
+- Check: `kubectl get csr` — kubelet-serving CSRs of the node should be `Approved,Issued`.
+- If they are `Pending`: approve them with `kubectl certificate approve <name>` after checking that the requestor is `system:node:<node name>` and the IPs/DNS names are the node's; the kubelet renews the certificate, so a new CSR appears at each rotation and a node replacement, and this has to be repeated (or an approver installed, which costs a pod against the 11-pod limit, #127).
+- Last resort, needs a separate decision: `insecure_skip_verify = true` in the `tls_config` of `prometheus.scrape "cadvisor"`. The bearer token still authenticates Alloy, but Alloy no longer verifies that it is talking to the kubelet.
+
+**If the limits are exceeded:** the pricing page does not say, and Grafana's usage-limits documentation page (read the same day) does not state the Free tier behaviour for series or log volume either. With no card on file there is no bill; expect writes over the limit to be refused or throttled by Grafana Cloud, which shows as gaps in metrics or logs and errors in `kubectl -n monitoring logs deploy/alloy`. The fixes are on our side: narrow the allowlist or the log namespaces in `deploy/k8s/alloy-values.yaml`. Upgrading to a paid plan would need a separate decision.
+
 ## App log evidence (#118)
 
 The responder reads the prod pods' structured JSON logs (#120) that Alloy ships to Grafana Cloud Loki (#126). It runs one LogQL query, `{namespace="collab-prod", container="app"} | json | level="ERROR"`, through Loki's `query_range` API:
@@ -156,7 +226,7 @@ The responder reads the prod pods' structured JSON logs (#120) that Alloy ships 
 - **Never blocks the page:** if the URL, user or parameter is not set, the token is missing or malformed, or the query fails or times out, the packet says `Logs unavailable: not configured` (or `token missing`, `Loki HTTP 401`, `timeout`, …) and everything else is sent as before.
 - **Access:** a Grafana Cloud access-policy token with only the `logs:read` scope, stored in the SSM SecureString parameter `/collab-editor-prod/oncall/loki-read-token` (AWS-managed `aws/ssm` key). The Lambda role may only `ssm:GetParameter` that one parameter; it has no CloudWatch Logs read grants. Terraform does not create the parameter, so the token is not in git or the Terraform state.
 
-**Owner steps (after #126 is applied and logs arrive in Grafana):**
+**Owner steps (after the Grafana Cloud steps above, once pod logs show in Explore → Loki):**
 1. Grafana Cloud portal → *Administration → Access policies* → *Create access policy*, realm: your stack, scope **`logs:read` only**; name it `collab-editor-oncall-read`. *Add token*, expiry e.g. 1 year, copy it once.
 2. Store it (it never touches a file or the shell history):
    ```sh
@@ -166,7 +236,7 @@ The responder reads the prod pods' structured JSON logs (#120) that Alloy ships 
    unset LOKI_TOKEN
    ```
    To rotate later, run it again with `--overwrite`.
-3. Set the URL and user in your local `infra/environments/prod/terraform.tfvars` (gitignored; the values are not secrets; from *Grafana Cloud portal → Loki → Details*: the URL `https://logs-prod-….grafana.net` and the numeric *User*):
+3. Set the URL and user in your local `infra/environments/prod/terraform.tfvars` (gitignored; the values are not secrets): the same Loki URL and user as in Grafana Cloud step 1, the URL either as noted there or without its `/loki/api/v1/push` path:
    `oncall_loki_url = "https://logs-prod-….grafana.net"` and `oncall_loki_user = "123456"`.
 4. `terraform -chdir=infra/environments/prod plan`: only the Lambda (3 new environment variables) and the role policy (statement `ReadLokiToken`) change in place. Apply after approval.
 5. Test: send the test alert (Owner steps, step 5). The 🩺 reply shows an `App error logs (15 min)` line, or `Logs unavailable: …` with the reason (`Loki HTTP 401`: wrong user or token; `token unavailable (ParameterNotFound)`: step 2 not done; `not configured`: step 3 not applied).

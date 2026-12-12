@@ -1,0 +1,184 @@
+# Grafana Alloy (chart grafana/alloy 1.16.1) ships pod metrics (#116) and pod
+# logs (#118) of the prod cluster to Grafana Cloud Free. One pod does both:
+#   helm repo add grafana https://grafana.github.io/helm-charts
+#   helm upgrade --install alloy grafana/alloy --version 1.16.1 \
+#     -n monitoring -f deploy/k8s/alloy-values.yaml
+#
+# Why one Deployment pod and not the k8s-monitoring chart: the single t3.small
+# node takes at most 11 pods (#127). k8s-monitoring adds kube-state-metrics,
+# node-exporter, an operator and several Alloy pods. Here metrics come from the
+# kubelet's cAdvisor endpoint and logs from the Kubernetes API (no host paths,
+# no DaemonSet, no extra exporters).
+#
+# The Grafana Cloud endpoints and token come from the Secret "grafana-cloud" in
+# namespace "monitoring", which the owner creates by hand (_docs/alerts.md).
+# Nothing secret is in this file, in the repo or in Terraform state. Alloy gets
+# the token only through extraEnv secretKeyRef below (the kubelet injects it),
+# never through the Kubernetes API, so its ClusterRole needs no secrets access.
+
+# RBAC (#129): the chart's default ClusterRole can read every Secret and
+# ConfigMap in the cluster. Both lists are replaced (Helm replaces lists, it
+# does not merge them) with only what the config below uses. In chart 1.16.1
+# both rbac.rules and rbac.clusterRules go into the one ClusterRole.
+rbac:
+  create: true
+  rules:
+    # discovery.kubernetes "pods" + loki.source.kubernetes "pods"
+    - apiGroups: [""]
+      resources: ["pods", "pods/log"]
+      verbs: ["get", "list", "watch"]
+  clusterRules:
+    # discovery.kubernetes "nodes"
+    - apiGroups: [""]
+      resources: ["nodes"]
+      verbs: ["get", "list", "watch"]
+    # prometheus.scrape "cadvisor": the kubelet authorizes /metrics/cadvisor
+    # as get on nodes/metrics.
+    - apiGroups: [""]
+      resources: ["nodes/metrics"]
+      verbs: ["get"]
+
+controller:
+  type: deployment
+  replicas: 1
+
+configReloader:
+  enabled: false
+
+crds:
+  create: false
+
+alloy:
+  clustering:
+    enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+  extraEnv:
+    - name: GRAFANA_CLOUD_PROM_URL
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: prom-url } }
+    - name: GRAFANA_CLOUD_PROM_USER
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: prom-user } }
+    - name: GRAFANA_CLOUD_LOKI_URL
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: loki-url } }
+    - name: GRAFANA_CLOUD_LOKI_USER
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: loki-user } }
+    - name: GRAFANA_CLOUD_TOKEN
+      valueFrom: { secretKeyRef: { name: grafana-cloud, key: token } }
+  configMap:
+    content: |
+      // ---------- Metrics (#116): cAdvisor straight from the kubelet ----------
+      // The node role's __address__ is already the node's InternalIP and the
+      // kubelet port (10250). The kubelet authorizes /metrics/cadvisor as
+      // nodes/metrics, which the rbac block above grants; the API server
+      // proxy path would need nodes/proxy, which it does not.
+      discovery.kubernetes "nodes" {
+        role = "node"
+      }
+
+      discovery.relabel "cadvisor" {
+        targets = discovery.kubernetes.nodes.targets
+        rule {
+          target_label = "__metrics_path__"
+          replacement  = "/metrics/cadvisor"
+        }
+      }
+
+      prometheus.scrape "cadvisor" {
+        targets           = discovery.relabel.cadvisor.output
+        scheme            = "https"
+        scrape_interval   = "60s"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        tls_config {
+          ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        }
+        forward_to = [prometheus.relabel.allowlist.receiver]
+      }
+
+      // Allowlist: keeps the Free tier's 10k active series far away
+      // (about 150 series steady state, see _docs/alerts.md).
+      prometheus.relabel "allowlist" {
+        forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+        // 1. Only these metric names.
+        rule {
+          source_labels = ["__name__"]
+          regex         = "up|machine_cpu_cores|machine_memory_bytes|container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_spec_memory_limit_bytes|container_spec_cpu_quota|container_spec_cpu_period|container_cpu_cfs_periods_total|container_cpu_cfs_throttled_periods_total|container_oom_events_total|container_start_time_seconds|container_fs_usage_bytes|container_fs_limit_bytes"
+          action        = "keep"
+        }
+        // 2. Only the node itself (id="/", or no id) and named containers in
+        //    these namespaces. Drops pod-level cgroups and pause containers.
+        rule {
+          source_labels = ["id", "namespace", "container"]
+          separator     = "@"
+          regex         = "/?@@|[^@]*@(collab-prod|collab-dev|traefik|kube-system|monitoring)@[^@]+"
+          action        = "keep"
+        }
+        rule {
+          source_labels = ["container"]
+          regex         = "POD"
+          action        = "drop"
+        }
+        // 3. Per-container ids and image digests only add cardinality.
+        rule {
+          regex  = "id|name|image"
+          action = "labeldrop"
+        }
+      }
+
+      prometheus.remote_write "grafana_cloud" {
+        external_labels = { cluster = "collab-editor-prod" }
+        endpoint {
+          url = sys.env("GRAFANA_CLOUD_PROM_URL")
+          basic_auth {
+            username = sys.env("GRAFANA_CLOUD_PROM_USER")
+            password = sys.env("GRAFANA_CLOUD_TOKEN")
+          }
+        }
+      }
+
+      // ---------- Logs (#118): pod stdout/stderr via the Kubernetes API ----------
+      discovery.kubernetes "pods" {
+        role = "pod"
+        namespaces {
+          names = ["collab-prod", "collab-dev", "traefik"]
+        }
+      }
+
+      discovery.relabel "pod_logs" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "container"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+          target_label  = "app"
+        }
+      }
+
+      loki.source.kubernetes "pods" {
+        targets    = discovery.relabel.pod_logs.output
+        forward_to = [loki.write.grafana_cloud.receiver]
+      }
+
+      loki.write "grafana_cloud" {
+        external_labels = { cluster = "collab-editor-prod" }
+        endpoint {
+          url = sys.env("GRAFANA_CLOUD_LOKI_URL")
+          basic_auth {
+            username = sys.env("GRAFANA_CLOUD_LOKI_USER")
+            password = sys.env("GRAFANA_CLOUD_TOKEN")
+          }
+        }
+      }
