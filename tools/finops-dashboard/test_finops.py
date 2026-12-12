@@ -403,6 +403,59 @@ class FinOpsTest(unittest.TestCase):
                     self.assertEqual(stats["skipped_lines"], skipped)
                     self.assertEqual(len(read_events(events)), 1 - skipped)
 
+    def test_totals_keep_every_cent_at_maximum_rates(self):
+        base = next(item for item in self.events() if item["model"] == "gpt-5.4")
+        events = []
+        for index in range(128):
+            event = json.loads(json.dumps(base))
+            event["event_id"] = f"synthetic-cents-{index}"
+            event["tokens"] = {kind: 0 for kind in event["tokens"]}
+            event["tokens"]["input"] = 10 ** 16
+            event["tokens"]["output"] = 1
+            events.append(event)
+        pricing = {"gpt-5.4": {"provider": "openai", "input": "1E20", "output": "10000"}}
+        report = aggregate(events, {}, pricing)
+        # 128 events of 10^30 dollars of input plus one cent of output each.
+        exact = str(128 * 10 ** 30 + 1) + ".28"
+        self.assertEqual(report["total"]["total_usd_exact"], exact)
+        self.assertEqual(report["total"]["total_usd"], exact)
+        one = aggregate(events[:1], {}, pricing)
+        self.assertEqual(one["total"]["total_usd"], "1" + "0" * 30 + ".01")
+
+    def test_totals_that_cannot_stay_exact_are_rejected(self):
+        event = next(item for item in self.events() if item["model"] == "gpt-5.4")
+        event["tokens"] = {kind: 0 for kind in event["tokens"]}
+        event["tokens"]["input"] = 3
+        pricing = {"gpt-5.4": {"provider": "openai", "input": "1." + "0" * 1000 + "1"}}
+        with self.assertRaisesRegex(ValueError, "cost totals need more than 1000 digits to stay exact"):
+            aggregate([event], {}, pricing)
+
+    def test_rejects_wrong_shaped_pricing_on_one_line(self):
+        shapes = ("null", "[]", '"rates"', "1", '{"gpt-5.4":null}', '{"gpt-5.4":[]}', '{"gpt-5.4":"1"}')
+        for raw in shapes:
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "pricing (file|entry)"):
+                    aggregate([], {}, json.loads(raw))
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            events = out / "events.jsonl"
+            events.write_text("".join(json.dumps(item) + "\n" for item in self.events()))
+            pricing = out / "pricing.json"
+            cmd = [sys.executable, str(ROOT / "report.py"),
+                   "--events", str(events), "--closed-issues", str(FIXTURES / "closed-issues.json"),
+                   "--pricing", str(pricing), "--out", str(out)]
+            for raw in shapes:
+                with self.subTest(cli=raw):
+                    pricing.write_text(raw)
+                    result = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertFalse((out / "report.json").exists())
+            pricing.write_text('{"gpt-5.4":{"provider":"openai","input":null}}')
+            subprocess.run(cmd, check=True, capture_output=True)
+            self.assertGreater(read_json(out / "report.json")["unpriced_tokens"]["input"], 0)
+
     def test_unknown_cache_split_keeps_observed_input_unpriced(self):
         rows = [{"type": "event_msg", "payload": {"type": "token_count",
                  "info": {"last_token_usage": {"input_tokens": 21, "output_tokens": 2}}}}]

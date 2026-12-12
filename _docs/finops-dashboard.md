@@ -90,9 +90,12 @@ Date ranges are inclusive UTC dates. They filter usage and manual costs by
 timestamp and delivery by issue closure date. With a date bound, undated
 events are counted as excluded. Issue cohorts filter by branch attribution.
 Without a filter, all imported events and qualifying deliveries are included.
-JSON includes exact decimal amounts for reconciliation. Displayed USD amounts
-round to cents independently, so displayed rows may differ from the rounded
-total by a cent.
+JSON includes exact decimal amounts for reconciliation. Costs are multiplied
+and summed exactly, with no intermediate rounding; a total that would need
+more than 1000 significant digits stops the report with an error instead of
+being rounded. Each displayed USD amount is rounded to cents once (half up),
+from its own exact value, so displayed rows may differ from the rounded total
+by a cent.
 
 ## Privacy and limits
 
@@ -108,7 +111,10 @@ total by a cent.
   cache writes are unpriced because aggregate counts cannot distinguish TTLs.
   Codex input without a known cache split is also unpriced. Custom pricing
   files passed with `--pricing` require finite, nonnegative rates up to
-  `1e20` USD per million tokens. Use null for an unavailable rate.
+  `1e20` USD per million tokens. The file must be a JSON object that maps
+  each model name to an object of rates; any other shape (null, a list, a
+  string, or a null/non-object model entry) stops the report with a one-line
+  error. Use null for a single unavailable rate inside a model's object.
 - Retry/failure rates use calls with explicit retry/outcome evidence as their
   respective denominators. Most session logs omit those fields and failures
   without usage may leave no importable model event. GitHub closure records
