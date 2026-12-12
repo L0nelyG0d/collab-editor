@@ -216,6 +216,37 @@ class FinOpsTest(unittest.TestCase):
             stats = read_json(output.with_suffix(".claude-code.stats.json"))
             self.assertEqual(stats, {"skipped_lines": 1, "unreadable_files": 0, "duplicates": 1})
 
+    def test_import_keeps_valid_records_after_nested_and_oversized_lines(self):
+        nested = '{"padding":' + '[' * 10_000 + '0' + ']' * 10_000 + '}'
+        oversized = json.dumps({"padding": "x" * (1024 * 1024 + 256)})
+        claude = (FIXTURES / "claude.jsonl").read_text().splitlines()
+        codex = (FIXTURES / "rollout-fixture.jsonl").read_text().splitlines()
+        cases = (
+            ("claude", "claude-code", claude[:1], claude[2:3]),
+            ("codex", "codex", codex[:3], codex[4:]),
+        )
+        for importer, source, before, after in cases:
+            for bad_lines in ((oversized,), (nested, oversized)):
+                with self.subTest(importer=importer, bad_lines=len(bad_lines)), tempfile.TemporaryDirectory() as directory:
+                    out = Path(directory)
+                    fixture = out / "input.jsonl"
+                    events = out / "events.jsonl"
+                    fixture.write_text("\n".join([*before, *bad_lines, *after]) + "\n")
+                    result = subprocess.run([sys.executable, str(ROOT / f"import_{importer}.py"),
+                                             str(fixture), "--output", str(events)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(read_events(events)), 2)
+                    stats = read_json(events.with_suffix(f".{source}.stats.json"))
+                    self.assertEqual(stats["skipped_lines"], len(bad_lines))
+                    subprocess.run([sys.executable, str(ROOT / "report.py"), "--events", str(events),
+                                    "--closed-issues", str(FIXTURES / "closed-issues.json"),
+                                    "--out", str(out)], check=True)
+                    report = read_json(out / "report.json")
+                    self.assertEqual(report["import_stats"][source]["skipped_lines"], len(bad_lines))
+                    self.assertIn(f"<td>Skipped input lines</td><td>{len(bad_lines)}</td>",
+                                  (out / "report.html").read_text())
+
     def test_unknown_cache_split_keeps_observed_input_unpriced(self):
         rows = [{"type": "event_msg", "payload": {"type": "token_count",
                  "info": {"last_token_usage": {"input_tokens": 21, "output_tokens": 2}}}}]
