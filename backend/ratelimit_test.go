@@ -295,6 +295,7 @@ func TestLoginLimitPerUsernameAcrossAddresses(t *testing.T) {
 		t.Fatalf("login with the known-device cookie = %d, want 200", rec.Code)
 	}
 	// A known-device cookie is bound to its username and its signature.
+	// nosemgrep: cookie-missing-secure, cookie-missing-httponly -- tampered request cookie sent by the test client, never set on a browser
 	forged := &http.Cookie{Name: knownDeviceCookie, Value: device.Value + "x"}
 	if rec := loginAs(h, "203.0.113.11:1000", u.Username, "password123", forged); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("login with a tampered cookie = %d, want 429", rec.Code)
@@ -318,6 +319,7 @@ func TestKnownDeviceCookieChecks(t *testing.T) {
 	valid := s.knownDeviceValue("alice")
 	req := func(v string) *http.Request {
 		r := httptest.NewRequest("POST", "/api/login", nil)
+		// nosemgrep: cookie-missing-secure, cookie-missing-httponly -- request-side httptest fixture, never reaches a browser
 		r.AddCookie(&http.Cookie{Name: knownDeviceCookie, Value: v})
 		return r
 	}
