@@ -20,7 +20,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
-| P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | open, needs approval for an apply | - |
+| P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
 
 ## Details
 
@@ -63,8 +63,9 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Left:** README and `plan.md` in #16.
 
 ### P-11 RDS PostgreSQL logs are not exported to CloudWatch
-- **Where:** `aws_db_instance.main` in `infra/environments/prod/main.tf` sets no `enabled_cloudwatch_logs_exports`. Found in the Semgrep triage (#62).
-- **Left:** export `postgresql` logs to a pre-created log group with short retention; needs a dry-run, a cost check and approval before the apply (#11).
+- **Where:** `aws_db_instance.main` in `infra/environments/prod/main.tf`. The Semgrep triage (#62) identified the missing PostgreSQL log export.
+- **Done:** the issue branch enables the export after Terraform creates a seven-day log group. [Alerts runbook](alerts.md#runbook) documents the logs and their cost.
+- **Left:** QA and review, owner approval of the plan and cost before any apply (#11), and verification that PostgreSQL log lines arrive in CloudWatch after deployment.
 
 ## Solved
 

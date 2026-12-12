@@ -52,6 +52,8 @@ Thresholds are Terraform variables (`alert_5xx_percent`, `alert_min_requests_per
 
 No resource here can upgrade the plan.
 
+**RDS PostgreSQL logs (#141).** For the low-traffic t-class instance, budget 1–10 MB per day with the existing PostgreSQL logging settings. That is about 30–300 MB ingested per 30-day month and 7–70 MB retained at a steady rate over seven days, before CloudWatch compression. Both estimates fit within the respective 5 GB CloudWatch Logs free allowances if the account has room after other logs. Expect $0 in incremental ingestion and storage charges within those allowances. This is a sizing assumption. After deployment, check the log group's `IncomingBytes` against the estimate and review aggregate CloudWatch Logs use. [AWS CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/#Free_tier)
+
 ## Owner steps (Damir or Yelkhan)
 
 Nothing in AWS changes until these are done. Profile `collab`, region `ap-southeast-2`.
@@ -92,6 +94,18 @@ Nothing in AWS changes until these are done. Profile `collab`, region `ap-southe
 1. Pod CPU and memory: `kubectl -n collab-prod top pods`; the single t3.small node may be saturated.
 2. RDS CPU and connections in the console.
 3. A load test running against prod explains it; stop it or raise the threshold only for the test window.
+
+**RDS PostgreSQL errors**
+
+After the approved deployment, open CloudWatch → Log groups → `/aws/rds/instance/collab-editor-prod/postgresql` in `ap-southeast-2` to inspect PostgreSQL errors, failed connections, and deadlocks. The log group retains seven days. An operator with read access can tail the last hour:
+
+```sh
+aws logs tail /aws/rds/instance/collab-editor-prod/postgresql --since 1h --profile collab --region ap-southeast-2
+```
+
+For a different instance identifier, substitute it in the log group path. If the group has no streams, check the instance's PostgreSQL log export setting in the RDS console. [AWS RDS PostgreSQL log files](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.Concepts.PostgreSQL.html)
+
+Slow-query logging is a separate follow-up that needs a parameter-group and cost review.
 
 **Alert did not arrive**
 Lambda logs (command above). `cannot read secret …` means step 4 was not done; `does not look like a bot token` means a typo or a space in the pasted token; `Telegram HTTP 400: chat not found` means a wrong chat id or the bot is not in the group; `Telegram HTTP 401` means a wrong token.
