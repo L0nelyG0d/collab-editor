@@ -7,7 +7,7 @@ import { AppHeader } from './AppHeader'
 const logout = vi.fn()
 
 vi.mock('../auth/AuthContext', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../auth/AuthContext')>()
+  const actual = await importOriginal<object>()
   return {
     ...actual,
     useUser: () => ({ id: 1, username: 'ali' }),
