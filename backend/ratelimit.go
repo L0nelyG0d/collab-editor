@@ -171,23 +171,68 @@ func loginKeys(ip, username string, knownDevice bool) ([]string, []int) {
 	return keys, limits
 }
 
-// parseTrustedProxies reads TRUSTED_PROXIES: comma-separated CIDRs.
+// Minimum prefix lengths for TRUSTED_PROXIES (#86, #133). A wider entry, or
+// several that add up to the whole space, such as 0.0.0.0/1,128.0.0.0/1,
+// would let any client name its own rate-limit key in X-Forwarded-For. IPv4
+// stops at /8 (10.0.0.0/8); IPv6 at /16, except the private ranges below.
+const (
+	minTrustedProxyBits4 = 8
+	minTrustedProxyBits6 = 16
+)
+
+// privateIPv6Ranges are IPv6 entries accepted although wider than /16: the
+// unique local addresses (fc00::/7 and its used half fd00::/8), which a
+// cluster network may hand out whole.
+var privateIPv6Ranges = []netip.Prefix{
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fd00::/8"),
+}
+
+// ipv4MappedRange holds the IPv4-mapped addresses (::ffff:0:0/96).
+var ipv4MappedRange = netip.MustParsePrefix("::ffff:0:0/96")
+
+// parseTrustedProxies reads TRUSTED_PROXIES: comma-separated CIDRs. An
+// IPv4-mapped prefix (::ffff:10.42.0.0/112) is stored unmapped
+// (10.42.0.0/16), because clientIP unmaps the peer before matching.
 func parseTrustedProxies(v string) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	for part := range strings.SplitSeq(v, ",") {
 		if part = strings.TrimSpace(part); part == "" {
 			continue
 		}
-		p, err := netip.ParsePrefix(part)
+		p, err := parseTrustedProxy(part)
 		if err != nil {
 			return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
 		}
-		if p.Bits() == 0 {
-			return nil, fmt.Errorf("TRUSTED_PROXIES: %s would trust every address", part)
-		}
-		out = append(out, p.Masked())
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+func parseTrustedProxy(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	p = p.Masked()
+	if p.Addr().Is6() && p.Bits() < 96 && p.Overlaps(ipv4MappedRange) {
+		// clientIP unmaps the peer, so such an entry would never match (#134).
+		return netip.Prefix{}, fmt.Errorf("%s covers IPv4-mapped addresses with a prefix shorter than /96, which never matches; write the IPv4 network itself, such as 10.42.0.0/16", s)
+	}
+	if p.Addr().Is4In6() {
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	minBits := minTrustedProxyBits4
+	if p.Addr().Is6() {
+		if slices.Contains(privateIPv6Ranges, p) {
+			return p, nil
+		}
+		minBits = minTrustedProxyBits6
+	}
+	if p.Bits() < minBits {
+		return netip.Prefix{}, fmt.Errorf("%s is wider than /%d and would trust far too many addresses; list only your proxies' networks", s, minBits)
+	}
+	return p, nil
 }
 
 // clientIP is the client address used for rate limits: an IPv4 address as is,

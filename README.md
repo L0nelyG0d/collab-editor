@@ -62,7 +62,7 @@ Configuration is read from the environment, never from committed files.
 | `JWT_SECRET` | backend (required) | Session signing key, at least 32 bytes |
 | `PORT` | backend | Listen port, default 8080 |
 | `APP_ENV` | backend | `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
-| `TRUSTED_PROXIES` | backend | Comma-separated CIDRs of the reverse proxies in front. Only they may name the client in `X-Forwarded-For`, which the login and register limits use. Empty by default: the header is ignored |
+| `TRUSTED_PROXIES` | backend | Comma-separated CIDRs of the reverse proxies in front. Only they may name the client in `X-Forwarded-For`, which the login and register limits use. Each IPv4 entry must be /8 or narrower and each IPv6 entry /16 or narrower, apart from the private `fc00::/7` and `fd00::/8`; wider entries are refused at startup. IPv4-mapped entries such as `::ffff:10.42.0.0/112` are read as `10.42.0.0/16` and must be /96 or narrower. Empty by default: the header is ignored |
 | `STATIC_DIR` | backend | Folder of the built frontend to serve (the image sets it) |
 | `MAX_DOCUMENTS_PER_USER`, `MAX_VERSIONS_PER_DOCUMENT`, `MAX_STORAGE_MB_PER_USER` | backend | Storage limits; default 100, 50 and 200 |
 | `API_PROXY_TARGET` | Vite dev and preview | Where `/api` (HTTP and WebSocket) and `/healthz` go; default `http://localhost:8080`, and `make dev` sets it from `PORT` |
