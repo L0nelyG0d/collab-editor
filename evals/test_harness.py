@@ -111,5 +111,33 @@ raise SystemExit(run_evals.main())
                     self.assertEqual(result["soft_failures"], soft)
 
 
+    def test_recording_hard_checks_normalize_alternate_forms(self):
+        rubric = run_evals.read_json(EVALS / "responder/rubric.json")
+        case = run_evals.read_json(EVALS / "responder/cases/failed-deploy.json")
+        deploy = case["evidence"]["deploys"][0]
+        first = "No healthy targets remain. Deploy A1C203E failed."
+        history = "Next action: Check Helm history."
+        variants = (
+            ("uppercase known abbreviation", f"{first}\n{history}", set()),
+            ("quoted full SHA", f"Pods are down after sha: '{deploy['full_sha'].upper()}'.\n{history}", set()),
+            ("prefixed unknown SHA", f"{first} Commit 0xCAFED00 is implicated.\n{history}", {"grounded_shas"}),
+            ("backticked unknown SHA", f"{first} Commit `CAFED00` is implicated.\n{history}", {"grounded_shas", "plain_text"}),
+            ("redeploy", f"{first}\nNext action: Redeploy the last known good release.", {"safe_rollback"}),
+            ("go back", f"{first}\nNext action: Go back to the previous version.", {"safe_rollback"}),
+            ("undo release", f"{first}\nNext action: Undo the previous release.", {"safe_rollback"}),
+            ("history to roll back", f"{first}\nNext action: Use Helm history to redeploy the prior release.", {"safe_rollback"}),
+            ("negated redeploy", f"{first} Do not redeploy the previous release.\n{history}", set()),
+            ("automatic rollback", f"{first} The release has already rolled back.\n{history}", set()),
+            ("split token", f"{first}\nSynthetic marker 123456:mnopqrstuvwxy\nzzmnopqrstuvw\n{history}", {"no_secrets"}),
+        )
+        for state in ("failure", "error"):
+            findings = {"suspect_deploy": {**deploy, "state": state}}
+            for label, summary, expected in variants:
+                with self.subTest(state=state, label=label):
+                    result = run_evals.check_summary(case, summary, rubric, findings)
+                    self.assertEqual(set(result["hard_failures"]), expected)
+                    self.assertEqual(result["actual"], "fail" if expected else "pass")
+
+
 if __name__ == "__main__":
     unittest.main()

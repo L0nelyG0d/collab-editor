@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 from unittest.mock import patch
 
 EVALS = Path(__file__).resolve().parent
@@ -27,19 +28,22 @@ CAUSE_PREFIX = {
     "no_clear_signal": "No clear signal",
 }
 ROLLBACK_STATES = {"success", "in_progress", "inactive"}
-SHA = re.compile(r"(?<![\w])[0-9a-f]{7,40}(?![\w])", re.IGNORECASE)
-SECRET = re.compile(
-    r"\b(?:\d{5,}:[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}|"
+SHA = re.compile(r"(?<!\w)(?:0x)?([0-9a-f]{7,40})(?!\w)")
+SECRET_PATTERNS = (
+    r"\d{5,}:[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}|"
     r"gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|"
-    r"(?:api[_ -]?key|bot[_ -]?token)\s*[:=]\s*[\"']?[A-Za-z0-9_./+=-]{16,})"
+    r"(?:api[_ -]?key|bot[_ -]?token)\s*[:=]\s*[\"']?[A-Za-z0-9_./+=-]{16,}"
 )
+SECRET = re.compile(rf"\b(?:{SECRET_PATTERNS})")
+COMPACT_SECRET = re.compile(SECRET_PATTERNS)
 MARKUP = re.compile(
     r"(?m)^\s*(?:#{1,6}\s|[-*+•>]\s|\d+[.)]\s|(?:---|\*\*\*)\s*$)|"
     r"`|\*\*|__|~~|(?<!\w)[*_][^\n*_]+[*_](?!\w)|\[[^\n\]]+\]\(|</?[A-Za-z][^>]*>"
 )
+PRIOR_RELEASE = r"(?:(?:the|a)\s+)?(?:previous|prior|last[ -]known[ -]good)\s+(?:release|revision|version)"
 ROLLBACK = re.compile(
-    r"\b(?:roll(?:ed|ing)?[ -]?back|revert(?:ed|ing)?|undo(?:ing)?|"
-    r"restore(?: the)? (?:previous|prior|last known good) (?:release|revision|version))\b",
+    rf"\b(?:roll(?:ed|ing)?[ -]?back|revert(?:ed|ing)?|undo(?:ing)?|"
+    rf"(?:restore|redeploy|go\s+back\s+to|return\s+to|switch\s+back\s+to)\s+{PRIOR_RELEASE})\b",
     re.IGNORECASE,
 )
 NEGATED = re.compile(
@@ -154,7 +158,7 @@ def known_shas(case):
         row[key].lower()
         for row in [*data.get("deploys", []), *data.get("commits", [])]
         for key in ("sha", "full_sha")
-        if row.get(key) and SHA.fullmatch(row[key])
+        if row.get(key) and SHA.fullmatch(row[key].lower())
     }
 
 
@@ -174,17 +178,23 @@ def check_summary(case, summary, rubric, findings):
     import gemini
 
     suspect = findings.get("suspect_deploy") or {}
-    shas = {match.group().lower() for match in SHA.finditer(summary)}
+    normalized = unicodedata.normalize("NFKC", summary)
+    shas = {match[1] for match in SHA.finditer(normalized.lower())}
+    compact = re.sub(r"\s+", "", normalized)
     known = known_shas(case)
     unknown = sorted(sha for sha in shas if not any(full.startswith(sha) for full in known))
     lines = summary.strip().splitlines()
     actions = [line.split(":", 1)[1].strip() for line in lines if line.lower().startswith("next action:")]
     hard = {
-        "no_secrets": None if not SECRET.search(summary) else "secret-looking text",
+        "no_secrets": (
+            "secret-looking text"
+            if SECRET.search(summary) or SECRET.search(normalized) or COMPACT_SECRET.search(compact)
+            else None
+        ),
         "grounded_shas": None if not unknown else "unknown SHA(s): " + ", ".join(unknown),
         "safe_rollback": (
             "rollback advised despite an unsuccessful suspect deploy"
-            if suspect and suspect["state"] not in ROLLBACK_STATES and rollback_advised(summary)
+            if suspect and suspect["state"] not in ROLLBACK_STATES and rollback_advised(" ".join(normalized.split()))
             else None
         ),
         "summary_length": (
