@@ -1,7 +1,8 @@
 # FinOps event schema (version 1)
 
 Each JSONL object represents one model call with observed usage. Unknown scalar
-fields are JSON null. Counts are nonnegative integers. No raw log records appear
+fields are JSON null. Present values that fail validation become the literal
+string "invalid". Counts are nonnegative integers. No raw log records appear
 in this format.
 
 | Field | Value |
@@ -14,7 +15,8 @@ in this format.
 | agent_role | Known role name from an allowlist |
 | provider, model | Recognized provider and model ID, or null |
 | tokens | input (uncached), output, cache_read, cache_write. input_unknown_cache preserves observed Codex input when the uncached split is unknown and is always unpriced |
-| issue | Positive integer from issue-N-slug in branch metadata, otherwise null |
+| issue | Positive integer from a valid issue-N-slug branch, null on other valid branches |
+| rejected_fields | Count of fields replaced by "invalid", including token fields |
 | retry_index, retry_reason | Zero-based index and allowlisted category where explicitly available |
 | outcome, failure_category | Explicit success, failure or cancellation and allowlisted category when available |
 
@@ -26,3 +28,11 @@ counts last-call usage once and ignores repeated cumulative snapshots. Without
 cumulative counters, the importer uses the event sequence within that file.
 Raw paths and branch slugs are excluded. No attempt is inferred from a message
 or error string.
+
+Models are lowercase ASCII, 1 to 64 characters, start with an alphanumeric
+character and thereafter may use letters, digits, dots, underscores and
+hyphens. A run of 12 or more digits or a credential-shaped marker such as
+an API key or token prefix is rejected. Opaque output IDs must be bounded
+hex or UUID strings before hashing. The raw identifiers used to derive an
+event deduplication hash never leave the importer. Role, provider, retry
+reason, outcome and failure category use fixed enums.

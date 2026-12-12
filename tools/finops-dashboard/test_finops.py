@@ -79,7 +79,7 @@ class FinOpsTest(unittest.TestCase):
                 encoded = json.dumps(item)
                 for forbidden in (secret, prompt, path, "api_key", "toolOutput"):
                     self.assertNotIn(forbidden, encoded)
-                self.assertIsNone(item["model"])
+                self.assertEqual(item["model"], "invalid")
 
     def test_rejects_untrusted_fields_in_both_importers(self):
         samples = (

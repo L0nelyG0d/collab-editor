@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from delivered import delivered_issues
-from events import ROOT, TOKEN_KINDS, read_events, timestamp
+from events import INVALID, ROOT, TOKEN_KINDS, count, read_events, timestamp
 
 ZERO = Decimal(0)
 MILLION = Decimal(1_000_000)
@@ -71,7 +71,7 @@ def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None,
     model_cost = defaultdict(lambda: ZERO)
     infra_cost = defaultdict(lambda: ZERO)
     totals = breakdown()
-    retries = failures = known_retries = known_outcomes = duplicate_count = missing_timestamp = calls = 0
+    retries = failures = known_retries = known_outcomes = duplicate_count = missing_timestamp = calls = rejected_fields = 0
     seen = set()
     for item in events:
         if item["schema_version"] != 1:
@@ -81,25 +81,28 @@ def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None,
             duplicate_count += 1
             continue
         seen.add(key)
-        issue = item["issue"]
+        issue = item["issue"] if type(item["issue"]) is int else None
         if issues is None and (start or end) and timestamp(item["timestamp"]) is None:
             missing_timestamp += 1
         if not selected(issue, item["timestamp"]):
             continue
         calls += 1
-        retry_index = item["retry_index"]
-        is_retry = (retry_index is not None and retry_index > 0) or item["retry_reason"] is not None
+        rejected_fields += item.get("rejected_fields", 0)
+        retry_index = count(item["retry_index"])
+        retry_reason = item["retry_reason"] not in (None, INVALID)
+        is_retry = (retry_index is not None and retry_index > 0) or retry_reason
         retries += is_retry
         known_retries += retry_index is not None or is_retry
-        failures += item["outcome"] == "failure" or item["failure_category"] is not None
-        known_outcomes += item["outcome"] is not None or item["failure_category"] is not None
+        failure_category = item["failure_category"] not in (None, INVALID)
+        failures += item["outcome"] == "failure" or failure_category
+        known_outcomes += item["outcome"] not in (None, INVALID) or failure_category
         group = groups[item["source"], item["provider"] or "unknown", item["model"] or "unknown"]
         rates = pricing.get(item["model"], {})
         if item["provider"] is not None and item["provider"] != rates.get("provider"):
             rates = {}
         model_cost[issue] += ZERO
         for kind in TOKEN_KINDS:
-            amount = item["tokens"][kind]
+            amount = count(item["tokens"][kind])
             if amount is None:
                 for target in (group, totals):
                     target["missing_counts"][kind] += 1
@@ -157,6 +160,7 @@ def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None,
         "failure_rate": rate(failures, known_outcomes),
         "import_stats": stats or {},
         "duplicate_events": duplicate_count,
+        "rejected_fields": rejected_fields,
         "excluded_missing_timestamp": missing_timestamp,
     }
 
@@ -191,6 +195,7 @@ def render(report):
         ("Unattributed known USD", report["unattributed"]["total_usd"]),
         ("Undelivered known USD", report["undelivered_usd"]),
         ("Unpriced tokens", sum(report["unpriced_tokens"].values())),
+        ("Rejected fields", report["rejected_fields"]),
         ("Skipped input lines", sum(row["skipped_lines"] for row in stats)),
         ("Unreadable files", sum(row["unreadable_files"] for row in stats)),
         ("Duplicate events removed", report["duplicate_events"] + sum(row["duplicates"] for row in stats)),

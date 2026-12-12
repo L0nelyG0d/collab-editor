@@ -9,10 +9,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_write", "input_unknown_cache")
-MODEL = re.compile(r"(?:claude-(?:sonnet|opus|haiku)-[0-9]+(?:-[0-9]+)*"
-                   r"|claude-[0-9]+(?:-[0-9]+)*-(?:sonnet|opus|haiku)(?:-[0-9]{8})?"
-                   r"|gpt-[0-9]+(?:\.[0-9]+)*(?:-(?:mini|nano|codex|sol|astra|terra|luna|pro))?(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?"
-                   r"|o[134](?:-mini|-pro)?)")
+INVALID = "invalid"
+MODEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+IDENTIFIER = re.compile(r"(?:[0-9a-fA-F]{12,64}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})")
+BRANCH = re.compile(r"issue-([1-9][0-9]{0,10})-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
+OTHER_BRANCH = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}")
+SECRET_LIKE = re.compile(
+    r"[0-9]{12,}|(?:^|[._-])(?:sk|pk|gh[pousr]|github[-_]pat|xox[baprs]|"
+    r"bearer|secret|token|passwd|password|api[-_]key)(?:[._-]|$)"
+    r"|(?:^|[._-])(?:akia|asia)[a-z0-9]{16}(?:[._-]|$)", re.IGNORECASE,
+)
 ROLES = {"engineer", "qa", "reviewer", "orchestrator", "pm", "architect", "default", "worker"}
 FAILURES = {"timeout", "rate_limit", "overloaded", "cancelled", "api_error"}
 
@@ -22,7 +28,34 @@ def digest(*parts):
 
 
 def opaque(value):
+    accepted = validated_text(value, IDENTIFIER)
+    return digest(accepted) if accepted not in (None, INVALID) else accepted
+
+
+def opaque_identity(value):
     return digest(value) if isinstance(value, str) and value else None
+
+
+def validated_text(value, pattern):
+    if value is None:
+        return None
+    if isinstance(value, str) and pattern.fullmatch(value) and not SECRET_LIKE.search(value):
+        return value
+    return INVALID
+
+
+def issue_number(value):
+    branch = validated_text(value, OTHER_BRANCH)
+    if branch in (None, INVALID):
+        return branch
+    if branch.startswith("issue-"):
+        match = BRANCH.fullmatch(branch)
+        return int(match[1]) if match else INVALID
+    return None
+
+
+def numeric_field(value):
+    return INVALID if value is not None and count(value) is None else value
 
 
 def mapping(value):
@@ -45,18 +78,20 @@ def timestamp(value):
 
 
 def choice(value, options):
-    return value if isinstance(value, str) and value in options else None
+    if value is None:
+        return None
+    return value if isinstance(value, str) and value in options else INVALID
 
 
 def event(source, row, context, identity, usage):
-    branch = context.get("gitBranch")
-    match = re.fullmatch(r"issue-([1-9][0-9]*)-.+", branch) if isinstance(branch, str) else None
-    model = context.get("model")
-    when = timestamp(row.get("timestamp"))
+    raw_time = row.get("timestamp")
+    when = timestamp(raw_time)
+    if when is None and raw_time is not None:
+        when = INVALID
     session = opaque(context.get("sessionId"))
-    return {
+    fields = {
         "schema_version": 1,
-        "event_id": digest(source, session, identity),
+        "event_id": digest(source, opaque_identity(context.get("sessionId")), identity),
         "source": source,
         "session_id": session,
         "parent_id": opaque(context.get("parentId")),
@@ -64,14 +99,17 @@ def event(source, row, context, identity, usage):
         "timestamp": when,
         "agent_role": choice(context.get("agentRole"), ROLES),
         "provider": choice(context.get("provider"), {"anthropic", "openai", "azure", "bedrock", "vertex"}),
-        "model": model if isinstance(model, str) and MODEL.fullmatch(model) else None,
-        "tokens": {kind: count(amount) for kind, amount in zip(TOKEN_KINDS, (*usage, None))},
-        "issue": int(match[1]) if match else None,
-        "retry_index": count(context.get("retryIndex")),
+        "model": validated_text(context.get("model"), MODEL),
+        "tokens": {kind: numeric_field(amount) for kind, amount in zip(TOKEN_KINDS, (*usage, None))},
+        "issue": issue_number(context.get("gitBranch")),
+        "retry_index": numeric_field(context.get("retryIndex")),
         "retry_reason": choice(context.get("retryReason"), FAILURES),
         "outcome": choice(context.get("outcome"), {"success", "failure", "cancelled"}),
         "failure_category": choice(context.get("failureCategory"), FAILURES),
     }
+    fields["rejected_fields"] = sum(value == INVALID for value in fields.values())
+    fields["rejected_fields"] += sum(value == INVALID for value in fields["tokens"].values())
+    return fields
 
 
 def rows(path, stats):
@@ -92,7 +130,10 @@ def rows(path, stats):
 
 def read_events(path):
     with path.open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+        events = [json.loads(line) for line in handle if line.strip()]
+    if any(count(item.get("rejected_fields")) is None for item in events):
+        raise ValueError("events file predates strict validation; regenerate it at a new output path")
+    return events
 
 
 def import_cli(source, importer, pattern):
@@ -113,7 +154,7 @@ def import_cli(source, importer, pattern):
             if existing is not None:
                 stats["duplicates"] += 1
                 # Claude snapshots can repeat a message while its output is growing.
-                if (item["tokens"]["output"] or 0) < (existing["tokens"]["output"] or 0):
+                if (count(item["tokens"]["output"]) or 0) < (count(existing["tokens"]["output"]) or 0):
                     continue
             events[key] = item
 
