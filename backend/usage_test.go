@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -97,6 +99,73 @@ func TestStorageLimitCountsTheTrash(t *testing.T) {
 			// Deleting for good makes room.
 			c.expect("DELETE", "/api/documents/"+a+"?permanent=1", nil, 204)
 			c.saveVersion(b, "After", strings.Repeat("v", 500))
+		})
+	}
+}
+
+// A shared document's snapshot, log and versions each contribute their bytes
+// once, even when several rows join to the document or have equal sizes (#150).
+func TestStorageUsageCountsEachByteOnce(t *testing.T) {
+	t.Parallel()
+	const storageLimit = 1000
+	tests := []struct {
+		name  string
+		check func(t *testing.T, env *testEnv, s sharedDoc, used int)
+	}{
+		{"exact usage", func(t *testing.T, _ *testEnv, s sharedDoc, used int) {
+			if got := storedFor(t, s.ownerUser.ID); got != int64(used) {
+				t.Errorf("owner storage usage = %d bytes, want %d", got, used)
+			}
+		}},
+		{"live limit", func(t *testing.T, env *testEnv, s sharedDoc, used int) {
+			free := storageLimit - used
+			target := s.owner.createDoc("Live target")["id"].(string)
+			w, _, _ := env.join(s.owner, target)
+			w.send(updateFrame(1, strings.Repeat("u", free+1)))
+			w.expectClose(closeStorageFull)
+			if n, _ := storedUpdates(t, target); n != 0 {
+				t.Fatalf("over-limit write stored %d updates, want 0", n)
+			}
+			w, _, _ = env.join(s.owner, target)
+			w.write(1, strings.Repeat("u", free))
+		}},
+		{"REST limit", func(t *testing.T, _ *testEnv, s sharedDoc, used int) {
+			free := storageLimit - used
+			target := s.owner.createDoc("REST target")["id"].(string)
+			refusedForStorage(t, "version one byte over the owner's limit", s.owner.do("POST", "/api/documents/"+target+"/versions",
+				map[string]string{"name": "Too large", "state": b64(strings.Repeat("v", free+1))}))
+			s.owner.saveVersion(target, "Exactly full", strings.Repeat("v", free))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			env.srv.Limits.StoragePerUser = storageLimit
+			s := env.sharedDoc()
+
+			used := 0
+			for i, state := range []string{strings.Repeat("a", 100), strings.Repeat("b", 100), strings.Repeat("c", 70)} {
+				s.editor.saveVersion(s.id, fmt.Sprintf("Version %d", i+1), state)
+				used += len(state)
+			}
+
+			snapshot := []byte(strings.Repeat("s", 400))
+			updates := [][]byte{[]byte(strings.Repeat("u", 30)), []byte(strings.Repeat("v", 50)), []byte(strings.Repeat("w", 60))}
+			db, ctx := testDB(t), context.Background()
+			if _, err := db.Exec(ctx, "UPDATE documents SET snapshot = $2, snapshot_seq = 1, last_seq = $3 WHERE id = $1::uuid",
+				s.id, snapshot, 1+len(updates)); err != nil {
+				t.Fatal(err)
+			}
+			used += len(snapshot)
+			for i, data := range updates {
+				if _, err := db.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, $2, $3)",
+					s.id, i+2, data); err != nil {
+					t.Fatal(err)
+				}
+				used += len(data)
+			}
+			tt.check(t, env, s, used)
 		})
 	}
 }
