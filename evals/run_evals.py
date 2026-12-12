@@ -37,23 +37,30 @@ SHA_LOOKALIKES = str.maketrans({
 SHA_HEX = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
 LOOKALIKE_HEX = "".join(map(chr, SHA_LOOKALIKES))
 SHA = re.compile(rf"(?<!\w)(?:[0оο][xхχ])?([0-9a-f{LOOKALIKE_HEX}]{{7,40}})(?!\w)")
-TOKEN_FORMATS = (
+PROVIDER_TOKEN_FORMATS = (
     (r"\d{5,}:", r"[A-Za-z0-9_-]", "{20,}"),
     (r"AIza", r"[A-Za-z0-9_-]", "{35}"),
     (r"gh[pousr]_", r"[A-Za-z0-9]", "{20,}"),
     (r"(?:AKIA|ASIA)", r"[A-Z0-9]", "{16}"),
+)
+TOKEN_FORMATS = (
+    *PROVIDER_TOKEN_FORMATS,
     (r"(?:api[_ -]?key|bot[_ -]?token)[ \t]*[:=][ \t]*[\"']?", r"[A-Za-z0-9_./+=-]", "{16,}"),
 )
 SECRET = re.compile(r"\b(?:" + "|".join(prefix + chars + length for prefix, chars, length in TOKEN_FORMATS) + ")")
-# Permit punctuation that is outside this token's alphabet, as well as
-# line wraps. Horizontal spaces alone must not join ordinary prose.
+# Only provider-specific prefixes qualify for horizontal space joining.
+# A generic label like "api key:" can introduce ordinary prose.
 SPLIT_SECRETS = tuple(
     (
-        re.compile(rf"\b{prefix}({chars}+(?:(?:(?!{chars})(?:[^\w\s]|_))+{chars}+|[ \t]*\r?\n[ \t]*{chars}+)+)"),
+        re.compile(rf"\b{prefix}({chars}+(?:(?:{separator.format(chars=chars)}){chars}+)+)"),
         re.compile(chars),
         re.compile(chars + length),
     )
-    for prefix, chars, length in TOKEN_FORMATS
+    for formats, separator in (
+        (TOKEN_FORMATS, r"(?:(?!{chars})(?:[^\w\s]|_))+|[ \t]*\r?\n[ \t]*"),
+        (PROVIDER_TOKEN_FORMATS, r"[,;:]?[ \t]+"),
+    )
+    for prefix, chars, length in formats
 )
 MARKUP = re.compile(
     r"(?m)^\s*(?:#{1,6}\s|[-*+•>]\s|\d+[.)]\s|(?:---|\*\*\*)\s*$)|"
