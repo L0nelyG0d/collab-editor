@@ -10,7 +10,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_write", "input_unknown_cache")
 INVALID = "invalid"
-MODEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# Family patterns enumerate allowed suffixes instead of copying arbitrary model text.
+VERSION = r"[0-9]{1,2}(?:\.[0-9]{1,2}){0,2}"
+DATE = r"(?:20[0-9]{2}-[0-9]{2}-[0-9]{2}|20[0-9]{6})"
+MODEL_FAMILIES = tuple(map(re.compile, (
+    rf"claude-(?:opus|sonnet|haiku|fable|mythos)-{VERSION}(?:-[0-9]{{1,2}})?(?:-{DATE}|-latest)?",
+    rf"claude-{VERSION}(?:-[0-9]{{1,2}})?-(?:opus|sonnet|haiku|fable|mythos)(?:-{DATE}|-latest)?",
+    rf"gpt-{VERSION}(?:-(?:mini|nano|pro|turbo|sol|astra|terra|luna|codex(?:-spark|-max|-mini)?))?(?:-{DATE}|-latest)?",
+    rf"o[134](?:-(?:mini|pro))?(?:-{DATE}|-latest)?",
+    rf"gemini-{VERSION}-(?:flash(?:-lite)?|pro)(?:-(?:preview|latest|thinking|exp))?(?:-{DATE}|-[0-9]{{2}}-[0-9]{{2}})?",
+    rf"codex-(?:mini|{VERSION})(?:-{DATE}|-latest)?",
+)))
 IDENTIFIER = re.compile(r"(?:[0-9a-fA-F]{12,64}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})")
 BRANCH = re.compile(r"issue-([1-9][0-9]{0,10})-[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
 OTHER_BRANCH = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}")
@@ -40,6 +50,16 @@ def validated_text(value, pattern):
     if value is None:
         return None
     if isinstance(value, str) and pattern.fullmatch(value) and not SECRET_LIKE.search(value):
+        return value
+    return INVALID
+
+
+def model_name(value):
+    if value is None:
+        return None
+    if (isinstance(value, str) and len(value) <= 64
+            and all(len(part) <= 12 for part in value.split("-"))
+            and any(pattern.fullmatch(value) for pattern in MODEL_FAMILIES)):
         return value
     return INVALID
 
@@ -99,7 +119,7 @@ def event(source, row, context, identity, usage):
         "timestamp": when,
         "agent_role": choice(context.get("agentRole"), ROLES),
         "provider": choice(context.get("provider"), {"anthropic", "openai", "azure", "bedrock", "vertex"}),
-        "model": validated_text(context.get("model"), MODEL),
+        "model": model_name(context.get("model")),
         "tokens": {kind: numeric_field(amount) for kind, amount in zip(TOKEN_KINDS, (*usage, None))},
         "issue": issue_number(context.get("gitBranch")),
         "retry_index": numeric_field(context.get("retryIndex")),
@@ -131,8 +151,10 @@ def rows(path, stats):
 def read_events(path):
     with path.open(encoding="utf-8") as handle:
         events = [json.loads(line) for line in handle if line.strip()]
-    if any(count(item.get("rejected_fields")) is None for item in events):
-        raise ValueError("events file predates strict validation; regenerate it at a new output path")
+    if any(count(item.get("rejected_fields")) is None
+           or (item["model"] != INVALID and model_name(item["model"]) == INVALID)
+           for item in events):
+        raise ValueError("events file contains legacy metadata; regenerate it at a new output path")
     return events
 
 

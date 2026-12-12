@@ -29,10 +29,11 @@ cumulative counters, the importer uses the event sequence within that file.
 Raw paths and branch slugs are excluded. No attempt is inferred from a message
 or error string.
 
-Models are lowercase ASCII, 1 to 64 characters, start with an alphanumeric
-character and thereafter may use letters, digits, dots, underscores and
-hyphens. A run of 12 or more digits or a credential-shaped marker such as
-an API key or token prefix is rejected. Opaque output IDs must be bounded
+Models must match one of the explicit lowercase ASCII family patterns in
+events.py. Model IDs are at most 64 characters. Each dash-separated segment
+is at most 12 characters and must match a family-specific word, version or
+date. Unknown values become "invalid", and their usage remains unpriced.
+Opaque output IDs must be bounded
 hex or UUID strings before hashing. The raw identifiers used to derive an
 event deduplication hash never leave the importer. Role, provider, retry
 reason, outcome and failure category use fixed enums.

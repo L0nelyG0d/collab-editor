@@ -97,7 +97,7 @@ def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None,
         failures += item["outcome"] == "failure" or failure_category
         known_outcomes += item["outcome"] not in (None, INVALID) or failure_category
         group = groups[item["source"], item["provider"] or "unknown", item["model"] or "unknown"]
-        rates = pricing.get(item["model"], {})
+        rates = pricing.get(item["model"], {}) if item["model"] not in (None, INVALID) else {}
         if item["provider"] is not None and item["provider"] != rates.get("provider"):
             rates = {}
         model_cost[issue] += ZERO

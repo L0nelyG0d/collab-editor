@@ -96,17 +96,22 @@ total by a cent.
   respective denominators. Most session logs omit those fields and failures
   without usage may leave no importable model event. GitHub closure records
   establish delivery, not whether all its costs were captured.
-- Model IDs must be lowercase ASCII and match `[a-z0-9][a-z0-9._-]{0,63}`.
-  Runs of 12 or more digits and credential-like markers are rejected.
-  Session, parent and attempt IDs must be bounded hex or UUID strings
-  before hashing. Only a valid issue number is extracted from a branch.
-  Roles, providers, outcomes and retry/failure categories use fixed enums.
+- Model IDs must match a family in `MODEL_FAMILIES` in
+  `tools/finops-dashboard/events.py` and use at most 64 lowercase ASCII
+  characters. Each dash-separated segment is at most 12 characters and is a
+  recognized family word, version or date. Unknown IDs appear as "invalid"
+  and their tokens remain unpriced. To add support for a new family, add a
+  specific pattern that enumerates its permitted suffixes, add positive and
+  rejection test cases, and add an official dated price entry if available.
+- Session, parent and attempt IDs must be bounded hex or UUID strings before
+  hashing. Only a valid issue number is extracted from a branch. Roles,
+  providers, outcomes and retry/failure categories use fixed enums.
 - Missing fields remain null. Rejected fields become the literal "invalid"
   and contribute to the selected cohort's rejected-field count. Invalid
   issue attribution is treated as unattributed. Invalid token counts do
   not enter pricing. Missing counts remain separate from zero tokens.
-- If a prior local events file predates strict validation, generate a new
-  output file from both sources before reporting.
+- If a prior local events file contains metadata rejected by the current
+  allowlist, generate a new output file from both sources before reporting.
 
 ## Synthetic verification
 
