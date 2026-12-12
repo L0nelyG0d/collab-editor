@@ -116,6 +116,7 @@ func (s *Server) issueToken(userID int64) (string, error) {
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, value string, maxAge int) {
+	// nosemgrep: cookie-missing-secure -- Secure is CookieSecure, off only when APP_ENV=development
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.CookieSecure,

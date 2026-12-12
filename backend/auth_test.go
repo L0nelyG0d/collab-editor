@@ -282,6 +282,7 @@ func TestMeRejectsBadSessions(t *testing.T) {
 		{"no cookie", "", 401},
 		{"garbage", "not-a-jwt", 401},
 		{"other secret", sign(jwt.SigningMethodHS256, []byte("another-secret-0123456789abcdef0123"), valid), 401},
+		// nosemgrep: jwt-go-none-algorithm -- negative test: the alg-none token must be rejected with 401
 		{"alg none", sign(jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, valid), 401},
 		{"expired", sign(jwt.SigningMethodHS256, testSecret, jwt.RegisteredClaims{Subject: sub, ExpiresAt: jwt.NewNumericDate(now.Add(-time.Second))}), 401},
 		{"no expiry", sign(jwt.SigningMethodHS256, testSecret, jwt.RegisteredClaims{Subject: sub}), 401},
