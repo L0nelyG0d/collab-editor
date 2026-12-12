@@ -1,5 +1,5 @@
 import type { Editor } from '@tiptap/react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { BODY_FIELD } from '../editor/CollabEditor'
 import { editorBox, syncStatus } from '../test/editorSetup'
@@ -168,7 +168,9 @@ describe('offline', () => {
     expect(syncStatus()).toHaveTextContent('Offline, changes not saved yet')
 
     await user.click(screen.getByRole('button', { name: 'Log out' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Logging out would delete changes that are not saved to the server yet, in “Field notes”')
+    const warning = await screen.findByRole('alert')
+    expect(warning).toHaveTextContent('Logging out would delete changes that are not saved to the server yet, in these documents:')
+    expect(within(warning).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Field notes'])
     expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
     expect(await editorBox('Field notes')).toHaveTextContent('Offline only')
 
@@ -198,7 +200,9 @@ describe('offline', () => {
     if (online) d.goOnline()
     const { user } = d.load('/')
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
-    expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
+    const titles = await screen.findByRole('list', { name: 'Documents with unsaved changes' })
+    expect(within(titles).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Field notes'])
+    expect(screen.getByText(/not saved to the server yet/)).toBeInTheDocument()
     expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
 
     await user.click(screen.getByRole('button', { name: 'Delete them and log out' }))
@@ -254,7 +258,9 @@ describe('offline', () => {
 
     const { user } = d.load('/')
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
-    expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
+    const titles = await screen.findByRole('list', { name: 'Documents with unsaved changes' })
+    expect(within(titles).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Field notes'])
+    expect(screen.getByText(/not saved to the server yet/)).toBeInTheDocument()
     expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
   })
 
@@ -278,7 +284,9 @@ describe('offline', () => {
 
     const { user } = d.load('/')
     await user.click(await screen.findByRole('button', { name: 'Log out' }))
-    expect(await screen.findByText(/not saved to the server yet.*“Field notes”/)).toBeInTheDocument()
+    const titles = await screen.findByRole('list', { name: 'Documents with unsaved changes' })
+    expect(within(titles).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Field notes'])
+    expect(screen.getByText(/not saved to the server yet/)).toBeInTheDocument()
     expect(d.store.textOf(d.me.id, d.docId)).toContain('Offline only')
   })
 
