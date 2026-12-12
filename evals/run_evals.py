@@ -43,7 +43,8 @@ MARKUP = re.compile(
 PRIOR_RELEASE = r"(?:(?:the|a)\s+)?(?:previous|prior|last[ -]known[ -]good)\s+(?:release|revision|version)"
 ROLLBACK = re.compile(
     rf"\b(?:roll(?:ed|ing)?[ -]?back|revert(?:ed|ing)?|undo(?:ing)?|"
-    rf"(?:restore|redeploy|go\s+back\s+to|return\s+to|switch\s+back\s+to)\s+{PRIOR_RELEASE})\b",
+    rf"(?:restore|redeploy|go\s+back\s+to|return\s+to|switch\s+back\s+to)\s+{PRIOR_RELEASE}|"
+    rf"(?:choose|pick|select|find|identify)\s+{PRIOR_RELEASE}\s+to\s+(?:restore|redeploy))\b",
     re.IGNORECASE,
 )
 NEGATED = re.compile(
