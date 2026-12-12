@@ -414,6 +414,9 @@ func TestLogsHandlerPanicBeforeResponse(t *testing.T) {
 	if errRec["panic_type"] != "*errors.errorString" {
 		t.Errorf("panic_type = %v, want *errors.errorString", errRec["panic_type"])
 	}
+	if loc, _ := errRec["location"].(string); !strings.Contains(loc, "logging_test.go:") {
+		t.Errorf("location = %q, want the panicking line in logging_test.go", loc)
+	}
 }
 
 func TestLogsHandlerPanicAfterResponseStarted(t *testing.T) {

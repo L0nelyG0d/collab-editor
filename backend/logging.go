@@ -5,11 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -194,30 +199,96 @@ func routePattern(mux *http.ServeMux, r *http.Request) string {
 // logRequests gives every request its IDs and writes its completion record:
 // "http request", or "websocket session" (status 101) once the handler of an
 // upgraded connection returns at the end of the session.
+//
+// A handler panic is recovered here so that it is logged with the request's
+// IDs instead of as net/http's plain-text line: the completion record then
+// has status 500 and level ERROR, and a "handler panic" error record names
+// the panic's type and location, never its value. When nothing was sent yet
+// the client gets a 500; otherwise the connection is aborted, as net/http
+// does for any panic. http.ErrAbortHandler is re-panicked unchanged.
 func (s *Server) logRequests(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rl := newRequestLog(r, s.logger())
 		sw := &statusWriter{ResponseWriter: w, rl: rl}
 		r = r.WithContext(context.WithValue(r.Context(), requestLogKey{}, rl))
+		defer func() {
+			p := recover()
+			var repanic any
+			if p != nil {
+				repanic = recoverHandler(sw, r, p)
+			}
+			logCompletion(sw, r, routePattern(mux, r), p != nil, start)
+			if repanic != nil {
+				panic(repanic)
+			}
+		}()
 		next.ServeHTTP(sw, r)
-		status, msg, level := sw.status, "http request", slog.LevelInfo
-		if status == 0 {
-			status = http.StatusOK
-		}
-		if sw.hijacked {
-			msg = "websocket session"
-		}
-		if status >= 500 {
-			level = slog.LevelError
-		}
-		rl.logger().LogAttrs(r.Context(), level, msg,
-			slog.String("method", logMethod(r.Method)),
-			slog.String("route", routePattern(mux, r)),
-			slog.Int("status", status),
-			slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
-		)
 	})
+}
+
+// logCompletion writes the completion record of r.
+func logCompletion(sw *statusWriter, r *http.Request, route string, panicked bool, start time.Time) {
+	status, msg, level := sw.status, "http request", slog.LevelInfo
+	if status == 0 {
+		status = http.StatusOK
+	}
+	if panicked {
+		status = http.StatusInternalServerError
+	}
+	if sw.hijacked {
+		msg = "websocket session"
+	}
+	if status >= 500 {
+		level = slog.LevelError
+	}
+	sw.rl.logger().LogAttrs(r.Context(), level, msg,
+		slog.String("method", logMethod(r.Method)),
+		slog.String("route", route),
+		slog.Int("status", status),
+		slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
+	)
+}
+
+// recoverHandler handles the panic value p of the handler of r. It returns
+// what to re-panic with: p itself for http.ErrAbortHandler,
+// http.ErrAbortHandler when the response has started (net/http then aborts
+// the connection without logging), or nil once it has answered 500.
+func recoverHandler(sw *statusWriter, r *http.Request, p any) any {
+	if p == http.ErrAbortHandler { //nolint:errorlint // net/http compares the value itself
+		return p
+	}
+	sw.rl.logger().LogAttrs(r.Context(), slog.LevelError, "handler panic",
+		slog.String("panic_type", fmt.Sprintf("%T", p)),
+		slog.String("location", panicLocation()),
+	)
+	if sw.status != 0 || sw.hijacked {
+		return http.ErrAbortHandler
+	}
+	writeError(sw, http.StatusInternalServerError, "internal error")
+	return nil
+}
+
+// panicLocation returns "function file:line" of the code that panicked,
+// called while the panic is being recovered: the first frame below
+// runtime.gopanic that is not in the runtime (nil dereferences and index
+// errors pass through runtime helpers).
+func panicLocation() string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs)])
+	inPanic := false
+	for {
+		f, more := frames.Next()
+		switch {
+		case f.Function == "runtime.gopanic":
+			inPanic = true
+		case inPanic && !strings.HasPrefix(f.Function, "runtime."):
+			return f.Function + " " + filepath.Base(f.File) + ":" + strconv.Itoa(f.Line)
+		}
+		if !more {
+			return "unknown"
+		}
+	}
 }
 
 // logger returns s.Log, or the default logger when unset.
