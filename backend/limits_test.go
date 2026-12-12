@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestLimitsFromEnv(t *testing.T) {
@@ -393,32 +395,14 @@ func TestVersionSaveDuringTransfer(t *testing.T) {
 	addMember(t, id, nu.ID, roleEditor)
 	next.saveVersion(next.createDoc("Their own")["id"].(string), "Big", strings.Repeat("n", 600))
 
-	// A transfer to next is in progress: it holds the document's row lock,
-	// as transfer does.
-	ctx := context.Background()
-	tx, err := testDB(t).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
-	var pid int32
-	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, "SELECT 1 FROM documents WHERE id = $1::uuid FOR UPDATE", id); err != nil {
-		t.Fatal(err)
-	}
+	// A transfer to next is in progress.
+	tx, pid := holdTransfer(t, id)
 	saved := make(chan response, 1)
 	go func() {
 		saved <- next.do("POST", "/api/documents/"+id+"/versions", map[string]string{"name": "v", "state": b64(strings.Repeat("v", 500))})
 	}()
 	waitUntilBlockedBy(t, pid)
-	if _, err := tx.Exec(ctx, "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", id, nu.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	commitTransfer(t, tx, id, nu.ID)
 	// next stores 600 bytes already; 500 more do not fit.
 	expectLimit(t, <-saved, "storage")
 }
@@ -427,20 +411,198 @@ func TestVersionSaveDuringTransfer(t *testing.T) {
 // database session pid holds.
 func waitUntilBlockedBy(t *testing.T, pid int32) {
 	t.Helper()
+	waitUntilBlockedOr(t, pid, nil)
+}
+
+// waitUntilBlockedOr is waitUntilBlockedBy, but returns early with true and
+// the response when one arrives on early first. It polls on a connection of
+// its own, so it never waits for the shared pool.
+func waitUntilBlockedOr(t *testing.T, pid int32, early <-chan response) (response, bool) {
+	t.Helper()
+	conn := ownConn(t)
 	deadline := time.Now().Add(wsTimeout)
 	for time.Now().Before(deadline) {
 		var n int
-		err := testDB(t).QueryRow(context.Background(),
+		err := conn.QueryRow(context.Background(),
 			"SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", pid).Scan(&n)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if n > 0 {
-			return
+			return response{}, false
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case r := <-early:
+			return r, true
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	t.Fatalf("nothing waited for session %d", pid)
+	return response{}, false
+}
+
+// holdTransfer begins a transaction that holds document id's row lock, as
+// transfer does, and returns it with its database session's pid. It runs on
+// a connection of its own: tests that hold locks in parallel must not take
+// the shared pool's connections from the server they wait for.
+func holdTransfer(t *testing.T, id string) (pgx.Tx, int32) {
+	t.Helper()
+	conn := ownConn(t)
+	ctx := context.Background()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback(ctx) }) //nolint:errcheck // a no-op after Commit
+	var pid int32
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM documents WHERE id = $1::uuid FOR UPDATE", id); err != nil {
+		t.Fatal(err)
+	}
+	return tx, pid
+}
+
+// ownConn opens a connection to the test database, outside the shared pool,
+// that is closed when the test ends.
+func ownConn(t *testing.T) *pgx.Conn {
+	t.Helper()
+	testDB(t) // skips or fails without a database; applies the schema
+	conn, err := pgx.Connect(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) }) //nolint:errcheck // test teardown
+	return conn
+}
+
+// commitTransfer moves document id to owner to in tx and commits.
+func commitTransfer(t *testing.T, tx pgx.Tx, id string, to int64) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, "UPDATE documents SET owner_id = $2 WHERE id = $1::uuid", id, to); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// editorWith600 returns a document owned by a new user, with another new
+// user as its editor who stores 600 bytes elsewhere.
+func editorWith600(env *testEnv) (s sharedDoc, editor *client, eu userJSON) {
+	env.t.Helper()
+	s.owner, s.ownerUser = env.registered()
+	editor, eu = env.registered()
+	s.id = s.owner.createDoc("Shared")["id"].(string)
+	addMember(env.t, s.id, eu.ID, roleEditor)
+	editor.saveVersion(editor.createDoc("Their own")["id"].(string), "Big", strings.Repeat("n", 600))
+	return s, editor, eu
+}
+
+// storedFor is what userID stores in all, as the limit counts it.
+func storedFor(t *testing.T, userID int64) int64 {
+	t.Helper()
+	var documents int
+	var bytes int64
+	if err := testDB(t).QueryRow(context.Background(), usageSQL, userID).Scan(&documents, &bytes); err != nil {
+		t.Fatal(err)
+	}
+	return bytes
+}
+
+// A live update that waits behind a transfer is checked against the new
+// owner (#91): storeUpdate retries when the owner its UPDATE returns is not
+// the one it locked, and the new owner has no room.
+func TestUpdateDuringTransfer(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	s, next, nu := editorWith600(env)
+	w, _, _ := env.join(next, s.id)
+
+	tx, pid := holdTransfer(t, s.id)
+	w.send(updateFrame(1, strings.Repeat("u", 500)))
+	waitUntilBlockedBy(t, pid)
+	commitTransfer(t, tx, s.id, nu.ID)
+
+	if ackedOrFull(w) {
+		t.Errorf("an update of 500 bytes was stored for a new owner who stores 600 of 1000")
+	}
+	if n, _ := storedUpdates(t, s.id); n != 0 {
+		t.Errorf("%d updates stored, want 0", n)
+	}
+	if got := storedFor(t, nu.ID); got != 600 {
+		t.Errorf("the new owner stores %d bytes, want 600", got)
+	}
+}
+
+// A COMPACT that waits behind a transfer stores nothing (#91): it writes only
+// while the document has the owner whose storage it checked, and its
+// snapshot does not fit the new owner.
+func TestCompactDuringTransfer(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	env.srv.hub.compactAfter = 1
+	s, next, nu := editorWith600(env)
+	w, _, _ := env.join(next, s.id)
+	w.write(1, "a")
+	w.write(2, "b")
+	w.expectCompactRequest(2)
+
+	tx, pid := holdTransfer(t, s.id)
+	w.send(compactFrame(2, strings.Repeat("s", 500)))
+	waitUntilBlockedBy(t, pid)
+	commitTransfer(t, tx, s.id, nu.ID)
+	w.send(updateFrame(3, "c")) // the room handles it after the COMPACT
+	if !ackedOrFull(w) {
+		t.Errorf("an update of 1 byte after the COMPACT was refused: the new owner is full")
+	}
+
+	if d := loadStored(t, s.id); d.snapshotSeq != 0 || d.snapshot != "" || d.rows != "1:a 2:b 3:c " {
+		t.Errorf("after the COMPACT: snapshot of %d bytes at seq %d, rows %q; want none and all rows", len(d.snapshot), d.snapshotSeq, d.rows)
+	}
+	if got := storedFor(t, nu.ID); got > 1000 {
+		t.Errorf("the new owner stores %d of 1000 bytes", got)
+	}
+}
+
+// A copy waits for an update in progress to its source before it measures
+// the source (#91), so it cannot copy rows that commit after its size check
+// and pass the caller's limit. (Without the FOR SHARE lock the copy does not
+// wait; the size check and the INSERT ... SELECT then see different rows
+// whenever an update commits between them.)
+func TestCopyWhileSourceGrows(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	s, caller, cu := editorWith600(env)
+
+	// An update of 500 bytes to the source is in progress, written as
+	// storeUpdate writes one: it holds the source's row.
+	tx, pid := holdTransfer(t, s.id)
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, "UPDATE documents SET last_seq = last_seq + 1 WHERE id = $1::uuid", s.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, 1, $2)", s.id, []byte(strings.Repeat("u", 500))); err != nil {
+		t.Fatal(err)
+	}
+	copied := make(chan response, 1)
+	go func() { copied <- caller.do("POST", "/api/documents/"+s.id+"/duplicate", nil) }()
+	if r, done := waitUntilBlockedOr(t, pid, copied); done {
+		t.Fatalf("the copy did not wait for the update in progress: %d %s", r.Code, r.Raw)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	refusedForStorage(t, "copy of a source that grew to 500 bytes", <-copied)
+	if got := storedFor(t, cu.ID); got != 600 {
+		t.Errorf("the caller stores %d of 1000 bytes, want 600", got)
+	}
 }
 
 // A COMPACT replaces only the snapshot and the rows up to its seq, so its
