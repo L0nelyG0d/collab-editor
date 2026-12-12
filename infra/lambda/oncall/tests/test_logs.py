@@ -91,7 +91,7 @@ def loki_opener(body=LOKI_BODY, error=None, calls=None):
 class AppLogsTest(unittest.TestCase):
     def test_success_reads_a_bounded_window_and_keeps_only_selected_fields(self):
         ssm, calls = FakeSSM(), []
-        found = evidence.collect(ALARM_TIME, CONFIG, cloudwatch=None, opener=loki_opener(calls=calls), ssm=ssm)
+        found = evidence.collect(ALARM_TIME, CONFIG, cloudwatch=None, loki_opener=loki_opener(calls=calls), ssm=ssm)
 
         self.assertEqual(ssm.calls, [{"Name": PARAMETER, "WithDecryption": True}])
         [(request, timeout)] = calls
@@ -124,7 +124,7 @@ class AppLogsTest(unittest.TestCase):
         many = {"status": "success", "data": {"resultType": "streams", "result": [
             {"stream": {}, "values": [[str(i), line(level="ERROR", route=f"GET /r{i}", status=500, trace_id=f"{i:032x}")]
                                       for i in range(evidence.LOG_LIMIT + 50)]}]}}
-        found = evidence.collect(ALARM_TIME, CONFIG, opener=loki_opener(many), ssm=FakeSSM())
+        found = evidence.collect(ALARM_TIME, CONFIG, loki_opener=loki_opener(many), ssm=FakeSSM())
         self.assertEqual(found.logs["error_records"], evidence.LOG_LIMIT)
         self.assertTrue(found.logs["truncated"])
         self.assertLessEqual(len(found.logs["by_route_status"]), 6)
@@ -132,7 +132,7 @@ class AppLogsTest(unittest.TestCase):
 
     def test_http_error_leaves_a_short_note_and_the_rest_of_the_evidence(self):
         error = urllib.error.HTTPError(CONFIG["loki_url"], 401, "Unauthorized", {}, io.BytesIO(b"{}"))
-        found = evidence.collect(ALARM_TIME, CONFIG, opener=loki_opener(error=error), ssm=FakeSSM())
+        found = evidence.collect(ALARM_TIME, CONFIG, loki_opener=loki_opener(error=error), ssm=FakeSSM())
         self.assertIsNone(found.logs)
         self.assertEqual(found.logs_note, "Loki HTTP 401")
         text = diagnose.format_packet(diagnose.findings("x", ALARM_TIME, found), found, None)
@@ -140,13 +140,13 @@ class AppLogsTest(unittest.TestCase):
         self.assertNotIn(LOKI_TOKEN, text)
 
     def test_timeout_leaves_a_short_note(self):
-        found = evidence.collect(ALARM_TIME, CONFIG, opener=loki_opener(error=TimeoutError("timed out")), ssm=FakeSSM())
+        found = evidence.collect(ALARM_TIME, CONFIG, loki_opener=loki_opener(error=TimeoutError("timed out")), ssm=FakeSSM())
         self.assertIsNone(found.logs)
         self.assertEqual(found.logs_note, "timeout")
 
     def test_unset_config_queries_nothing(self):
         ssm, calls = FakeSSM(), []
-        found = evidence.collect(ALARM_TIME, {}, cloudwatch=FakeCloudWatchStub(), opener=loki_opener(calls=calls), ssm=ssm)
+        found = evidence.collect(ALARM_TIME, {}, cloudwatch=FakeCloudWatchStub(), loki_opener=loki_opener(calls=calls), ssm=ssm)
         self.assertEqual((ssm.calls, calls), ([], []))
         self.assertEqual(found.logs_note, "not configured")
         self.assertFalse([e for e in found.errors if e.startswith("logs")], "unset logs are a note, not an error")
@@ -156,20 +156,33 @@ class AppLogsTest(unittest.TestCase):
                           (FakeSSM(value=""), "token missing"),
                           (FakeSSM(value="glc_abc\r\nX-Injected: 1"), "token malformed")):
             calls = []
-            found = evidence.collect(ALARM_TIME, CONFIG, opener=loki_opener(calls=calls), ssm=ssm)
+            found = evidence.collect(ALARM_TIME, CONFIG, loki_opener=loki_opener(calls=calls), ssm=ssm)
             self.assertEqual((found.logs, found.logs_note, calls), (None, note, []))
 
     def test_a_pasted_push_url_queries_the_same_base(self):
         calls = []
         evidence.collect(ALARM_TIME, dict(CONFIG, loki_url=CONFIG["loki_url"] + "/loki/api/v1/push"),
-                         opener=loki_opener(calls=calls), ssm=FakeSSM())
+                         loki_opener=loki_opener(calls=calls), ssm=FakeSSM())
         self.assertTrue(calls[0][0].full_url.startswith("https://logs-prod-004.grafana.net/loki/api/v1/query_range?"))
 
     def test_non_https_url_is_refused(self):
         calls = []
-        found = evidence.collect(ALARM_TIME, dict(CONFIG, loki_url="http://logs.example"), opener=loki_opener(calls=calls), ssm=FakeSSM())
+        found = evidence.collect(ALARM_TIME, dict(CONFIG, loki_url="http://logs.example"), loki_opener=loki_opener(calls=calls), ssm=FakeSSM())
         self.assertEqual((found.logs_note, calls), ("not configured", []))
 
+
+    def test_a_custom_github_opener_never_carries_the_loki_request(self):
+        github_calls, loki_calls = [], []
+
+        def github(request, timeout):
+            github_calls.append(request.full_url)
+            raise urllib.error.URLError("offline")
+
+        evidence.collect(ALARM_TIME, dict(CONFIG, github_repo="o/r"), opener=github,
+                         loki_opener=loki_opener(calls=loki_calls), ssm=FakeSSM())
+        self.assertEqual(len(loki_calls), 1)
+        self.assertTrue(github_calls)
+        self.assertFalse([url for url in github_calls if "/loki/" in url])
 
 class HandlerWithoutLogsTest(unittest.TestCase):
     def test_paging_still_goes_out_with_a_logs_unavailable_note(self):

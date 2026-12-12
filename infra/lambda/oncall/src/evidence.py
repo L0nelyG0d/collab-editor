@@ -66,14 +66,17 @@ class Evidence:
         }
 
 
-def collect(alarm_time: datetime, config: dict, *, cloudwatch=None, opener=urllib.request.urlopen, ssm=None) -> Evidence:
+def collect(alarm_time: datetime, config: dict, *, cloudwatch=None, opener=urllib.request.urlopen, ssm=None,
+            loki_opener=None) -> Evidence:
+    """`opener` serves GitHub only. Loki carries the Grafana token, so it always goes through its own
+    redirect-refusing, deadline-bound transport unless a test passes `loki_opener` explicitly."""
     evidence = Evidence()
     try:
         evidence.metrics = alb_metrics(alarm_time, config, cloudwatch)
     except Exception as error:  # noqa: BLE001 - evidence is best effort
         evidence.errors.append(f"metrics: {type(error).__name__}")
     try:
-        evidence.logs = app_logs(alarm_time, config, ssm, opener)
+        evidence.logs = app_logs(alarm_time, config, ssm, loki_opener)
     except LogsUnavailable as error:
         evidence.logs_note = str(error)
     except Exception as error:  # noqa: BLE001
@@ -136,7 +139,7 @@ class LogsUnavailable(Exception):
     """App logs are not configured or the token cannot be used; the message is safe to show."""
 
 
-def app_logs(alarm_time: datetime, config: dict, ssm, opener) -> dict:
+def app_logs(alarm_time: datetime, config: dict, ssm, loki_opener=None) -> dict:
     """Counts of error-level app log records around the alarm, by route and status, plus a few trace IDs.
 
     Only these selected fields leave this function: raw log lines may hold error texts and are
@@ -170,7 +173,7 @@ def app_logs(alarm_time: datetime, config: dict, ssm, opener) -> dict:
         f"{url.split('/loki/', 1)[0].rstrip('/')}/loki/api/v1/query_range?{query}",
         headers={"Authorization": f"Basic {auth}", "User-Agent": "collab-editor-oncall"},
     )
-    data = json.loads(loki_get(request, opener=None if opener is urllib.request.urlopen else opener))
+    data = json.loads(loki_get(request, opener=loki_opener))
     lines = [value[1] for stream in data["data"]["result"] for value in stream.get("values", [])]
     return summarize_log_lines(lines[:LOG_LIMIT], truncated=len(lines) >= LOG_LIMIT)
 
@@ -281,9 +284,10 @@ def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: i
     worker.start()
     try:
         worker.join(max(deadline - time.monotonic(), 0))
+        timed_out = worker.is_alive()  # checked before the shutdown, which makes the worker fail and exit
     finally:
         sockets.close()  # ends a worker still blocked on the network; frees the dups either way
-    if worker.is_alive():
+    if timed_out:
         raise TimeoutError("Loki deadline")
     if "error" in outcome:
         raise outcome["error"]
@@ -291,34 +295,14 @@ def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: i
 
 
 def _loki_read(request, open_url, deadline: float, budget: float, max_bytes: int) -> bytes:
+    # A read that outlasts the deadline is cut off by the socket shutdown in loki_get (#137).
     with open_url(request, timeout=budget) as response:
-        read1 = getattr(response, "read1", None)
-        if read1 is None:  # a test double without a socket
-            body = response.read(max_bytes + 1)
-        else:
-            chunks, size = [], 0
-            while size <= max_bytes:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("Loki deadline")
-                _set_read_timeout(response, remaining)  # one read can never outlast the deadline
-                chunk = read1(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                size += len(chunk)
-            body = b"".join(chunks)
+        body = response.read(max_bytes + 1)
     if len(body) > max_bytes:
         raise LogsUnavailable("response too large")
     if time.monotonic() > deadline:
         raise TimeoutError("Loki deadline")
     return body
-
-
-def _set_read_timeout(response, seconds: float) -> None:
-    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
-    if sock is not None:
-        sock.settimeout(max(seconds, 0.001))
 
 
 def summarize_log_lines(lines: list, *, truncated: bool) -> dict:
