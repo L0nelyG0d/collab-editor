@@ -77,6 +77,8 @@ TestLinkAccessSockets
 TestLinkVisitorJoiningAsMember
 TestAccessRequests
 TestTransferOwnership
+TestTransferUsesRecipientUsage
+TestTransferIncludesSavedVersionsInSize
 TestMembersShowWhoAddedThemAndWhen
 TestSearchDocuments
 TestDuplicateDocument

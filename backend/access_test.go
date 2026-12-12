@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -204,6 +205,63 @@ func TestAccessRequests(t *testing.T) {
 	if r := s.owner.do("GET", base, nil); len(r.Body["requests"].([]any)) != 0 {
 		t.Fatalf("requests left: %s", r.Raw)
 	}
+}
+
+func TestTransferUsesRecipientUsage(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []string{"document count", "storage bytes"} {
+		t.Run(limit, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			env.srv.Limits.DocumentsPerUser = 2
+			env.srv.Limits.StoragePerUser = 1000
+			s := env.sharedDoc()
+			own := s.editor.createDoc("Recipient document")["id"].(string)
+			switch limit {
+			case "document count":
+				// The sender owns one document; only the recipient is at two.
+				s.editor.createDoc("Second recipient document")
+			case "storage bytes":
+				// Charging the sender would use 400 + 400 bytes. The recipient
+				// would instead use 700 + 400 bytes.
+				sender, _, _ := env.join(s.owner, s.id)
+				sender.write(1, strings.Repeat("a", 400))
+				recipient, _, _ := env.join(s.editor, own)
+				recipient.write(1, strings.Repeat("b", 700))
+			}
+
+			name := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+			path := "/api/documents/" + s.id
+			expectLimit(t, s.owner.do("POST", path+"/transfer", map[string]string{"username": name}), "new owner has no room")
+			s.owner.expectBody("GET", path, nil, http.StatusOK, map[string]any{"role": roleOwner})
+		})
+	}
+}
+
+func TestTransferIncludesSavedVersionsInSize(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.DocumentsPerUser = 2
+	env.srv.Limits.StoragePerUser = 1000
+	s := env.sharedDoc()
+
+	sender, _, _ := env.join(s.owner, s.id)
+	sender.write(1, "a")
+	version := s.owner.saveVersion(s.id, "Saved state", strings.Repeat("v", 400))
+	own := s.editor.createDoc("Recipient document")["id"].(string)
+	recipient, _, _ := env.join(s.editor, own)
+	recipient.write(1, strings.Repeat("b", 700))
+
+	// The recipient has room for the 1 live byte, but not the 400-byte version.
+	name := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+	path := "/api/documents/" + s.id
+	body := map[string]string{"username": name}
+	expectLimit(t, s.owner.do("POST", path+"/transfer", body), "new owner has no room")
+	s.owner.expectBody("GET", path, nil, http.StatusOK, map[string]any{"role": roleOwner})
+
+	// Removing only the version makes the same transfer succeed.
+	s.owner.expect("DELETE", versionPath(s.id, version), nil, http.StatusNoContent)
+	s.owner.expectBody("POST", path+"/transfer", body, http.StatusOK, map[string]any{"owner": name})
 }
 
 func TestTransferOwnership(t *testing.T) {
