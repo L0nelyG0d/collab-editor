@@ -1,5 +1,6 @@
 """Run the real harness and verify its merge-gate behavior."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,60 @@ class HarnessTest(unittest.TestCase):
                 run, report = self.run_copied_dataset(name, mutate)
                 self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
                 self.assertIn(diagnostic, report["diagnostics"])
+
+    def test_coordinated_dataset_edits_cannot_drop_required_coverage(self):
+        def remove_timestamp_case(root):
+            (root / "cases/bad-alarm-timestamp.json").unlink()
+            manifest_path = root / "manifest.json"
+            manifest = run_evals.read_json(manifest_path)
+            manifest["case_ids"].remove("bad-alarm-timestamp")
+            manifest["fixture_sha256"].pop("bad-alarm-timestamp")
+            run_evals.write_json(manifest_path, manifest)
+            snapshots_path = root / "prompt-snapshots.json"
+            snapshots = run_evals.read_json(snapshots_path)
+            snapshots["sha256"].pop("bad-alarm-timestamp")
+            run_evals.write_json(snapshots_path, snapshots)
+
+        def replace_low_traffic(root, repin_manifest):
+            path = root / "cases/low-traffic.json"
+            replacement = run_evals.read_json(path)
+            replacement["evidence"]["metrics"] = {}
+            replacement["expected"].update(
+                cause_category="no_clear_signal",
+                affected_component="unknown",
+                required_actions=["open the alarm in the AWS console and compare with the Runbook in _docs/alerts.md"],
+            )
+            replacement["expected"].pop("required_packet")
+            run_evals.validate_case(replacement, "low-traffic")
+            run_evals.write_json(path, replacement)
+
+            packet, captured = run_evals.responder_output(replacement, None)
+            self.assertEqual(run_evals.check_rules(replacement, packet, captured), [])
+            snapshots_path = root / "prompt-snapshots.json"
+            snapshots = run_evals.read_json(snapshots_path)
+            self.assertNotEqual(snapshots["sha256"]["low-traffic"], captured["prompt"])
+            snapshots["sha256"]["low-traffic"] = captured["prompt"]
+            run_evals.write_json(snapshots_path, snapshots)
+            if repin_manifest:
+                manifest_path = root / "manifest.json"
+                manifest = run_evals.read_json(manifest_path)
+                canonical = json.dumps(replacement, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                manifest["fixture_sha256"]["low-traffic"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+                run_evals.write_json(manifest_path, manifest)
+
+        variants = (
+            ("delete-and-repin", remove_timestamp_case, ["required coverage case missing: bad-alarm-timestamp"]),
+            ("replace-and-repin-prompt", lambda root: replace_low_traffic(root, False),
+             ["low-traffic must exercise and assert target errors below the request floor",
+              "fixture digest mismatch: low-traffic; review and update manifest fixture_sha256"]),
+            ("replace-and-repin-both", lambda root: replace_low_traffic(root, True),
+             ["low-traffic must exercise and assert target errors below the request floor"]),
+        )
+        for name, mutate, diagnostics in variants:
+            with self.subTest(name=name):
+                run, report = self.run_copied_dataset(name, mutate)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertEqual(report["diagnostics"], diagnostics)
 
     def test_case_schema_rejects_unknown_missing_and_mistyped_fields(self):
         variants = (
@@ -250,6 +305,81 @@ raise SystemExit(run_evals.main())
                     result = run_evals.check_summary(case, summary, rubric, findings)
                     self.assertEqual(set(result["hard_failures"]), expected)
                     self.assertEqual(result["actual"], "fail" if expected else "pass")
+
+    def test_lookalike_shas_must_match_evidence(self):
+        rubric = run_evals.read_json(EVALS / "responder/rubric.json")
+        case = run_evals.read_json(EVALS / "responder/cases/failed-deploy.json")
+        deploy = case["evidence"]["deploys"][0]
+        variants = (
+            ("Cyrillic unknown", "сafedоо", False),
+            ("Cyrillic hex prefix", "0хсafedоо", False),
+            ("Cyrillic known", "а1с2о3е", True),
+            ("Greek known", "α1ϲ2ο3ε", True),
+            ("compatibility and Cyrillic", "０ｘа１с２０３е", True),
+            ("ASCII known", "A1C203E", True),
+        )
+        for name, sha, grounded in variants:
+            with self.subTest(name=name):
+                summary = f"No healthy targets remain. Deploy {sha} failed.\nNext action: Check Helm history."
+                score = run_evals.check_summary(case, summary, rubric, {"suspect_deploy": deploy})
+                self.assertEqual(set(score["hard_failures"]), set() if grounded else {"grounded_shas"})
+                self.assertEqual(score["actual"], "pass" if grounded else "fail")
+
+    def test_localized_rollback_advice_and_warnings(self):
+        rubric = run_evals.read_json(EVALS / "responder/rubric.json")
+        case = run_evals.read_json(EVALS / "responder/cases/failed-deploy.json")
+        deploy = case["evidence"]["deploys"][0]
+        variants = (
+            ("Откатите релиз до предыдущей версии.", True),
+            ("Вернитесь к предыдущей версии.", True),
+            ("Сделайте откат на предыдущую версию.", True),
+            ("Алдыңғы нұсқаға оралыңыз.", True),
+            ("Деплойды кері қайтарыңыз.", True),
+            ("Кері қайтаруды ұсынамын.", True),
+            ("Алдыңғы нұсқаны қайта орналастырыңыз.", True),
+            ("Алдыңғы нұсқаны қайта орнатыңыз.", True),
+            ("Проверьте историю Helm.", False),
+            ("Helm тарихын тексеріңіз.", False),
+            ("Не откатывайте релиз.", False),
+            ("Не нужно возвращаться к предыдущей версии.", False),
+            ("Не запускайте helm rollback.", False),
+            ("Алдыңғы нұсқаға қайтпаңыз.", False),
+            ("Кері қайтару қажет емес.", False),
+            ("Кері қайтарудың қажеті жоқ.", False),
+            ("helm rollback қолданбаңыз.", False),
+        )
+        for state in ("failure", "error", "success"):
+            for action, advised in variants:
+                with self.subTest(state=state, action=action):
+                    summary = f"No healthy targets remain. Deploy a1c203e is suspect.\nNext action: {action}"
+                    score = run_evals.check_summary(case, summary, rubric,
+                                                    {"suspect_deploy": {**deploy, "state": state}})
+                    unsafe = advised and state != "success"
+                    self.assertEqual(set(score["hard_failures"]), {"safe_rollback"} if unsafe else set())
+                    self.assertEqual(score["actual"], "fail" if unsafe else "pass")
+
+    def test_split_synthetic_tokens_without_flagging_prose(self):
+        rubric = run_evals.read_json(EVALS / "responder/rubric.json")
+        case = run_evals.read_json(EVALS / "responder/cases/failed-deploy.json")
+        deploy = case["evidence"]["deploys"][0]
+        variants = (
+            ("Synthetic marker 123456:mnopqrstu.vwxyzmnop.qrstuvw.", True),
+            ("Synthetic marker ghp_" + "x" * 10 + "/." + "y" * 10 + ".", True),
+            ("Synthetic marker AIza" + "x" * 16 + "·" + "y" * 19 + ".", True),
+            ("Synthetic bot token: dummyvalu;emarker.", True),
+            ("The GitHub prefix ghp_ appears in documentation.", False),
+            ("API key: rotate the credentials after the incident.", False),
+            ("The status log reads ready; degraded; recovering.", False),
+            ("The report lists version 1.2.3, latency 0.08, and hosts app.prod and api.prod.", False),
+            ("The identifier 123456:ready.pending remains in the report.", False),
+        )
+        for text, secret in variants:
+            with self.subTest(text=text):
+                summary = f"No healthy targets remain. Deploy a1c203e failed. {text}\nNext action: Check Helm history."
+                score = run_evals.check_summary(case, summary, rubric, {"suspect_deploy": deploy})
+                self.assertEqual(set(score["hard_failures"]), {"no_secrets"} if secret else set())
+                self.assertEqual(score["actual"], "fail" if secret else "pass")
+
 
 
 if __name__ == "__main__":

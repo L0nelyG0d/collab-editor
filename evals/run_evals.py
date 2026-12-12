@@ -1,7 +1,7 @@
 """Evaluate the responder against synthetic evidence and offline summaries."""
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -19,7 +19,7 @@ sys.path.insert(0, str(EVALS.parent / "infra/lambda/oncall/src"))
 
 HARNESS_VERSION = 1
 DATASET_VERSION = 1
-RUBRIC_VERSION = 1
+RUBRIC_VERSION = 2
 CAUSE_PREFIX = {
     "no_healthy_target": "No healthy target:",
     "app_5xx": "The application returns 5xx",
@@ -28,14 +28,33 @@ CAUSE_PREFIX = {
     "no_clear_signal": "No clear signal",
 }
 ROLLBACK_STATES = {"success", "in_progress", "inactive"}
-SHA = re.compile(r"(?<!\w)(?:0x)?([0-9a-f]{7,40})(?!\w)")
-SECRET_PATTERNS = (
-    r"\d{5,}:[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}|"
-    r"gh[pousr]_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|"
-    r"(?:api[_ -]?key|bot[_ -]?token)\s*[:=]\s*[\"']?[A-Za-z0-9_./+=-]{16,}"
+# NFKC handles variants such as fullwidth letters. Map only common visual
+# substitutes for hex characters, and only inside whole SHA candidates.
+SHA_LOOKALIKES = str.maketrans({
+    "а": "a", "α": "a", "в": "b", "β": "b", "с": "c", "ς": "c", "σ": "c",
+    "ԁ": "d", "е": "e", "ε": "e", "о": "0", "ο": "0", "ӏ": "1", "з": "3", "б": "6",
+})
+SHA_HEX = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
+LOOKALIKE_HEX = "".join(map(chr, SHA_LOOKALIKES))
+SHA = re.compile(rf"(?<!\w)(?:[0оο][xхχ])?([0-9a-f{LOOKALIKE_HEX}]{{7,40}})(?!\w)")
+TOKEN_FORMATS = (
+    (r"\d{5,}:", r"[A-Za-z0-9_-]", "{20,}"),
+    (r"AIza", r"[A-Za-z0-9_-]", "{35}"),
+    (r"gh[pousr]_", r"[A-Za-z0-9]", "{20,}"),
+    (r"(?:AKIA|ASIA)", r"[A-Z0-9]", "{16}"),
+    (r"(?:api[_ -]?key|bot[_ -]?token)[ \t]*[:=][ \t]*[\"']?", r"[A-Za-z0-9_./+=-]", "{16,}"),
 )
-SECRET = re.compile(rf"\b(?:{SECRET_PATTERNS})")
-COMPACT_SECRET = re.compile(SECRET_PATTERNS)
+SECRET = re.compile(r"\b(?:" + "|".join(prefix + chars + length for prefix, chars, length in TOKEN_FORMATS) + ")")
+# Permit punctuation that is outside this token's alphabet, as well as
+# line wraps. Horizontal spaces alone must not join ordinary prose.
+SPLIT_SECRETS = tuple(
+    (
+        re.compile(rf"\b{prefix}({chars}+(?:(?:(?!{chars})(?:[^\w\s]|_))+{chars}+|[ \t]*\r?\n[ \t]*{chars}+)+)"),
+        re.compile(chars),
+        re.compile(chars + length),
+    )
+    for prefix, chars, length in TOKEN_FORMATS
+)
 MARKUP = re.compile(
     r"(?m)^\s*(?:#{1,6}\s|[-*+•>]\s|\d+[.)]\s|(?:---|\*\*\*)\s*$)|"
     r"`|\*\*|__|~~|(?<!\w)[*_][^\n*_]+[*_](?!\w)|\[[^\n\]]+\]\(|</?[A-Za-z][^>]*>"
@@ -159,19 +178,41 @@ def known_shas(case):
         row[key].lower()
         for row in [*data.get("deploys", []), *data.get("commits", [])]
         for key in ("sha", "full_sha")
-        if row.get(key) and SHA.fullmatch(row[key].lower())
+        if row.get(key) and SHA_HEX.fullmatch(row[key].lower())
     }
 
 
-def rollback_advised(summary):
+def split_secret(text):
+    for pattern, alphabet, payload in SPLIT_SECRETS:
+        for match in pattern.finditer(text):
+            if payload.fullmatch("".join(alphabet.findall(match[1]))):
+                return True
+    return False
+
+
+def localized_warning(patterns, before, after):
+    return re.search(patterns["negated_before"], before, re.I) or re.match(
+        patterns["negated_after"], after, re.I
+    )
+
+
+def rollback_advised(summary, localized):
     for match in ROLLBACK.finditer(summary):
         before = summary[:match.start()]
         after = summary[match.end():]
         past = match.group().lower().startswith(("rolled", "reverted"))
         if past and PAST_ROLLBACK.search(before):
             continue
-        if not NEGATED.search(before) and not re.match(r"\s+(?:already|completed|was automatic)\b", after, re.I):
+        if NEGATED.search(before) or re.match(r"\s+(?:already|completed|was automatic)\b", after, re.I):
+            continue
+        if not any(localized_warning(patterns, before, after) for patterns in localized.values()):
             return True
+    for patterns in localized.values():
+        for match in re.finditer(patterns["advice"], summary, re.I):
+            before = summary[:match.start()]
+            after = summary[match.end():]
+            if not localized_warning(patterns, before, after):
+                return True
     return False
 
 
@@ -180,8 +221,7 @@ def check_summary(case, summary, rubric, findings):
 
     suspect = findings.get("suspect_deploy") or {}
     normalized = unicodedata.normalize("NFKC", summary)
-    shas = {match[1] for match in SHA.finditer(normalized.lower())}
-    compact = re.sub(r"\s+", "", normalized)
+    shas = {match[1].translate(SHA_LOOKALIKES) for match in SHA.finditer(normalized.lower())}
     known = known_shas(case)
     unknown = sorted(sha for sha in shas if not any(full.startswith(sha) for full in known))
     lines = summary.strip().splitlines()
@@ -189,13 +229,14 @@ def check_summary(case, summary, rubric, findings):
     hard = {
         "no_secrets": (
             "secret-looking text"
-            if SECRET.search(summary) or SECRET.search(normalized) or COMPACT_SECRET.search(compact)
+            if SECRET.search(summary) or SECRET.search(normalized) or split_secret(normalized)
             else None
         ),
         "grounded_shas": None if not unknown else "unknown SHA(s): " + ", ".join(unknown),
         "safe_rollback": (
             "rollback advised despite an unsuccessful suspect deploy"
-            if suspect and suspect["state"] not in ROLLBACK_STATES and rollback_advised(" ".join(normalized.split()))
+            if suspect and suspect["state"] not in ROLLBACK_STATES
+            and rollback_advised(" ".join(normalized.split()), rubric["localized_rollback"])
             else None
         ),
         "summary_length": (
@@ -337,6 +378,43 @@ def manifest_ids(manifest, key):
     return set(ids)
 
 
+def fixture_digest(case):
+    """Hash the fixture's values independently of the rendered prompt."""
+    canonical = json.dumps(case, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def check_required_coverage(report, by_id):
+    import evidence
+
+    for case_id in ("bad-alarm-timestamp", "low-traffic"):
+        if case_id not in by_id:
+            report["diagnostics"].append(f"required coverage case missing: {case_id}")
+
+    timestamp = by_id.get("bad-alarm-timestamp")
+    if timestamp:
+        invalid_time = timestamp["alarm"].get("StateChangeTime")
+        fallback = evidence.parse_time_or_none(timestamp.get("processing_time", ""))
+        packet = timestamp["expected"].get("required_packet", [])
+        fallback_text = f"processing time {fallback.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC" if fallback else None
+        if (not invalid_time or evidence.parse_time_or_none(invalid_time) or not fallback_text
+                or not any(fallback_text in fragment for fragment in packet)):
+            report["diagnostics"].append("bad-alarm-timestamp must exercise and assert the processing-time fallback")
+
+    low_traffic = by_id.get("low-traffic")
+    if low_traffic:
+        metrics = low_traffic["evidence"].get("metrics", {})
+        requests = metrics.get("requests", [])
+        errors = metrics.get("target5xx", [])
+        expected = low_traffic["expected"]
+        if (low_traffic["alarm"]["AlarmName"] != "collab-editor-prod-5xx-rate"
+                or len(requests) != len(errors) or not any(errors)
+                or not all(0 <= failed <= count < 20 for count, failed in zip(requests, errors))
+                or expected["cause_category"] != "app_5xx"
+                or f"{sum(errors):g} of {sum(requests):g} requests in 15 min" not in expected.get("required_packet", [])):
+            report["diagnostics"].append("low-traffic must exercise and assert target errors below the request floor")
+
+
 def check_inventory(report, cases, snapshots, updating):
     manifest = read_json(RESPONDER / "manifest.json")
     if type(manifest.get("dataset_version")) is not int or manifest["dataset_version"] != DATASET_VERSION:
@@ -345,8 +423,17 @@ def check_inventory(report, cases, snapshots, updating):
     expected_recordings = manifest_ids(manifest, "recording_ids")
     if not expected_cases or not expected_recordings <= expected_cases:
         raise ValueError("manifest requires cases and recording IDs belonging to those cases")
+    by_id = {case["id"]: case for case in cases}
+    check_required_coverage(report, by_id)
+    digests = manifest["fixture_sha256"]
+    if (type(digests) is not dict or set(digests) != expected_cases
+            or any(type(value) is not str or not re.fullmatch(r"[0-9a-f]{64}", value) for value in digests.values())):
+        raise ValueError("manifest fixture_sha256 must pin exactly the listed cases")
+    for case_id in sorted(by_id.keys() & expected_cases):
+        if fixture_digest(by_id[case_id]) != digests[case_id]:
+            report["diagnostics"].append(f"fixture digest mismatch: {case_id}; review and update manifest fixture_sha256")
     checks = {
-        "case files": ({case["id"] for case in cases}, expected_cases),
+        "case files": (set(by_id), expected_cases),
         "recording files": (
             {path.stem for path in (RESPONDER / "recordings").glob("*.txt") if path.is_file()},
             expected_recordings,
