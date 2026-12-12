@@ -139,7 +139,12 @@ def rows(path, stats):
             # Leave room for a CRLF terminator at the size limit.
             read_size = MAX_JSONL_LINE_BYTES + 2
             while line := source.readline(read_size):
-                if len(line.removesuffix(b"\n").removesuffix(b"\r")) > MAX_JSONL_LINE_BYTES:
+                line_size = len(line)
+                if line.endswith(b"\r\n"):
+                    line_size -= 2
+                elif line.endswith(b"\n"):
+                    line_size -= 1
+                if line_size > MAX_JSONL_LINE_BYTES:
                     stats["skipped_lines"] += 1
                     # Discard the remainder in bounded chunks before reading another record.
                     while line and not line.endswith(b"\n"):
