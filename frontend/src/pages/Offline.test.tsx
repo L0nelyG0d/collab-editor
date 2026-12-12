@@ -170,15 +170,19 @@ describe('offline', () => {
   it('forgets the signed-in profile when the session ends, keeps the copies for the same user and clears them for another (#90)', async () => {
     const d = device()
     const first = d.load()
-    await editorOf()
+    const ed = await editorOf()
     await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
-    await waitFor(() => expect(d.store.data.size).toBeGreaterThan(0))
+    act(() => {
+      ed.commands.insertContent('Kept notes')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Kept notes'))
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
 
     d.api.expireSession()
     await act(() => d.api.staleUnauthorized())
     expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
     expect(localStorage.getItem('collab:me')).toBeNull()
-    expect(d.store.data.size).toBeGreaterThan(0)
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('Kept notes')
 
     // An offline reload no longer signs the previous person in.
     first.unmount()

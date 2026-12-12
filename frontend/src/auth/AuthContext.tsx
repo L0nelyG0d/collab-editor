@@ -19,9 +19,10 @@ interface AuthContextValue {
   login(credentials: Credentials): Promise<void>
   register(credentials: Credentials): Promise<void>
   /**
-   * Clears this device's copies and signs out. If the server cannot end the
-   * session now, the page is signed out anyway and the server session is
-   * ended on the next start or when the connection returns (#90).
+   * Clears this device's copies and signs out. If the server cannot be
+   * reached, the page is signed out anyway and the server session is ended on
+   * the next start or when the connection returns (#90); if the server refuses,
+   * rejects with its error and the page stays signed in.
    * When this device holds edits the server has not acked, in an open or a closed
    * document, does nothing and rejects with UnsyncedChangesError, unless `force` is set.
    */
@@ -199,10 +200,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     offlineProfile.clear()
     await localStore.clearAll()
     // Unreachable server: the device is signed out anyway, and the server
-    // session is ended on the next start or when the connection returns.
-    if (serverError) offlineProfile.markLogoutPending()
+    // session is ended on the next start or when the connection returns. A
+    // server that answered and refused keeps the page signed in.
+    const unreachable = serverError instanceof ApiError && serverError.isNetworkError
+    if (serverError && !unreachable) throw serverError
+    if (unreachable) offlineProfile.markLogoutPending()
     setSessionEnded(false)
-    setState({ status: 'signed-out', expired: false, logoutPending: serverError !== null })
+    setState({ status: 'signed-out', expired: false, logoutPending: unreachable })
   }, [api, localStore, userId])
 
   const value = useMemo(
