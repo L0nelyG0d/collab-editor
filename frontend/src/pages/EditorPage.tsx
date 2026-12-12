@@ -157,7 +157,10 @@ export function EditorPage() {
     if (!editor || !editable || focusedOnce.current) return
     focusedOnce.current = true
     const active = document.activeElement
-    if (!active || active === document.body) editor.commands.focus()
+    // view.focus() acts now. editor.commands.focus() is deferred to a later
+    // frame, so on a slow device it could land after a dialog had taken focus
+    // and pull focus out of it (#111).
+    if (!active || active === document.body) editor.view.focus()
   }, [editor, editable])
 
   /** A newer app wrote content we cannot show: stop syncing before anything is written back. */

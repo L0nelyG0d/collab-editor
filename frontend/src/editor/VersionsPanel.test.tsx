@@ -137,6 +137,18 @@ describe('versions panel', () => {
     expect(await editorBox()).toHaveTextContent('Current text')
   })
 
+  it('saves the name that is in the field when Enter comes before the last keystroke has rendered (#111)', async () => {
+    const t = setupEditor('owner', 'x')
+    const p = await openPanel(t.user)
+    const field = within(p).getByLabelText('Version name') as HTMLInputElement
+    // The field holds text that React state has not caught up with yet.
+    field.value = 'Typed fast'
+    await t.user.click(within(p).getByRole('button', { name: 'Save version' }))
+
+    await waitFor(() => expect(within(p).getByRole('status')).toHaveTextContent('Saved “Typed fast”.'), { timeout: 3000 })
+    expect(t.api.calls.find((c) => c.method === 'saveVersion')!.args[1]).toBe('Typed fast')
+  })
+
   it('clears an earlier success message when an error appears', async () => {
     const t = setupEditor('owner', 'x')
     const p = await openPanel(t.user)
@@ -278,15 +290,15 @@ describe('versions panel', () => {
       const limit = 'this document has reached the limit of 50 saved versions; delete a version or make a copy of it to save more'
       t.api.failNext('saveVersion', 422, limit)
       await t.user.type(within(p).getByLabelText('Version name'), 'New{Enter}')
-      expect(await within(p).findByRole('alert')).toHaveTextContent(/limit of 50 saved versions/)
+      expect(await within(p).findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(/limit of 50 saved versions/)
 
       await t.user.click(within(p).getByRole('button', { name: 'Delete “Old”' }))
       await t.user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }))
-      await waitFor(() => expect(within(p).queryByRole('alert')).not.toBeInTheDocument())
+      await waitFor(() => expect(within(p).queryByRole('alert')).not.toBeInTheDocument(), { timeout: 3000 })
 
       // The refused name is still in the field.
       await t.user.click(within(p).getByRole('button', { name: 'Save version' }))
-      expect(await within(p).findByText('New')).toBeInTheDocument()
+      expect(await within(p).findByText('New', {}, { timeout: 3000 })).toBeInTheDocument()
       expect(within(p).queryByRole('alert')).not.toBeInTheDocument()
     })
   })
