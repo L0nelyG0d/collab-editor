@@ -97,6 +97,24 @@ class LokiTransportTest(unittest.TestCase):
             fetch(urllib.request.Request(url), budget=1.0)
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_136_slowly_dripped_status_line_and_headers_stop_at_the_total_deadline(self):
+        class DripHeaders(Quiet):
+            def do_GET(self):
+                head = b"HTTP/1.1 200 OK\r\n" + b"".join(b"X-Pad-%d: y\r\n" % i for i in range(20)) + b"\r\n"
+                try:
+                    for byte in head:  # every read gets a byte well within any per-read timeout
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(0.02)
+                except OSError:
+                    pass
+
+        url = self.start(DripHeaders)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            fetch(urllib.request.Request(url), budget=1.0)
+        self.assertLess(time.monotonic() - started, 1.5)
+
     def test_136_an_oversized_response_is_refused(self):
         class Big(Quiet):
             def do_GET(self):
