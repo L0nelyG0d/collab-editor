@@ -46,7 +46,11 @@ alloy:
       valueFrom: { secretKeyRef: { name: grafana-cloud, key: token } }
   configMap:
     content: |
-      // ---------- Metrics (#116): cAdvisor via the API server proxy ----------
+      // ---------- Metrics (#116): cAdvisor straight from the kubelet ----------
+      // The node role's __address__ is already the node's InternalIP and the
+      // kubelet port (10250). The kubelet authorizes /metrics/cadvisor as
+      // nodes/metrics, which the chart's default ClusterRole grants; the API
+      // server proxy path would need nodes/proxy, which it does not.
       discovery.kubernetes "nodes" {
         role = "node"
       }
@@ -54,14 +58,8 @@ alloy:
       discovery.relabel "cadvisor" {
         targets = discovery.kubernetes.nodes.targets
         rule {
-          target_label = "__address__"
-          replacement  = "kubernetes.default.svc:443"
-        }
-        rule {
-          source_labels = ["__meta_kubernetes_node_name"]
-          regex         = "(.+)"
-          target_label  = "__metrics_path__"
-          replacement   = "/api/v1/nodes/$1/proxy/metrics/cadvisor"
+          target_label = "__metrics_path__"
+          replacement  = "/metrics/cadvisor"
         }
       }
 
