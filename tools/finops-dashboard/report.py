@@ -3,7 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from html import escape
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ from events import INVALID, ROOT, TOKEN_KINDS, count, read_events, timestamp
 
 ZERO = Decimal(0)
 MILLION = Decimal(1_000_000)
+MAX_PRICING_RATE = Decimal("1e20")
 COST_BASIS = "API-equivalent estimates, not actual bills"
 
 
@@ -21,7 +22,10 @@ def read_json(path):
 
 
 def dollars(value):
-    return str(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    with localcontext() as context:
+        # Reserve two decimal places and room for a rounding carry.
+        context.prec = max(context.prec, value.adjusted() + 4)
+        return str(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def in_cohort(issue, when, issues, start, end):
@@ -74,6 +78,8 @@ def validate_pricing(pricing):
                 raise ValueError(f"pricing rate for {kind} must be a finite nonnegative number") from None
             if type(value) is bool or not rate.is_finite() or rate < ZERO:
                 raise ValueError(f"pricing rate for {kind} must be a finite nonnegative number")
+            if rate > MAX_PRICING_RATE:
+                raise ValueError(f"pricing rate for {kind} is too large; maximum is 1e20 USD per million tokens")
 
 
 def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None, infra=None, stats=None):
@@ -266,11 +272,15 @@ def main():
             stats[source] = read_json(path)
     infra_path = args.infra or (args.out / "infra-costs.json")
     infra = read_json(infra_path) if args.infra or infra_path.exists() else None
-    report = aggregate(
-        read_events(args.events), delivered_issues(read_json(args.closed_issues)),
-        read_json(args.pricing), issues=set(args.issues) if args.issues else None,
-        start=args.start, end=args.end, infra=infra, stats=stats,
-    )
+    try:
+        pricing = read_json(args.pricing)
+        report = aggregate(
+            read_events(args.events), delivered_issues(read_json(args.closed_issues)),
+            pricing, issues=set(args.issues) if args.issues else None,
+            start=args.start, end=args.end, infra=infra, stats=stats,
+        )
+    except (ValueError, InvalidOperation) as exc:
+        parser.exit(2, f"{parser.prog}: error: {exc}\n")
     args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
     (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (args.out / "report.html").write_text(render(report), encoding="utf-8")

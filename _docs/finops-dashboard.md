@@ -60,7 +60,8 @@ For shared logs, pass the complete issue export from the source repository to
 both importers. Use a fresh output path when starting an import with repository
 corroboration. Branch issue numbers absent from the export become `invalid`,
 count as rejected fields, and remain unattributed. Open issues can be attributed
-and still count as undelivered.
+and still count as undelivered. Empty files, unreadable exports, and malformed
+exports stop the import before it writes any output.
 
 ```sh
 python3 import_claude.py "$CLAUDE_PROJECT_DIR" --repository-issues out/repository-issues.json --output out/shared/events.jsonl
@@ -106,8 +107,8 @@ total by a cent.
   provider is missing. A missing rate or model leaves tokens unpriced. Claude
   cache writes are unpriced because aggregate counts cannot distinguish TTLs.
   Codex input without a known cache split is also unpriced. Custom pricing
-  files passed with `--pricing` require finite, nonnegative rates or null for
-  an unavailable rate.
+  files passed with `--pricing` require finite, nonnegative rates up to
+  `1e20` USD per million tokens. Use null for an unavailable rate.
 - Retry/failure rates use calls with explicit retry/outcome evidence as their
   respective denominators. Most session logs omit those fields and failures
   without usage may leave no importable model event. GitHub closure records

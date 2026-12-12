@@ -8,9 +8,19 @@ from pathlib import Path
 def repository_issues(export):
     pages = export if isinstance(export, list) else [export]
     for page in pages:
-        if page.get("errors"):
+        if isinstance(page, dict) and page.get("errors"):
             raise ValueError("GitHub export contains GraphQL errors")
-        yield from page["data"]["repository"]["issues"]["nodes"]
+        try:
+            nodes = page["data"]["repository"]["issues"]["nodes"]
+        except (KeyError, TypeError):
+            raise ValueError("expected a GitHub issue export with repository issues") from None
+        if not isinstance(nodes, list):
+            raise ValueError("expected a list of GitHub issues in the export")
+        for issue in nodes:
+            number = issue.get("number") if isinstance(issue, dict) else None
+            if type(number) is not int or number < 1:
+                raise ValueError("GitHub export must contain positive integer issue numbers")
+            yield issue
 
 
 def delivered_issues(export):

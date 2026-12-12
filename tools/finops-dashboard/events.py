@@ -202,13 +202,24 @@ def import_cli(source, importer, pattern):
     args = parser.parse_args()
     repository_numbers = None
     if args.repository_issues is not None:
-        export = json.loads(args.repository_issues.read_text(encoding="utf-8"))
-        repository_numbers = set()
-        for issue in repository_issues(export):
-            number = issue["number"]
-            if type(number) is not int or number < 1:
-                parser.error("--repository-issues must contain positive integer issue numbers")
-            repository_numbers.add(number)
+        try:
+            raw_export = args.repository_issues.read_text(encoding="utf-8")
+            if not raw_export.strip():
+                raise ValueError("export is empty")
+            export = json.loads(raw_export)
+            if export == []:
+                raise ValueError("export contains no pages")
+            repository_numbers = {issue["number"] for issue in repository_issues(export)}
+        except OSError:
+            parser.exit(2, f"{parser.prog}: error: --repository-issues: cannot read export\n")
+        except UnicodeError:
+            parser.exit(2, f"{parser.prog}: error: --repository-issues: export must use UTF-8\n")
+        except json.JSONDecodeError:
+            parser.exit(2, f"{parser.prog}: error: --repository-issues: invalid JSON\n")
+        except RecursionError:
+            parser.exit(2, f"{parser.prog}: error: --repository-issues: JSON is nested too deeply\n")
+        except ValueError as exc:
+            parser.exit(2, f"{parser.prog}: error: --repository-issues: {exc}\n")
     paths = set()
     for path in args.inputs:
         paths.update(path.rglob(pattern) if path.is_dir() else [path])

@@ -232,6 +232,35 @@ class FinOpsTest(unittest.TestCase):
             self.assertEqual(set(report["per_issue"]), {54})
             self.assertGreater(Decimal(report["unattributed"]["total_usd_exact"]), 0)
 
+    def test_cli_reports_invalid_repository_export_on_one_line(self):
+        importers = (("claude", "claude.jsonl"), ("codex", "rollout-fixture.jsonl"))
+        cases = (
+            (b"", "export is empty"),
+            (b"[]", "export contains no pages"),
+            (b"{", "invalid JSON"),
+            (b"{}", "expected a GitHub issue export"),
+            (b'{"data":{"repository":{"issues":{"nodes":{}}}}}', "expected a list of GitHub issues"),
+            (b'{"data":{"repository":{"issues":{"nodes":[null]}}}}', "GitHub export must contain positive integer issue numbers"),
+            (b"\xff", "export must use UTF-8"),
+            (None, "cannot read export"),
+        )
+        for importer, fixture in importers:
+            for payload, error in cases:
+                with self.subTest(importer=importer, error=error), tempfile.TemporaryDirectory() as directory:
+                    out = Path(directory)
+                    metadata = out / "repository-issues.json"
+                    if payload is not None:
+                        metadata.write_bytes(payload)
+                    events = out / "events.jsonl"
+                    result = subprocess.run([sys.executable, str(ROOT / f"import_{importer}.py"),
+                                             str(FIXTURES / fixture), "--output", str(events),
+                                             "--repository-issues", str(metadata)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertIn(f"--repository-issues: {error}", result.stderr)
+                    self.assertEqual(list(out.glob("events*")), [])
+
     def test_model_snapshot_dates_are_calendar_dates(self):
         cases = (
             ("gpt-5.4-2025-13-45", False),
@@ -272,6 +301,33 @@ class FinOpsTest(unittest.TestCase):
                 pricing = {"gpt-5.4": {"provider": "openai", "input": rate}}
                 with self.assertRaisesRegex(ValueError, "pricing rate for input must be a finite nonnegative number"):
                     aggregate([], {}, pricing)
+
+    def test_cli_validates_pricing_magnitude_before_writing_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            events = out / "events.jsonl"
+            event = next(item for item in self.events() if item["model"] == "gpt-5.4")
+            event["tokens"]["input"] = 10 ** 16
+            events.write_text(json.dumps(event) + "\n")
+            pricing = out / "pricing.json"
+            cmd = [sys.executable, str(ROOT / "report.py"),
+                   "--events", str(events), "--closed-issues", str(FIXTURES / "closed-issues.json"),
+                   "--pricing", str(pricing), "--out", str(out)]
+            for raw in ('"1e309"', "1e309", '"-1e309"', "-1e309"):
+                with self.subTest(raw=raw):
+                    pricing.write_text('{"gpt-5.4":{"provider":"openai","input":' + raw + '}}')
+                    result = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    expected = "must be a finite nonnegative number" if "-" in raw else "is too large"
+                    self.assertIn(f"pricing rate for input {expected}", result.stderr)
+                    self.assertFalse((out / "report.json").exists())
+                    self.assertFalse((out / "report.html").exists())
+
+            pricing.write_text('{"gpt-5.4":{"provider":"openai","input":"1e20"}}')
+            subprocess.run(cmd, check=True, capture_output=True)
+            report = read_json(out / "report.json")
+            self.assertEqual(report["total"]["total_usd"], "1" + "0" * 30 + ".00")
 
     def test_cli_import_replaces_source_and_counts_bad_lines(self):
         with tempfile.TemporaryDirectory() as directory:
