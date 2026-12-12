@@ -8,6 +8,7 @@ so a broken source never stops the alert itself.
 import base64
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,7 +20,8 @@ import awsclient
 WINDOW_MINUTES = 15
 GITHUB_TIMEOUT = 3.0
 # App logs (#118): a bounded LogQL query over the structured JSON logs of the prod pods.
-LOKI_TIMEOUT = 4.0
+LOKI_TIMEOUT = 4.0  # total budget for the whole Loki call (#136), not per socket read
+LOKI_MAX_BYTES = 2_000_000
 LOG_LIMIT = 200
 LOG_QUERY = '{namespace="collab-prod", container="app"} | json | level="ERROR"'
 _TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -164,10 +166,54 @@ def app_logs(alarm_time: datetime, config: dict, ssm, opener) -> dict:
         f"{url.split('/loki/', 1)[0].rstrip('/')}/loki/api/v1/query_range?{query}",
         headers={"Authorization": f"Basic {auth}", "User-Agent": "collab-editor-oncall"},
     )
-    with opener(request, timeout=LOKI_TIMEOUT) as response:
-        data = json.loads(response.read(2_000_000))
+    data = json.loads(loki_get(request, opener=None if opener is urllib.request.urlopen else opener))
     lines = [value[1] for stream in data["data"]["result"] for value in stream.get("values", [])]
     return summarize_log_lines(lines[:LOG_LIMIT], truncated=len(lines) >= LOG_LIMIT)
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """#135: urllib would resend the Authorization header (the Grafana token) to the redirect target,
+    even another host over plain http. Never follow: the 3xx surfaces as an HTTPError instead."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_LOKI_OPENER = urllib.request.build_opener(_RefuseRedirect)
+
+
+def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: int = LOKI_MAX_BYTES) -> bytes:
+    """The Loki response body, read without following redirects (#135), within `budget` seconds in total
+    however slowly the server sends (#136), and at most `max_bytes` long."""
+    deadline = time.monotonic() + budget
+    with (opener or _LOKI_OPENER.open)(request, timeout=budget) as response:
+        read1 = getattr(response, "read1", None)
+        if read1 is None:  # a test double without a socket
+            body = response.read(max_bytes + 1)
+        else:
+            chunks, size = [], 0
+            while size <= max_bytes:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Loki deadline")
+                _set_read_timeout(response, remaining)  # one read can never outlast the deadline
+                chunk = read1(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            body = b"".join(chunks)
+    if len(body) > max_bytes:
+        raise LogsUnavailable("response too large")
+    if time.monotonic() > deadline:
+        raise TimeoutError("Loki deadline")
+    return body
+
+
+def _set_read_timeout(response, seconds: float) -> None:
+    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    if sock is not None:
+        sock.settimeout(max(seconds, 0.001))
 
 
 def summarize_log_lines(lines: list, *, truncated: bool) -> dict:
