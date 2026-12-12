@@ -246,6 +246,50 @@ def load_cases(directory):
     return cases
 
 
+def manifest_ids(manifest, key):
+    ids = manifest[key]
+    if type(ids) is not list or any(
+        type(case_id) is not str or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", case_id)
+        for case_id in ids
+    ):
+        raise ValueError(f"manifest {key} must contain valid fixture IDs")
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"manifest {key} contains duplicate IDs")
+    return set(ids)
+
+
+def check_inventory(report, cases, snapshots, updating):
+    manifest = read_json(RESPONDER / "manifest.json")
+    if type(manifest.get("dataset_version")) is not int or manifest["dataset_version"] != DATASET_VERSION:
+        raise ValueError("unsupported manifest dataset version")
+    expected_cases = manifest_ids(manifest, "case_ids")
+    expected_recordings = manifest_ids(manifest, "recording_ids")
+    if not expected_cases or not expected_recordings <= expected_cases:
+        raise ValueError("manifest requires cases and recording IDs belonging to those cases")
+    checks = {
+        "case files": ({case["id"] for case in cases}, expected_cases),
+        "recording files": (
+            {path.stem for path in (RESPONDER / "recordings").glob("*.txt") if path.is_file()},
+            expected_recordings,
+        ),
+        "recording declarations": (
+            {case["id"] for case in cases if "recording" in case},
+            expected_recordings,
+        ),
+        "snapshots": (set(snapshots), expected_cases),
+    }
+    report["inventory"] = {
+        label: {"found": len(found), "expected": len(expected)}
+        for label, (found, expected) in checks.items()
+    }
+    for label, (found, expected) in checks.items():
+        if updating and label == "snapshots":
+            continue
+        for difference, ids in (("missing", expected - found), ("extra", found - expected)):
+            if ids:
+                report["diagnostics"].append(f"{label} {difference}: " + ", ".join(sorted(ids)))
+
+
 def evaluate(case, rubric, snapshots, update):
     case_id = case["id"]
     row = {"id": case_id, "rule": "fail", "snapshot": "fail", "ai": None, "diagnostics": []}
@@ -301,6 +345,12 @@ def render(report):
             notes.extend(f"- {row['id']} [{name}]: soft check missed" for name in ai["soft_failures"])
     notes.extend(f"- {message}" for message in report["diagnostics"])
     lines.extend(["", f"Rule conformance: {report['rule_rate']:.1%}. Eval result: {report['status'].upper()}."])
+    if report["inventory"]:
+        counts = ", ".join(
+            f"{label} {count['found']}/{count['expected']}"
+            for label, count in report["inventory"].items()
+        )
+        lines.append(f"Dataset inventory (found/manifest): {counts}.")
     if notes:
         lines.extend(["", "Diagnostics", "", *notes])
     return "\n".join(lines) + "\n"
@@ -324,7 +374,7 @@ def main():
 
     sys.addaudithook(reject_network)
     report = {"harness_version": HARNESS_VERSION, "dataset_version": DATASET_VERSION,
-              "rubric_version": RUBRIC_VERSION, "cases": [], "diagnostics": [], "rule_rate": 0.0}
+              "rubric_version": RUBRIC_VERSION, "cases": [], "diagnostics": [], "rule_rate": 0.0, "inventory": {}}
     snapshot_file = RESPONDER / "prompt-snapshots.json"
     try:
         rubric = read_json(RESPONDER / "rubric.json")
@@ -334,17 +384,14 @@ def main():
         if snapshot_data["snapshot_version"] != 1:
             raise ValueError("unsupported snapshot version")
         snapshots = snapshot_data["sha256"]
-        report["cases"] = [
-            evaluate(case, rubric, snapshots, args.update_snapshots)
-            for case in load_cases(args.cases_dir)
-        ]
-        report["rule_rate"] = sum(row["rule"] == "pass" for row in report["cases"]) / len(report["cases"])
-        if report["rule_rate"] < rubric["rule_pass_threshold"]:
-            report["diagnostics"].append("rule conformance below threshold")
-        if args.cases_dir == RESPONDER / "cases" and not args.update_snapshots:
-            stale = sorted(snapshots.keys() - {row["id"] for row in report["cases"]})
-            if stale:
-                report["diagnostics"].append("snapshots with no golden case: " + ", ".join(stale))
+        golden_cases = load_cases(RESPONDER / "cases")
+        check_inventory(report, golden_cases, snapshots, args.update_snapshots)
+        if not report["diagnostics"]:
+            cases = golden_cases if args.cases_dir == RESPONDER / "cases" else load_cases(args.cases_dir)
+            report["cases"] = [evaluate(case, rubric, snapshots, args.update_snapshots) for case in cases]
+            report["rule_rate"] = sum(row["rule"] == "pass" for row in report["cases"]) / len(report["cases"])
+            if report["rule_rate"] < rubric["rule_pass_threshold"]:
+                report["diagnostics"].append("rule conformance below threshold")
     except (NetworkDenied, OSError, TypeError, ValueError, KeyError) as error:
         report["diagnostics"].append(str(error))
     for event in sorted(network_attempts):
@@ -356,6 +403,7 @@ def main():
     if ok and args.update_snapshots:
         write_json(snapshot_file, {"snapshot_version": 1,
                                   "sha256": {row["id"]: row["prompt_sha256"] for row in report["cases"]}})
+        report["inventory"]["snapshots"]["found"] = len(report["cases"])
     write_json(args.results, report)
     output = render(report)
     print(output, end="")

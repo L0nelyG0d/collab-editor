@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,62 @@ class HarnessTest(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
         return run, result_path
+
+    def run_copied_dataset(self, name, mutate):
+        root = self.directory / name
+        copied = root / "evals"
+        responder = copied / "responder"
+        shutil.copytree(EVALS / "responder", responder)
+        shutil.copy2(EVALS / "run_evals.py", copied)
+        (root / "infra").symlink_to(EVALS.parent / "infra", target_is_directory=True)
+        mutate(responder)
+        result_path = root / "results.json"
+        run = subprocess.run(
+            [sys.executable, str(copied / "run_evals.py"), "--results", str(result_path)],
+            env={**os.environ, "GITHUB_STEP_SUMMARY": str(self.summary)},
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        return run, json.loads(result_path.read_bytes())
+
+    def test_manifest_rejects_missing_extra_and_orphaned_artifacts(self):
+        def change_json(path, change):
+            document = json.loads(path.read_text(encoding="utf-8"))
+            change(document)
+            path.write_text(json.dumps(document), encoding="utf-8")
+
+        def remove_boundary_case_and_snapshot(root):
+            (root / "cases/low-traffic.json").unlink()
+            change_json(root / "prompt-snapshots.json", lambda d: d["sha256"].pop("low-traffic"))
+
+        def add_case_and_snapshot(root):
+            source = root / "cases/low-traffic.json"
+            target = root / "cases/unlisted.json"
+            shutil.copy2(source, target)
+            change_json(target, lambda d: d.update(id="unlisted"))
+            change_json(
+                root / "prompt-snapshots.json",
+                lambda d: d["sha256"].update(unlisted=d["sha256"]["low-traffic"]),
+            )
+
+        variants = (
+            ("missing-case-and-pin", remove_boundary_case_and_snapshot, "case files missing: low-traffic"),
+            ("extra-case-and-pin", add_case_and_snapshot, "case files extra: unlisted"),
+            ("missing-recording", lambda p: (p / "recordings/empty-metrics.txt").unlink(),
+             "recording files missing: empty-metrics"),
+            ("extra-recording", lambda p: (p / "recordings/unlisted.txt").write_text("Synthetic text."),
+             "recording files extra: unlisted"),
+            ("orphaned-recording", lambda p: change_json(p / "cases/empty-metrics.json", lambda d: d.pop("recording")),
+             "recording declarations missing: empty-metrics"),
+            ("missing-snapshot", lambda p: change_json(p / "prompt-snapshots.json", lambda d: d["sha256"].pop("low-traffic")),
+             "snapshots missing: low-traffic"),
+            ("extra-snapshot", lambda p: change_json(p / "prompt-snapshots.json", lambda d: d["sha256"].update(unlisted="0" * 64)),
+             "snapshots extra: unlisted"),
+        )
+        for name, mutate, diagnostic in variants:
+            with self.subTest(name=name):
+                run, report = self.run_copied_dataset(name, mutate)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn(diagnostic, report["diagnostics"])
 
     def test_broken_fixture_fails_for_the_rule_mismatch(self):
         run, path = self.run_harness(
