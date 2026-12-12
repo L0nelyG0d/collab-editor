@@ -8,6 +8,7 @@ so a broken source never stops the alert itself.
 import base64
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -184,8 +185,32 @@ _LOKI_OPENER = urllib.request.build_opener(_RefuseRedirect)
 
 def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: int = LOKI_MAX_BYTES) -> bytes:
     """The Loki response body, read without following redirects (#135), within `budget` seconds in total
-    however slowly the server sends (#136), and at most `max_bytes` long."""
+    however slowly the server sends (#136), and at most `max_bytes` long.
+
+    Socket timeouts apply per read, and connect, TLS, the status line and the headers are read inside
+    urlopen, so a server dripping its headers could outlast the budget. The whole call therefore runs in a
+    daemon worker that is abandoned at the deadline; it only writes into its own local `outcome`, which
+    nothing reads after that, and its own per-read timeouts end it soon after."""
     deadline = time.monotonic() + budget
+    outcome: dict = {}
+
+    def work():
+        try:
+            outcome["body"] = _loki_read(request, opener, deadline, budget, max_bytes)
+        except BaseException as error:  # noqa: BLE001 - re-raised in the caller below
+            outcome["error"] = error
+
+    worker = threading.Thread(target=work, name="loki-get", daemon=True)
+    worker.start()
+    worker.join(max(deadline - time.monotonic(), 0))
+    if worker.is_alive():
+        raise TimeoutError("Loki deadline")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["body"]
+
+
+def _loki_read(request, opener, deadline: float, budget: float, max_bytes: int) -> bytes:
     with (opener or _LOKI_OPENER.open)(request, timeout=budget) as response:
         read1 = getattr(response, "read1", None)
         if read1 is None:  # a test double without a socket
