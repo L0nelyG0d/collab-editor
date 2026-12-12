@@ -5,10 +5,13 @@
 # production traffic.
 #
 # Rates are divided by PERIOD(), so the units stay correct when CloudWatch
-# widens the period for long time ranges. The 5xx rate divides by
-# RequestCount + HTTPCode_ELB_5XX_Count, because RequestCount leaves out 5xx
-# the ALB returns itself when no target is reached (a full outage would
-# otherwise show 0 %). It is 0 % in periods with no requests and no ELB 5xx,
+# widens the period for long time ranges. The 5xx rate is
+# (target 5xx + ALB 5xx) / (RequestCount + HTTPCode_ELB_503_Count).
+# RequestCount only counts requests for which the ALB chose a target, so it
+# already holds ALB 502/504 (target chosen, then failed or timed out) but not
+# the 503s the ALB returns when no target can be chosen; only those 503s are
+# added, so a full 503 or a full 504 outage both read 100 % and nothing is
+# counted twice. It is 0 % in periods with no requests and no ALB 503,
 # instead of a division by zero.
 #
 # Cost: CloudWatch bills per dashboard per month beyond the free allowance.
@@ -33,7 +36,7 @@ resource "aws_cloudwatch_dashboard" "red" {
         width  = 24
         height = 2
         properties = {
-          markdown = "## ${local.name} RED (production ALB)\nRate, errors and duration from the load balancer. Same metrics as the alarms in `alerts.tf`. Total 5xx rate counts ALB-generated 5xx in the denominator too (RequestCount leaves out requests that never reach a target), so an outage shows 100 %, not 0 %. It is 0 % when there are no requests."
+          markdown = "## ${local.name} RED (production ALB)\nRate, errors and duration from the load balancer. Same metrics as the alarms in `alerts.tf`. Total 5xx rate = (target 5xx + ALB 5xx) / (requests + ALB 503). RequestCount already includes ALB 502/504 (a target was chosen) but not ALB 503 when no target can be chosen, so only those 503s are added: a full 503 or 504 outage shows 100 %, not 0 % or 50 %. It is 0 % when there are no requests."
         }
       },
       {
@@ -91,8 +94,9 @@ resource "aws_cloudwatch_dashboard" "red" {
           metrics = [
             ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", local.red_alb, { id = "req", visible = false }],
             ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", local.red_alb, { id = "e5xx", visible = false }],
+            ["AWS/ApplicationELB", "HTTPCode_ELB_503_Count", "LoadBalancer", local.red_alb, { id = "e503", visible = false }],
             ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", local.red_alb, { id = "t5xx", visible = false }],
-            [{ id = "err_pct", expression = "IF(FILL(req, 0) + FILL(e5xx, 0) > 0, 100 * (FILL(t5xx, 0) + FILL(e5xx, 0)) / (FILL(req, 0) + FILL(e5xx, 0)), 0)", label = "5xx share of requests (%)" }],
+            [{ id = "err_pct", expression = "IF(FILL(req, 0) + FILL(e503, 0) > 0, 100 * (FILL(t5xx, 0) + FILL(e5xx, 0)) / (FILL(req, 0) + FILL(e503, 0)), 0)", label = "5xx share of requests (%)" }],
           ]
           yAxis = { left = { label = "%", min = 0, showUnits = false } }
           annotations = {
