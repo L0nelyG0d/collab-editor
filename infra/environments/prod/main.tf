@@ -236,6 +236,11 @@ resource "random_id" "final_snapshot" {
   byte_length = 4
 }
 
+resource "aws_cloudwatch_log_group" "rds_postgresql" {
+  name              = "/aws/rds/instance/${local.name}/postgresql"
+  retention_in_days = 7
+}
+
 resource "aws_db_instance" "main" {
   identifier = local.name
 
@@ -255,6 +260,8 @@ resource "aws_db_instance" "main" {
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.database.id]
 
+  enabled_cloudwatch_logs_exports = ["postgresql"]
+
   # Free plan rejects longer retention (FreeTierRestrictionError). 1 day still
   # takes an automated backup every day; longer retention needs the Paid plan.
   backup_retention_period    = 1
@@ -265,6 +272,8 @@ resource "aws_db_instance" "main" {
   skip_final_snapshot        = false
   final_snapshot_identifier  = "${local.name}-final-${random_id.final_snapshot.hex}"
   apply_immediately          = false
+
+  depends_on = [aws_cloudwatch_log_group.rds_postgresql]
 }
 
 resource "aws_secretsmanager_secret" "app" {
