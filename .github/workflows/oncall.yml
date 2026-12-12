@@ -48,7 +48,7 @@ jobs:
           terraform_version: 1.17.3
           terraform_wrapper: false
       - name: Format of the alerting files
-        run: terraform fmt -check -diff infra/environments/prod/alerts.tf infra/environments/prod/versions.tf
+        run: terraform fmt -check -diff infra/environments/prod/alerts.tf infra/environments/prod/versions.tf infra/environments/prod/observability.tf
       - name: Init without a backend
         run: terraform -chdir=infra/environments/prod init -backend=false -input=false
       - name: Validate

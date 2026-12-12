@@ -145,3 +145,29 @@ Next steps:
 **Gemini key (optional).** Create a key in Google AI Studio (free tier is enough for a few alerts a day) and add it to the same secret as `"gemini_api_key"`. Without it the responder still sends the rule-based packet. To switch the diagnosis off: Lambda environment `DIAGNOSIS=off`.
 
 **Tests.** `python -m unittest discover -s infra/lambda/oncall/tests` (CI: Oncall workflow). The golden cases in `test_responder.py` pin the deterministic diagnosis for each failure type, so a change to the rules shows up as a failing case.
+
+## Container Insights: pod metrics, pod logs, USE dashboard (#116, #118)
+
+**Decision (user, 2026-12-12):** CloudWatch Container Insights for both pod metrics (#116) and pod logs (#118), shared, so logs are shipped once. Not metrics-server + kube-state-metrics + Grafana Cloud, not a separate Fluent Bit DaemonSet. Tracing (#117) is not part of this.
+
+**What `infra/environments/prod/observability.tf` adds**
+- The `amazon-cloudwatch-observability` EKS addon (CloudWatch agent + Fluent Bit) in **standard** mode (not enhanced), with Application Signals/traces off. Its pods use the node role, which gets `CloudWatchAgentServerPolicy`.
+- Log groups created before the addon, each with an explicit retention: `/aws/containerinsights/collab-editor-prod/application` (pod stdout/stderr, 7 days), `.../performance` (metric records, 1 day; the metrics themselves stay), `.../dataplane` and `.../host` (kubelet/node logs the addon ships by default, 1 day).
+- Dashboard `collab-editor-prod-use`: pod CPU and memory % of limit, pod CPU/memory requests % of node, container restarts, node CPU/memory/disk %, and RDS `CPUUtilization`, `DatabaseConnections`, `FreeableMemory` for the prod DB (RDS already publishes these; nothing is collected for them).
+- The on-call Lambda role (`alerts.tf`) may run Logs Insights queries on the application group only (`logs:StartQuery` scoped to it, `logs:GetQueryResults`); no write or delete on any log group.
+
+**Signals, checked against standard mode:** utilization and limits/requests, restarts and node saturation are exported. CPU throttling is not a standard-mode metric (enhanced mode adds it, billed per observation); memory pressure shows as memory % of limit near 100 plus restarts.
+
+**Owner steps (on the MacBook, profile `collab`, region `ap-southeast-2`)** — nothing changes in AWS until these are done:
+1. `terraform -chdir=infra/environments/prod init`
+2. `terraform -chdir=infra/environments/prod plan` must show only additions: 4 log groups, 1 IAM policy attachment, the EKS addon, the dashboard, and an in-place update of the on-call IAM policy. If any log group above already exists (the addon was installed by hand), import it first instead of letting the plan fail: `terraform -chdir=infra/environments/prod import aws_cloudwatch_log_group.ci_application /aws/containerinsights/collab-editor-prod/application` (same for the others).
+3. Apply after approval: `terraform -chdir=infra/environments/prod apply`.
+4. Check: `kubectl -n amazon-cloudwatch get pods` shows the agent and Fluent Bit running; after ~10 minutes the dashboard shows pods, and `aws logs tail /aws/containerinsights/collab-editor-prod/application --profile collab --region ap-southeast-2 --since 10m` shows pod logs.
+
+**Cost — what is billed** (no figures here; check current Sydney prices and the Free Plan allowance on the [CloudWatch pricing page](https://aws.amazon.com/cloudwatch/pricing/) before applying):
+- Container Insights metrics (standard mode: billed as custom metrics, one per metric name × dimension set, so it grows with the number of pods)
+- Log ingestion for all four groups (pod logs, the metric records in `performance`, node logs)
+- Log storage for the retention periods above
+- Logs Insights queries, by GB scanned (the on-call queries)
+- The dashboard counts toward the free dashboard allowance; RDS metrics are free.
+The addon itself has no charge. Enhanced mode is billed differently (per observation) and is not used.
