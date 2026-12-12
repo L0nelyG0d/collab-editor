@@ -19,6 +19,8 @@ playwright-report/
 tfplan
 *.tfvars
 !*.tfvars.example
+# Non-secret Grafana Cloud IDs for the CloudWatch role (#130), loaded automatically.
+!infra/environments/prod/grafana-cloud.auto.tfvars
 crash.log
 
 # Python bytecode (infra/lambda)
