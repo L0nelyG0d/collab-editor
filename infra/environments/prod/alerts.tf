@@ -43,8 +43,23 @@ variable "oncall_gemini_model" {
   default     = "gemini-flash-latest"
 }
 
+variable "oncall_loki_url" {
+  description = "Grafana Cloud Loki URL (https://logs-prod-….grafana.net) the responder reads app error logs from (#118). Empty: no log evidence."
+  type        = string
+  default     = ""
+}
+
+variable "oncall_loki_user" {
+  description = "Grafana Cloud Loki user (numeric instance ID) for the responder's read-only token. Not a secret."
+  type        = string
+  default     = ""
+}
+
 locals {
   oncall_name = "${local.name}-oncall"
+  # SecureString created by the owner (_docs/alerts.md), not by Terraform, so the
+  # read-only Grafana token never enters the Terraform state.
+  oncall_loki_token_parameter = "/${var.project}-${var.environment}/oncall/loki-read-token"
   alb_dimensions = {
     LoadBalancer = aws_lb.main.arn_suffix
   }
@@ -117,12 +132,21 @@ resource "aws_iam_role_policy" "oncall" {
         Action   = "cloudwatch:GetMetricData"
         Resource = "*"
       },
+      {
+        # The read-only Grafana token for app log evidence (#118). The parameter uses
+        # the AWS-managed aws/ssm key, whose key policy already lets account principals
+        # decrypt through SSM, so no kms:Decrypt grant is needed.
+        Sid      = "ReadLokiToken"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${local.oncall_loki_token_parameter}"
+      },
     ]
   })
 }
 
 # timeout: the page needs at most ~35 s (secret read 2 × 8 s, 3 Telegram attempts);
-# the handler starts the diagnosis only with 77 s left (evidence + Gemini ≤ 55 s, reply ≤ 22 s).
+# the handler starts the diagnosis only with 85 s left (evidence + Gemini ≤ 63 s, reply ≤ 22 s).
 resource "aws_lambda_function" "oncall" {
   function_name    = local.oncall_name
   description      = "Posts CloudWatch alarms for ${local.name} to Telegram with a read-only diagnosis"
@@ -142,6 +166,9 @@ resource "aws_lambda_function" "oncall" {
       TARGET_GROUP_DIMENSION = aws_lb_target_group.nginx.arn_suffix
       GITHUB_REPO            = var.oncall_github_repo
       GEMINI_MODEL           = var.oncall_gemini_model
+      LOKI_URL               = var.oncall_loki_url
+      LOKI_USER              = var.oncall_loki_user
+      LOKI_TOKEN_PARAMETER   = local.oncall_loki_token_parameter
     }
   }
 

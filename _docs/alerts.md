@@ -99,7 +99,7 @@ Lambda logs (command above). `cannot read secret …` means step 4 was not done;
 ## Security
 
 - The token and chat id exist only in Secrets Manager; Terraform creates the secret without a value, so they are not in git or the Terraform state.
-- The Lambda role can write only its own log group, read only this secret, and read metrics; it cannot change anything in AWS. GitHub is read without credentials.
+- The Lambda role can write only its own log group, read only this secret and the one Loki token parameter, and read metrics; it cannot change anything in AWS. GitHub is read without credentials.
 - The Lambda never logs the token; error messages carry the Telegram description or the error type, never the request URL. The token's format is checked when the secret is read, so a pasted space cannot end up in a URL error.
 
 ## Known limits
@@ -110,7 +110,7 @@ Lambda logs (command above). `cannot read secret …` means step 4 was not done;
 
 ## AI On-Call Responder
 
-The Lambda attempts every page in the invocation before starting any diagnosis. For each successfully sent 🔴 ALARM page, it replies with a diagnostic packet if at least 77 s of the 120 s timeout are left. ✅ recoveries get no diagnosis. A diagnosis or reply failure does not trigger a retry. If any page failed, the invocation fails at the end so Lambda can retry delivery.
+The Lambda attempts every page in the invocation before starting any diagnosis. For each successfully sent 🔴 ALARM page, it replies with a diagnostic packet if at least 85 s of the 120 s timeout are left. ✅ recoveries get no diagnosis. A diagnosis or reply failure does not trigger a retry. If any page failed, the invocation fails at the end so Lambda can retry delivery.
 
 **Evidence (all read-only):**
 - ALB metrics of the last 15 minutes from CloudWatch: requests, target 5xx, ALB 5xx, p95 latency, healthy and unhealthy targets. IAM allows only `cloudwatch:GetMetricData`.
@@ -118,6 +118,7 @@ The Lambda attempts every page in the invocation before starting any diagnosis. 
   - **production deploys** from the GitHub deployments of the `production` environment, which the `deploy-prod` job creates. Only deployments whose job really started count (a run still waiting for approval, rejected, skipped or cancelled does not), and the start time is when the job actually began, not when the workflow run was created;
   - the **diff of the suspected (or newest) production deploy** against the deploy before it (`compare` API), or the newest commit's files when no production deploy exists yet;
   - the 5 newest commits on `main`.
+- **App error logs** of the prod pods from Grafana Cloud Loki (#118, see "App log evidence" below): counts of error-level records by route and status and up to 3 trace IDs, never raw log lines.
 
 **Diagnosis:**
 - Deterministic rules (`diagnose.py`), chosen by alarm type first: down → pods down or `/healthz` failing; latency → slow responses (even with a stray 5xx); 5xx → application errors (target 5xx) or pods restarting or unreachable (ALB 5xx only). A production deploy that started up to 30 minutes before the alarm is named as the suspect, with the rollback command `helm -n collab-prod rollback collab-editor`. If that deploy itself failed, there is no rollback advice: `deploy-eks.sh` runs helm with `--rollback-on-failure`, so the previous release is probably back already, and the packet points to `helm -n collab-prod history collab-editor` instead.
@@ -145,3 +146,27 @@ Next steps:
 **Gemini key (optional).** Create a key in Google AI Studio (free tier is enough for a few alerts a day) and add it to the same secret as `"gemini_api_key"`. Without it the responder still sends the rule-based packet. To switch the diagnosis off: Lambda environment `DIAGNOSIS=off`.
 
 **Tests.** `python -m unittest discover -s infra/lambda/oncall/tests` (CI: Oncall workflow). The golden cases in `test_responder.py` pin the deterministic diagnosis for each failure type, so a change to the rules shows up as a failing case.
+
+## App log evidence (#118)
+
+The responder reads the prod pods' structured JSON logs (#120) that Alloy ships to Grafana Cloud Loki (#126). It runs one LogQL query, `{namespace="collab-prod", container="app"} | json | level="ERROR"`, through Loki's `query_range` API:
+
+- **Bounded:** the 15 minutes before the alarm minute plus one minute after, at most 200 records, one HTTP request with a 4 s timeout; the token read from SSM has one attempt and a 2 s timeout.
+- **Selected fields only:** from each record only `route` (the route pattern, e.g. `POST /api/documents`), `status` and `trace_id` are used, and only when they have the expected shape. The packet shows `App error logs (15 min): 5 error records; POST /api/documents 500 ×2, …` and `Trace IDs: …`; Gemini gets the same counts. Raw lines, error texts, user and request IDs never reach Telegram or Gemini. Use the trace IDs to open the full records in Grafana Explore.
+- **Never blocks the page:** if the URL, user or parameter is not set, the token is missing or malformed, or the query fails or times out, the packet says `Logs unavailable: not configured` (or `token missing`, `Loki HTTP 401`, `timeout`, …) and everything else is sent as before.
+- **Access:** a Grafana Cloud access-policy token with only the `logs:read` scope, stored in the SSM SecureString parameter `/collab-editor-prod/oncall/loki-read-token` (AWS-managed `aws/ssm` key). The Lambda role may only `ssm:GetParameter` that one parameter; it has no CloudWatch Logs read grants. Terraform does not create the parameter, so the token is not in git or the Terraform state.
+
+**Owner steps (after #126 is applied and logs arrive in Grafana):**
+1. Grafana Cloud portal → *Administration → Access policies* → *Create access policy*, realm: your stack, scope **`logs:read` only**; name it `collab-editor-oncall-read`. *Add token*, expiry e.g. 1 year, copy it once.
+2. Store it (it never touches a file or the shell history):
+   ```sh
+   read -rs LOKI_TOKEN   # paste the token, Enter
+   aws ssm put-parameter --profile collab --region ap-southeast-2 \
+     --name /collab-editor-prod/oncall/loki-read-token --type SecureString --value "$LOKI_TOKEN"
+   unset LOKI_TOKEN
+   ```
+   To rotate later, run it again with `--overwrite`.
+3. Set the URL and user in your local `infra/environments/prod/terraform.tfvars` (gitignored; the values are not secrets; from *Grafana Cloud portal → Loki → Details*: the URL `https://logs-prod-….grafana.net` and the numeric *User*):
+   `oncall_loki_url = "https://logs-prod-….grafana.net"` and `oncall_loki_user = "123456"`.
+4. `terraform -chdir=infra/environments/prod plan`: only the Lambda (3 new environment variables) and the role policy (statement `ReadLokiToken`) change in place. Apply after approval.
+5. Test: send the test alert (Owner steps, step 5). The 🩺 reply shows an `App error logs (15 min)` line, or `Logs unavailable: …` with the reason (`Loki HTTP 401`: wrong user or token; `token unavailable (ParameterNotFound)`: step 2 not done; `not configured`: step 3 not applied).

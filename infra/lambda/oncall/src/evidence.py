@@ -1,11 +1,15 @@
-"""Read-only evidence for an alarm: recent ALB metrics, production deploys and their diff, recent commits.
+"""Read-only evidence for an alarm: recent ALB metrics, production deploys and their diff, recent commits,
+and counts of recent error-level app log records from Grafana Cloud Loki.
 
 Every source is optional: a failure is recorded in `errors` and the rest still works,
 so a broken source never stops the alert itself.
 """
 
+import base64
 import json
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -14,6 +18,14 @@ import awsclient
 
 WINDOW_MINUTES = 15
 GITHUB_TIMEOUT = 3.0
+# App logs (#118): a bounded LogQL query over the structured JSON logs of the prod pods.
+LOKI_TIMEOUT = 4.0
+LOG_LIMIT = 200
+LOG_QUERY = '{namespace="collab-prod", container="app"} | json | level="ERROR"'
+_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
+_ROUTE = re.compile(r"^[A-Z]{3,7} /[A-Za-z0-9_./{}-]{0,80}$|^unmatched$")
+_LOKI_USER = re.compile(r"^[0-9]{1,12}$")
+_LOKI_TOKEN = re.compile(r"^[A-Za-z0-9_=+/.-]{20,512}$")
 
 # (id, metric name, statistic, dimension set)
 METRICS = [
@@ -34,6 +46,8 @@ class Evidence:
     diff_label: str = ""  # what changed_files describes
     changed_files: list = field(default_factory=list)  # "path (+a -d)"
     errors: list = field(default_factory=list)
+    logs: dict | None = None  # app_logs() summary; never raw log lines
+    logs_note: str = ""  # why logs are unavailable, e.g. "not configured", "timeout"
 
     def to_dict(self) -> dict:
         return {
@@ -41,16 +55,23 @@ class Evidence:
             "recent_commits": [{k: v for k, v in c.items() if k != "full_sha"} for c in self.commits],
             "recent_production_deploys": [{k: v for k, v in d.items() if k != "full_sha"} for d in self.deploys],
             "changed_files": {"what": self.diff_label, "files": self.changed_files},
+            "app_error_logs_last_15_min": self.logs or {"unavailable": self.logs_note},
             "unavailable": self.errors,
         }
 
 
-def collect(alarm_time: datetime, config: dict, *, cloudwatch=None, opener=urllib.request.urlopen) -> Evidence:
+def collect(alarm_time: datetime, config: dict, *, cloudwatch=None, opener=urllib.request.urlopen, ssm=None) -> Evidence:
     evidence = Evidence()
     try:
         evidence.metrics = alb_metrics(alarm_time, config, cloudwatch)
     except Exception as error:  # noqa: BLE001 - evidence is best effort
         evidence.errors.append(f"metrics: {type(error).__name__}")
+    try:
+        evidence.logs = app_logs(alarm_time, config, ssm, opener)
+    except LogsUnavailable as error:
+        evidence.logs_note = str(error)
+    except Exception as error:  # noqa: BLE001
+        evidence.logs_note = _describe_logs(error)
 
     repo = config.get("github_repo")
     if not repo:
@@ -103,6 +124,80 @@ def alb_metrics(alarm_time: datetime, config: dict, cloudwatch) -> dict:
         result["Id"]: [round(value, 3) for value in result.get("Values", [])]
         for result in response.get("MetricDataResults", [])
     }
+
+
+class LogsUnavailable(Exception):
+    """App logs are not configured or the token cannot be used; the message is safe to show."""
+
+
+def app_logs(alarm_time: datetime, config: dict, ssm, opener) -> dict:
+    """Counts of error-level app log records around the alarm, by route and status, plus a few trace IDs.
+
+    Only these selected fields leave this function: raw log lines may hold error texts and are
+    never passed on to Telegram or Gemini."""
+    url, user, parameter = (config.get(k) or "" for k in ("loki_url", "loki_user", "loki_token_parameter"))
+    if not (url.startswith("https://") and _LOKI_USER.match(user) and parameter):
+        raise LogsUnavailable("not configured")
+    if ssm is None:
+        ssm = awsclient.client("ssm", fast=True)
+    try:
+        token = ssm.get_parameter(Name=parameter, WithDecryption=True)["Parameter"]["Value"].strip()
+    except Exception as error:  # noqa: BLE001 - report the AWS error type only
+        raise LogsUnavailable(f"token unavailable ({type(error).__name__})") from None
+    if not token:
+        raise LogsUnavailable("token missing")
+    if not _LOKI_TOKEN.match(token):
+        raise LogsUnavailable("token malformed")  # checked so it never reaches a header or an error text
+
+    end = alarm_time.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    start = end - timedelta(minutes=WINDOW_MINUTES + 1)
+    query = urllib.parse.urlencode({
+        "query": LOG_QUERY,
+        "start": int(start.timestamp()) * 10**9,
+        "end": int(end.timestamp()) * 10**9,
+        "limit": LOG_LIMIT,
+        "direction": "backward",
+    })
+    auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}/loki/api/v1/query_range?{query}",
+        headers={"Authorization": f"Basic {auth}", "User-Agent": "collab-editor-oncall"},
+    )
+    with opener(request, timeout=LOKI_TIMEOUT) as response:
+        data = json.loads(response.read(2_000_000))
+    lines = [value[1] for stream in data["data"]["result"] for value in stream.get("values", [])]
+    return summarize_log_lines(lines[:LOG_LIMIT], truncated=len(lines) >= LOG_LIMIT)
+
+
+def summarize_log_lines(lines: list, *, truncated: bool) -> dict:
+    counts: dict = {}
+    trace_ids: list = []
+    for text in lines:
+        try:
+            record = json.loads(text)
+        except (TypeError, ValueError):
+            record = None
+        if not isinstance(record, dict):
+            record = {}
+        route, status = record.get("route"), record.get("status")
+        if isinstance(route, str) and _ROUTE.match(route) and isinstance(status, int) and 100 <= status <= 599:
+            key = f"{route} {status}"
+        else:
+            key = "other"
+        counts[key] = counts.get(key, 0) + 1
+        trace_id = record.get("trace_id")
+        if isinstance(trace_id, str) and _TRACE_ID.match(trace_id) and trace_id not in trace_ids and len(trace_ids) < 3:
+            trace_ids.append(trace_id)
+    top = sorted(counts.items(), key=lambda item: (item[0] == "other", -item[1]))[:6]
+    return {"error_records": len(lines), "by_route_status": dict(top), "trace_ids": trace_ids, "truncated": truncated}
+
+
+def _describe_logs(error: Exception) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        return f"Loki HTTP {error.code}"
+    if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+        return "timeout"
+    return type(error).__name__
 
 
 def production_deploys(repo: str, opener, limit: int = 3) -> list:

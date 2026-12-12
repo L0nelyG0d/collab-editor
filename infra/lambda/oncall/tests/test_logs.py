@@ -146,10 +146,10 @@ class AppLogsTest(unittest.TestCase):
 
     def test_unset_config_queries_nothing(self):
         ssm, calls = FakeSSM(), []
-        found = evidence.collect(ALARM_TIME, {}, opener=loki_opener(calls=calls), ssm=ssm)
+        found = evidence.collect(ALARM_TIME, {}, cloudwatch=FakeCloudWatchStub(), opener=loki_opener(calls=calls), ssm=ssm)
         self.assertEqual((ssm.calls, calls), ([], []))
         self.assertEqual(found.logs_note, "not configured")
-        self.assertEqual(found.errors, [])
+        self.assertFalse([e for e in found.errors if e.startswith("logs")], "unset logs are a note, not an error")
 
     def test_missing_or_malformed_token_queries_nothing(self):
         for ssm, note in ((FakeSSM(error=ParameterNotFound("x")), "token unavailable (ParameterNotFound)"),
