@@ -6,8 +6,11 @@ so a broken source never stops the alert itself.
 """
 
 import base64
+import http.client
 import json
+import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -180,7 +183,78 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_LOKI_OPENER = urllib.request.build_opener(_RefuseRedirect)
+class _Sockets:
+    """#137: the sockets of one Loki call, so the caller can end the worker at the deadline.
+
+    Each socket is held as a dup of its descriptor: shutting a dup down ends the connection for every
+    descriptor of it, and stays valid after TLS has taken over the original socket object. A socket that
+    connects after `close()` is shut down at once."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._dups: list = []
+        self._closed = False
+
+    def add(self, sock) -> None:
+        dup = socket.socket(fileno=os.dup(sock.fileno()))
+        with self._lock:
+            if not self._closed:
+                self._dups.append(dup)
+                return
+        _shut(dup)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            dups, self._dups = self._dups, []
+        for dup in dups:
+            _shut(dup)
+
+
+def _shut(dup) -> None:
+    try:
+        dup.shutdown(socket.SHUT_RDWR)  # a read blocked in the worker returns at once
+    except OSError:
+        pass  # already disconnected
+    dup.close()
+
+
+def _tracked(connection_class, sockets: _Sockets):
+    class Tracked(connection_class):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            create = self._create_connection
+
+            def create_tracked(*a, **k):
+                sock = create(*a, **k)
+                sockets.add(sock)  # before TLS, so a dripped handshake is cut off too
+                return sock
+
+            self._create_connection = create_tracked
+
+    return Tracked
+
+
+class _TrackedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, sockets: _Sockets):
+        super().__init__()
+        self._class = _tracked(http.client.HTTPConnection, sockets)
+
+    def http_open(self, req):
+        return self.do_open(self._class, req)
+
+
+class _TrackedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, sockets: _Sockets):
+        super().__init__()
+        self._class = _tracked(http.client.HTTPSConnection, sockets)
+
+    def https_open(self, req):
+        return self.do_open(self._class, req, context=self._context)
+
+
+def _loki_opener(sockets: _Sockets):
+    return urllib.request.build_opener(_RefuseRedirect, _TrackedHTTP(sockets), _TrackedHTTPS(sockets)).open
 
 
 def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: int = LOKI_MAX_BYTES) -> bytes:
@@ -189,20 +263,26 @@ def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: i
 
     Socket timeouts apply per read, and connect, TLS, the status line and the headers are read inside
     urlopen, so a server dripping its headers could outlast the budget. The whole call therefore runs in a
-    daemon worker that is abandoned at the deadline; it only writes into its own local `outcome`, which
-    nothing reads after that, and its own per-read timeouts end it soon after."""
+    worker thread. At the deadline the caller shuts the call's sockets down (#137), so a worker blocked on
+    a read fails at once and exits instead of living on in a reused Lambda container. The worker only
+    writes into its own local `outcome`, which nothing reads after the deadline."""
     deadline = time.monotonic() + budget
     outcome: dict = {}
+    sockets = _Sockets()
+    open_url = opener or _loki_opener(sockets)
 
     def work():
         try:
-            outcome["body"] = _loki_read(request, opener, deadline, budget, max_bytes)
+            outcome["body"] = _loki_read(request, open_url, deadline, budget, max_bytes)
         except BaseException as error:  # noqa: BLE001 - re-raised in the caller below
             outcome["error"] = error
 
     worker = threading.Thread(target=work, name="loki-get", daemon=True)
     worker.start()
-    worker.join(max(deadline - time.monotonic(), 0))
+    try:
+        worker.join(max(deadline - time.monotonic(), 0))
+    finally:
+        sockets.close()  # ends a worker still blocked on the network; frees the dups either way
     if worker.is_alive():
         raise TimeoutError("Loki deadline")
     if "error" in outcome:
@@ -210,8 +290,8 @@ def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: i
     return outcome["body"]
 
 
-def _loki_read(request, opener, deadline: float, budget: float, max_bytes: int) -> bytes:
-    with (opener or _LOKI_OPENER.open)(request, timeout=budget) as response:
+def _loki_read(request, open_url, deadline: float, budget: float, max_bytes: int) -> bytes:
+    with open_url(request, timeout=budget) as response:
         read1 = getattr(response, "read1", None)
         if read1 is None:  # a test double without a socket
             body = response.read(max_bytes + 1)

@@ -2,8 +2,14 @@
 never runs past its total time budget however slowly the server sends, and leaves no worker thread or
 socket behind once it gives up. Local servers only."""
 
+import http.client
 import os
+import shutil
+import socket
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +17,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -151,6 +158,48 @@ class LokiTransportTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(workers(), [], "the loki-get worker must exit soon after the deadline")
         self.assertLessEqual(open_fds(), baseline_fds, "the timed-out connection's socket must be closed")
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl to make a throwaway certificate")
+    def test_137_over_tls_dripped_headers_leave_no_worker_behind(self):
+        # The production URL is https: the socket must be tracked through the HTTPS handler as well.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cert, key = Path(tmp.name, "cert.pem"), Path(tmp.name, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj",
+                        "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key),
+                        "-out", str(cert)], check=True, capture_output=True)
+        server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_tls.load_cert_chain(cert, key)
+        listener = server_tls.wrap_socket(socket.create_server(("127.0.0.1", 0)), server_side=True)
+        self.addCleanup(listener.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def drip():
+            try:
+                with listener.accept()[0] as conn:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nX-Pad: ")
+                    while not stop.is_set():
+                        conn.sendall(b"y")
+                        time.sleep(0.05)
+            except OSError:
+                pass
+
+        threading.Thread(target=drip, daemon=True).start()
+        client_tls = ssl.create_default_context(cafile=str(cert))
+        before = set(threading.enumerate())
+        url = f"https://127.0.0.1:{listener.getsockname()[1]}/loki/api/v1/query_range"
+        with mock.patch.object(http.client, "_create_https_context", lambda *_: client_tls):
+            with self.assertRaises(TimeoutError):
+                evidence.loki_get(urllib.request.Request(url), budget=0.5)
+
+        def workers():
+            return [t for t in threading.enumerate() if t.name == "loki-get" and t.is_alive() and t not in before]
+
+        settle = time.monotonic() + 1.5
+        while workers() and time.monotonic() < settle:
+            time.sleep(0.05)
+        self.assertEqual(workers(), [], "the loki-get worker must exit soon after the deadline")
 
     def test_136_an_oversized_response_is_refused(self):
         class Big(Quiet):
