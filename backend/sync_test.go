@@ -562,3 +562,65 @@ func readSeqsInOrder(w *wsClient, total uint64) error {
 	}
 	return nil
 }
+
+// TestSyncPanicLeavesRoomAndClosesSocket (#149): a panic inside a session
+// still leaves the room, drops the hub reference and closes the client's
+// socket, while the other members keep their connection.
+func TestSyncPanicLeavesRoomAndClosesSocket(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	boom := []byte{msgAwareness, 0xEE, 0xEE}
+	env.srv.hub.onFrame = func(data []byte) {
+		if bytes.Equal(data, boom) {
+			panic("synthetic session panic")
+		}
+	}
+	closed := make(chan string, 1)
+	env.srv.hub.onRoomClosed = func(id string) { closed <- id }
+	s := env.sharedDoc()
+	owner, _, _ := env.join(s.owner, s.id)
+	viewer, _, _ := env.join(s.viewer, s.id)
+
+	viewer.send(boom)
+	viewer.expectClose(websocket.StatusInternalError)
+
+	refs := func() int {
+		env.srv.hub.mu.Lock()
+		defer env.srv.hub.mu.Unlock()
+		if rm := env.srv.hub.rooms[s.id]; rm != nil {
+			return rm.refs
+		}
+		return 0
+	}
+	deadline := time.Now().Add(wsTimeout)
+	for refs() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("room has %d references after the panic, want 1", refs())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	env.srv.hub.mu.Lock()
+	rm := env.srv.hub.rooms[s.id]
+	env.srv.hub.mu.Unlock()
+	members := make(chan int, 1)
+	rm.post(func() { members <- len(rm.conns) })
+	if n := <-members; n != 1 {
+		t.Fatalf("room has %d members after the panic, want only the owner", n)
+	}
+
+	// The owner's session is unaffected.
+	owner.send(updateFrame(1, "x"))
+	owner.expectAck(1)
+
+	if err := owner.conn.Close(websocket.StatusNormalClosure, "bye"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-closed:
+		if got != s.id {
+			t.Fatalf("closed room %s, want %s", got, s.id)
+		}
+	case <-time.After(wsTimeout):
+		t.Fatal("room did not stop after its last client left")
+	}
+}

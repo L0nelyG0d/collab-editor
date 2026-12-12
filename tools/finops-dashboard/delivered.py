@@ -5,20 +5,34 @@ import json
 from pathlib import Path
 
 
-def delivered_issues(export):
+def repository_issues(export):
     pages = export if isinstance(export, list) else [export]
-    delivered = {}
     for page in pages:
-        if page.get("errors"):
+        if isinstance(page, dict) and page.get("errors"):
             raise ValueError("GitHub export contains GraphQL errors")
-        for issue in page["data"]["repository"]["issues"]["nodes"]:
-            labels = {label["name"] for label in issue["labels"]["nodes"]}
-            closures = issue["timelineItems"]["nodes"]
-            if not labels.intersection({"feature", "bug"}) or not closures:
-                continue
-            closer = closures[-1].get("closer") or {}
-            if closer.get("__typename") == "PullRequest" and closer.get("merged") is True:
-                delivered[issue["number"]] = issue["closedAt"]
+        try:
+            nodes = page["data"]["repository"]["issues"]["nodes"]
+        except (KeyError, TypeError):
+            raise ValueError("expected a GitHub issue export with repository issues") from None
+        if not isinstance(nodes, list):
+            raise ValueError("expected a list of GitHub issues in the export")
+        for issue in nodes:
+            number = issue.get("number") if isinstance(issue, dict) else None
+            if type(number) is not int or number < 1:
+                raise ValueError("GitHub export must contain positive integer issue numbers")
+            yield issue
+
+
+def delivered_issues(export):
+    delivered = {}
+    for issue in repository_issues(export):
+        labels = {label["name"] for label in issue["labels"]["nodes"]}
+        closures = issue["timelineItems"]["nodes"]
+        if not issue["closedAt"] or not labels.intersection({"feature", "bug"}) or not closures:
+            continue
+        closer = closures[-1].get("closer") or {}
+        if closer.get("__typename") == "PullRequest" and closer.get("merged") is True:
+            delivered[issue["number"]] = issue["closedAt"]
     return delivered
 
 

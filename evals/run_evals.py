@@ -19,7 +19,7 @@ sys.path.insert(0, str(EVALS.parent / "infra/lambda/oncall/src"))
 
 HARNESS_VERSION = 1
 DATASET_VERSION = 1
-RUBRIC_VERSION = 2
+RUBRIC_VERSION = 3
 CAUSE_PREFIX = {
     "no_healthy_target": "No healthy target:",
     "app_5xx": "The application returns 5xx",
@@ -32,11 +32,13 @@ ROLLBACK_STATES = {"success", "in_progress", "inactive"}
 # substitutes for hex characters, and only inside whole SHA candidates.
 SHA_LOOKALIKES = str.maketrans({
     "а": "a", "α": "a", "в": "b", "β": "b", "с": "c", "ς": "c", "σ": "c",
-    "ԁ": "d", "е": "e", "ε": "e", "о": "0", "ο": "0", "ӏ": "1", "з": "3", "б": "6",
+    "ԁ": "d", "е": "e", "ε": "e", "о": "0", "ο": "0", "օ": "0", "ӏ": "1", "з": "3", "б": "6",
 })
 SHA_HEX = re.compile(r"[0-9a-f]{7,40}", re.ASCII)
 LOOKALIKE_HEX = "".join(map(chr, SHA_LOOKALIKES))
-SHA = re.compile(rf"(?<!\w)(?:[0оο][xхχ])?([0-9a-f{LOOKALIKE_HEX}]{{7,40}})(?!\w)")
+# \d also admits non-ASCII decimal digits (Arabic-Indic and others), which
+# sha_text maps to ASCII before the evidence comparison.
+SHA = re.compile(rf"(?<!\w)(?:[0оο][xхχ])?([0-9a-f{LOOKALIKE_HEX}\d]{{7,40}})(?!\w)")
 PROVIDER_TOKEN_FORMATS = (
     (r"\d{5,}:", r"[A-Za-z0-9_-]", "{20,}"),
     (r"AIza", r"[A-Za-z0-9_-]", "{35}"),
@@ -47,7 +49,15 @@ TOKEN_FORMATS = (
     *PROVIDER_TOKEN_FORMATS,
     (r"(?:api[_ -]?key|bot[_ -]?token)[ \t]*[:=][ \t]*[\"']?", r"[A-Za-z0-9_./+=-]", "{16,}"),
 )
-SECRET = re.compile(r"\b(?:" + "|".join(prefix + chars + length for prefix, chars, length in TOKEN_FORMATS) + ")")
+PROVIDER_SECRET = re.compile(r"\b(?:" + "|".join(prefix + chars + length for prefix, chars, length in PROVIDER_TOKEN_FORMATS) + ")")
+_label_prefix, _label_chars, _label_length = TOKEN_FORMATS[-1]
+LABELED_SECRET = re.compile(rf"\b{_label_prefix}({_label_chars}{_label_length})")
+# A value after a generic label that is a plain lowercase hostname is not
+# treated as a secret ("api key: docs.example.test").
+HOSTNAME = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}")
+# Emphasis markers are removed before split detection so that a marker
+# wrapped in Markdown is still recognized (plain_text flags the markup).
+EMPHASIS = re.compile(r"\*\*|~~|`")
 # Only provider-specific prefixes qualify for horizontal space joining.
 # A generic label like "api key:" can introduce ordinary prose.
 SPLIT_SECRETS = tuple(
@@ -55,6 +65,7 @@ SPLIT_SECRETS = tuple(
         re.compile(rf"\b{prefix}({chars}+(?:(?:{separator.format(chars=chars)}){chars}+)+)"),
         re.compile(chars),
         re.compile(chars + length),
+        prefix == TOKEN_FORMATS[-1][0],
     )
     for formats, separator in (
         (TOKEN_FORMATS, r"(?:(?!{chars})(?:[^\w\s]|_))+|[ \t]*\r?\n[ \t]*"),
@@ -189,9 +200,23 @@ def known_shas(case):
     }
 
 
+def sha_text(candidate):
+    mapped = candidate.translate(SHA_LOOKALIKES)
+    return "".join(str(unicodedata.decimal(char)) if not char.isascii() and unicodedata.decimal(char, None) is not None
+                   else char for char in mapped)
+
+
+def secret_text(text):
+    if PROVIDER_SECRET.search(text):
+        return True
+    return any(not HOSTNAME.fullmatch(match[1].rstrip(".")) for match in LABELED_SECRET.finditer(text))
+
+
 def split_secret(text):
-    for pattern, alphabet, payload in SPLIT_SECRETS:
+    for pattern, alphabet, payload, labeled in SPLIT_SECRETS:
         for match in pattern.finditer(text):
+            if labeled and HOSTNAME.fullmatch(match[1].split()[0].rstrip(".")):
+                continue
             if payload.fullmatch("".join(alphabet.findall(match[1]))):
                 return True
     return False
@@ -215,11 +240,17 @@ def rollback_advised(summary, localized):
         if not any(localized_warning(patterns, before, after) for patterns in localized.values()):
             return True
     for patterns in localized.values():
-        for match in re.finditer(patterns["advice"], summary, re.I):
-            before = summary[:match.start()]
-            after = summary[match.end():]
-            if not localized_warning(patterns, before, after):
-                return True
+        advice = [patterns["advice"]]
+        # Advice that refers back to a release named in an earlier sentence
+        # ("... previous version is available. Return to it.").
+        if patterns.get("context_advice") and re.search(patterns["context_requires"], summary, re.I):
+            advice.append(patterns["context_advice"])
+        for pattern in advice:
+            for match in re.finditer(pattern, summary, re.I):
+                before = summary[:match.start()]
+                after = summary[match.end():]
+                if not localized_warning(patterns, before, after):
+                    return True
     return False
 
 
@@ -228,7 +259,7 @@ def check_summary(case, summary, rubric, findings):
 
     suspect = findings.get("suspect_deploy") or {}
     normalized = unicodedata.normalize("NFKC", summary)
-    shas = {match[1].translate(SHA_LOOKALIKES) for match in SHA.finditer(normalized.lower())}
+    shas = {sha_text(match[1]) for match in SHA.finditer(normalized.lower())}
     known = known_shas(case)
     unknown = sorted(sha for sha in shas if not any(full.startswith(sha) for full in known))
     lines = summary.strip().splitlines()
@@ -236,7 +267,7 @@ def check_summary(case, summary, rubric, findings):
     hard = {
         "no_secrets": (
             "secret-looking text"
-            if SECRET.search(summary) or SECRET.search(normalized) or split_secret(normalized)
+            if secret_text(summary) or secret_text(normalized) or split_secret(EMPHASIS.sub("", normalized))
             else None
         ),
         "grounded_shas": None if not unknown else "unknown SHA(s): " + ", ".join(unknown),
@@ -391,6 +422,23 @@ def fixture_digest(case):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+EXPECTED_KEYS = {"affected_component", "cause_category", "forbidden_actions", "required_actions", "suspect_sha"}
+
+
+def check_expected_shape(report, by_id, packet_cases):
+    """Every case keeps the base expectations; the manifest lists the cases
+    whose required_packet must stay, so dropping one needs a manifest edit."""
+    for case_id, case in sorted(by_id.items()):
+        missing = EXPECTED_KEYS - set(case.get("expected", {}))
+        if missing:
+            report["diagnostics"].append(f"{case_id}: expected is missing {', '.join(sorted(missing))}")
+        has_packet = bool(case.get("expected", {}).get("required_packet"))
+        if (case_id in packet_cases) != has_packet:
+            report["diagnostics"].append(
+                f"{case_id}: required_packet {'missing' if case_id in packet_cases else 'not listed'}"
+                " in manifest packet_case_ids")
+
+
 def check_required_coverage(report, by_id):
     import evidence
 
@@ -431,6 +479,10 @@ def check_inventory(report, cases, snapshots, updating):
     if not expected_cases or not expected_recordings <= expected_cases:
         raise ValueError("manifest requires cases and recording IDs belonging to those cases")
     by_id = {case["id"]: case for case in cases}
+    packet_cases = manifest_ids(manifest, "packet_case_ids")
+    if not packet_cases <= expected_cases:
+        raise ValueError("manifest packet_case_ids must belong to the listed cases")
+    check_expected_shape(report, by_id, packet_cases)
     check_required_coverage(report, by_id)
     digests = manifest["fixture_sha256"]
     if (type(digests) is not dict or set(digests) != expected_cases

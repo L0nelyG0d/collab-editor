@@ -30,6 +30,17 @@
     "github-unavailable",
     "latency-with-stray-5xx"
   ],
+  "packet_case_ids": [
+    "app-5xx",
+    "bad-alarm-timestamp",
+    "down-after-deploy",
+    "github-unavailable",
+    "latency-with-stray-5xx",
+    "logs-unavailable",
+    "low-traffic",
+    "missing-fields",
+    "no-production-deploys"
+  ],
   "fixture_sha256": {
     "alb-only-5xx": "d30bfd175392a832ad013d42bc4e58c553eea67b53e75c48fe83ae865361f702",
     "app-5xx": "f7562264a49554777796726ebcc371cedaaaa18874775967c941abacf75620ad",

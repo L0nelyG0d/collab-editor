@@ -648,3 +648,51 @@ func hijackThenPanic(t *testing.T) (any, *logBuffer, *logBuffer) {
 		return nil, nil, nil
 	}
 }
+
+// TestLogsWebSocketPanicAfterAccept (#149): a handler that accepts a
+// WebSocket, defers closing it and then panics gets one "websocket session"
+// record with status 500 and level ERROR and one "handler panic" record,
+// net/http logs nothing, and the client sees the connection close quickly
+// instead of waiting for its own deadline.
+func TestLogsWebSocketPanicAfterAccept(t *testing.T) {
+	t.Parallel()
+	rawURL, logs, httpErrs := panicEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		setLogUser(r.Context(), 42)
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow() //nolint:errcheck // the deferred close under test
+		panic(panicMarker)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	h := http.Header{}
+	h.Set("traceparent", "00-"+inTrace+"-"+inParent+"-01")
+	h.Set("X-Request-ID", inRequestID)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(rawURL, "http"), &websocket.DialOptions{HTTPHeader: h})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow() //nolint:errcheck // test cleanup
+	readCtx, readCancel := context.WithTimeout(context.Background(), time.Second)
+	defer readCancel()
+	if _, _, err := conn.Read(readCtx); err == nil || errors.Is(err, context.DeadlineExceeded) || readCtx.Err() != nil {
+		t.Fatalf("read after the panic: %v, want the connection closed within 1 s", err)
+	}
+
+	rec := logs.wait(t, "websocket session", "GET /boom", 1)[0]
+	checkCompletion(t, rec, "GET", http.StatusInternalServerError)
+	if rec["level"] != "ERROR" || rec["request_id"] != inRequestID || rec["trace_id"] != inTrace {
+		t.Errorf("websocket panic completion record: %v", rec)
+	}
+	if errRec := logs.wait(t, "handler panic", "", 1)[0]; errRec["level"] != "ERROR" || errRec["panic_type"] != "string" {
+		t.Errorf("panic error record: %v", errRec)
+	}
+	if n := len(logs.find(t, "websocket session", "GET /boom")); n != 1 {
+		t.Errorf("%d websocket session records, want 1", n)
+	}
+	if s := httpErrs.String(); s != "" {
+		t.Errorf("net/http logged:\n%s", s)
+	}
+}

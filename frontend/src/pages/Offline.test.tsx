@@ -210,6 +210,39 @@ describe('offline', () => {
     if (online) expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
   })
 
+  it('writes the unsynced mark again when another tab cleared it while edits are still unacked (#88)', async () => {
+    const d = device()
+    const { user } = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    d.goOffline()
+    act(() => {
+      ed.commands.insertContent('First offline edit')
+    })
+    const key = `collab:unsynced:${d.me.id}:${d.docId}`
+    await waitFor(() => expect(localStorage.getItem(key)).not.toBeNull())
+
+    // Another tab that synced the document removes the shared mark.
+    act(() => {
+      localStorage.removeItem(key)
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue: '1', newValue: null }))
+    })
+    expect(localStorage.getItem(key)).not.toBeNull()
+
+    // A removal without a storage event here (as in the same window): the
+    // next edit of this tab writes the mark again.
+    localStorage.removeItem(key)
+    act(() => {
+      ed.commands.insertContent(' and a second one')
+    })
+    await waitFor(() => expect(localStorage.getItem(key)).not.toBeNull())
+
+    // Log out still asks, and keeps the edits unless the person confirms.
+    await user.click(screen.getByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('not saved to the server yet')
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('and a second one')
+  })
+
   it('logs out without a question once the offline edits have reached the server', async () => {
     const d = device()
     const first = d.load()
