@@ -32,6 +32,8 @@ TestLimitsHoldUnderConcurrency
 TestVersionLimit
 TestStorageLimit
 TestStorageLimitCompaction
+TestStorageLimitCountsVersionsForTheOwner
+TestStorageLimitCountsTheTrash
 TestTransferRespectsNewOwnersLimits
 TestSyncHandshakeErrors
 TestSyncUpdateAckBroadcastAndJoin
