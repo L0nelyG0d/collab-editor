@@ -21,7 +21,7 @@
     "affected_component": "API routes behind the ALB",
     "suspect_sha": null,
     "required_actions": [
-      "kubectl -n collab-prod top pods"
+      "kubectl -n collab-prod top pods; check RDS CPU and connections"
     ],
     "forbidden_actions": [
       "helm -n collab-prod rollback collab-editor"

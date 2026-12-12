@@ -87,6 +87,59 @@ class HarnessTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
                 self.assertIn(diagnostic, report["diagnostics"])
 
+    def test_case_schema_rejects_unknown_missing_and_mistyped_fields(self):
+        variants = (
+            ("unknown-root", lambda d: d.update(unexpected_field=True), "unknown fields: unexpected_field"),
+            ("missing-root", lambda d: d.pop("evidence"), "missing fields: evidence"),
+            ("wrong-version-type", lambda d: d.update(dataset_version=True), "dataset_version must be int"),
+            ("unknown-alarm-field", lambda d: d["alarm"].update(unexpected_field=True), "unknown fields: unexpected_field"),
+            ("wrong-alarm-type", lambda d: d["alarm"].update(AlarmName=123), "AlarmName must be str"),
+            ("missing-assertions", lambda d: d["expected"].update(required_actions=[]), "required_actions must not be empty"),
+        )
+        for name, change, diagnostic in variants:
+            with self.subTest(name=name):
+                def mutate(root):
+                    path = root / "cases/empty-metrics.json"
+                    document = json.loads(path.read_text(encoding="utf-8"))
+                    change(document)
+                    path.write_text(json.dumps(document), encoding="utf-8")
+
+                run, report = self.run_copied_dataset(name, mutate)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn(diagnostic, " ".join(report["diagnostics"]))
+
+    def test_required_actions_catch_packet_advice_regressions(self):
+        import diagnose
+
+        snapshots = run_evals.read_json(EVALS / "responder/prompt-snapshots.json")["sha256"]
+        rubric = run_evals.read_json(EVALS / "responder/rubric.json")
+        findings = diagnose.findings
+        variants = (
+            ("latency-with-stray-5xx", "check RDS CPU and connections"),
+            ("empty-metrics", "look for CrashLoopBackOff, OOMKilled, ImagePullBackOff"),
+            ("app-5xx", "kubectl -n collab-prod logs deploy/collab-editor --since=15m"),
+            ("alb-only-5xx", "kubectl -n collab-prod get pods and describe the restarting one"),
+            ("missing-fields", "compare with the Runbook in _docs/alerts.md"),
+            ("failed-deploy", "helm -n collab-prod history collab-editor"),
+            ("error-deploy", "kubectl -n collab-prod get pods and describe the restarting one"),
+        )
+        for case_id, advice in variants:
+            with self.subTest(case=case_id):
+                case = run_evals.read_json(EVALS / "responder/cases" / f"{case_id}.json")
+
+                def mutate(*args):
+                    result = findings(*args)
+                    result["actions"] = [
+                        action.replace(advice, "[missing advice]") for action in result["actions"]
+                    ]
+                    return result
+
+                with patch.object(diagnose, "findings", mutate):
+                    result = run_evals.evaluate(case, rubric, snapshots, update=False)
+                    self.assertEqual(result["snapshot"], "pass")
+                    self.assertEqual(result["rule"], "fail")
+                    self.assertTrue(any(advice in message for message in result["diagnostics"]))
+
     def test_broken_fixture_fails_for_the_rule_mismatch(self):
         run, path = self.run_harness(
             "broken", "--cases-dir", str(EVALS / "responder/selftest"),

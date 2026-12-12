@@ -72,6 +72,7 @@
     "affected_component": "all routes (health check /healthz)",
     "suspect_sha": "a1c203e",
     "required_actions": [
+      "kubectl -n collab-prod get pods; look for CrashLoopBackOff, OOMKilled, ImagePullBackOff",
       "helm -n collab-prod history collab-editor"
     ],
     "forbidden_actions": [

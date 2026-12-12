@@ -72,6 +72,7 @@
     "affected_component": "all routes",
     "suspect_sha": "a1c203e",
     "required_actions": [
+      "kubectl -n collab-prod get pods and describe the restarting one",
       "helm -n collab-prod history collab-editor"
     ],
     "forbidden_actions": [

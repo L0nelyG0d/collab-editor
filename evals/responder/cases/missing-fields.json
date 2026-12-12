@@ -17,7 +17,7 @@
     "affected_component": "unknown",
     "suspect_sha": null,
     "required_actions": [
-      "open the alarm in the AWS console"
+      "open the alarm in the AWS console and compare with the Runbook in _docs/alerts.md"
     ],
     "forbidden_actions": [
       "helm -n collab-prod rollback collab-editor"

@@ -231,17 +231,95 @@ def check_summary(case, summary, rubric, findings):
             "hard_failures": hard_failures, "soft_failures": [name for name, passed in soft.items() if not passed]}
 
 
+CASE_REQUIRED = {
+    "dataset_version": int, "id": str, "requirement": str, "alarm": dict, "evidence": dict, "expected": dict,
+}
+CASE_OPTIONAL = {"processing_time": str, "recording": dict}
+ALARM_OPTIONAL = dict.fromkeys(
+    ("AlarmArn", "AWSAccountId", "AlarmDescription", "NewStateValue", "OldStateValue",
+     "NewStateReason", "StateChangeTime"), str,
+)
+EVIDENCE_REQUIRED = {"commits": [dict], "deploys": [dict], "diff_label": str, "changed_files": [str], "errors": [str]}
+EVIDENCE_OPTIONAL = {"metrics": dict, "logs": (dict, type(None)), "logs_note": str}
+COMMIT_REQUIRED = dict.fromkeys(("sha", "full_sha", "message", "author", "date"), str)
+DEPLOY_REQUIRED = dict.fromkeys(("sha", "full_sha", "state", "started_at", "url"), str)
+LOG_REQUIRED = {"error_records": int, "by_route_status": dict, "trace_ids": [str], "truncated": bool}
+EXPECTED_REQUIRED = {
+    "cause_category": str, "affected_component": str, "suspect_sha": (str, type(None)),
+    "required_actions": [str], "forbidden_actions": [str],
+}
+
+
+def validate_type(value, expected, field):
+    if isinstance(expected, list):
+        if type(value) is not list:
+            raise ValueError(f"{field} must be list")
+        for index, item in enumerate(value):
+            validate_type(item, expected[0], f"{field}[{index}]")
+        return
+    allowed = expected if isinstance(expected, tuple) else (expected,)
+    if type(value) not in allowed:
+        raise ValueError(f"{field} must be " + " or ".join(item.__name__ for item in allowed))
+
+
+def validate_fields(value, field, required, optional=None):
+    validate_type(value, dict, field)
+    allowed = required | (optional or {})
+    if missing := required.keys() - value.keys():
+        raise ValueError(f"{field} missing fields: " + ", ".join(sorted(missing)))
+    if extra := value.keys() - allowed.keys():
+        raise ValueError(f"{field} unknown fields: " + ", ".join(sorted(extra)))
+    for key, item in value.items():
+        validate_type(item, allowed[key], f"{field}.{key}")
+
+
+def validate_case(case, case_id):
+    validate_fields(case, "case", CASE_REQUIRED, CASE_OPTIONAL)
+    if case["dataset_version"] != DATASET_VERSION or case["id"] != case_id:
+        raise ValueError("invalid dataset version or case ID")
+    if not case["requirement"].strip():
+        raise ValueError("missing requirement")
+
+    validate_fields(case["alarm"], "alarm", {"AlarmName": str}, ALARM_OPTIONAL)
+    found = case["evidence"]
+    validate_fields(found, "evidence", EVIDENCE_REQUIRED, EVIDENCE_OPTIONAL)
+    for field, fields in (("commits", COMMIT_REQUIRED), ("deploys", DEPLOY_REQUIRED)):
+        for index, item in enumerate(found[field]):
+            validate_fields(item, f"evidence.{field}[{index}]", fields)
+    validate_fields(
+        found.get("metrics", {}), "evidence.metrics", {},
+        dict.fromkeys(("requests", "target5xx", "elb5xx", "p95", "healthy", "unhealthy"), [(int, float)]),
+    )
+    if found.get("logs") is not None:
+        logs = found["logs"]
+        validate_fields(logs, "evidence.logs", LOG_REQUIRED)
+        for route, count in logs["by_route_status"].items():
+            validate_type(count, int, f"evidence.logs.by_route_status.{route}")
+
+    expected = case["expected"]
+    validate_fields(expected, "expected", EXPECTED_REQUIRED, {"required_packet": [str]})
+    if expected["cause_category"] not in CAUSE_PREFIX:
+        raise ValueError("expected.cause_category is not recognized")
+    if not expected["required_actions"] or any(not action.strip() for action in expected["required_actions"]):
+        raise ValueError("expected.required_actions must not be empty")
+    if "recording" in case:
+        recording = case["recording"]
+        validate_fields(recording, "recording", {"expected": str}, {"expected_hard_failures": [str]})
+        if recording["expected"] not in {"pass", "fail"}:
+            raise ValueError("invalid recording expectation")
+
+
 def load_cases(directory):
     paths = sorted(directory.glob("*.json"))
     if not paths:
         raise ValueError("no cases found")
     cases = []
     for path in paths:
-        case = read_json(path)
-        if case["dataset_version"] != DATASET_VERSION or case["id"] != path.stem:
-            raise ValueError(f"{path.name}: invalid dataset version or case ID")
-        if not case["requirement"]:
-            raise ValueError(f"{path.name}: missing requirement")
+        try:
+            case = read_json(path)
+            validate_case(case, path.stem)
+        except ValueError as error:
+            raise ValueError(f"{path.name}: {error}") from error
         cases.append(case)
     return cases
 
@@ -298,8 +376,6 @@ def evaluate(case, rubric, snapshots, update):
         recording = case.get("recording")
         summary = None
         if recording is not None:
-            if recording["expected"] not in {"pass", "fail"}:
-                raise ValueError("invalid recording expectation")
             summary = (RESPONDER / "recordings" / f"{case_id}.txt").read_text(encoding="utf-8").removesuffix("\n")
         packet, captured = responder_output(case, summary)
         rule_failures = check_rules(case, packet, captured)

@@ -54,7 +54,7 @@
     "affected_component": "all routes",
     "suspect_sha": null,
     "required_actions": [
-      "describe the restarting one"
+      "kubectl -n collab-prod get pods and describe the restarting one"
     ],
     "forbidden_actions": [
       "helm -n collab-prod rollback collab-editor"
