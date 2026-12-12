@@ -1,0 +1,2 @@
+Slow responses reached a p95 of 2.10 seconds on API routes behind the ALB.
+Next action: Check CPU and memory usage on the production pods.

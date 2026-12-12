@@ -1,0 +1,36 @@
+name: AI evals
+
+on:
+  pull_request:
+    paths:
+      - 'evals/**'
+      - 'infra/lambda/oncall/**'
+      - '.github/workflows/ai-evals.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'evals/**'
+      - 'infra/lambda/oncall/**'
+      - '.github/workflows/ai-evals.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ai-evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Self-test
+        run: python -m unittest discover -s evals -v
+      - name: Run responder evals and verify identical results
+        run: |
+          python evals/run_evals.py
+          cp evals/out/results.json "$RUNNER_TEMP/responder-evals-first.json"
+          python evals/run_evals.py
+          diff -u "$RUNNER_TEMP/responder-evals-first.json" evals/out/results.json

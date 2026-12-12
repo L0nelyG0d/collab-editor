@@ -1,0 +1,2 @@
+No healthy targets are indicated by the down alarm. The metric window is empty.
+Next action: Check whether production pods are ready.

@@ -1,0 +1,63 @@
+{
+  "dataset_version": 1,
+  "id": "unknown-alarm",
+  "requirement": "_docs/alerts.md#ai-on-call-responder — Health evidence diagnoses an unrecognized alarm type",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-synthetic-unknown",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {
+      "requests": [
+        120,
+        123,
+        121
+      ],
+      "target5xx": [
+        0,
+        0,
+        0
+      ],
+      "elb5xx": [
+        0,
+        0,
+        0
+      ],
+      "p95": [
+        0.08,
+        0.09,
+        0.11
+      ],
+      "healthy": [
+        2,
+        0,
+        0
+      ],
+      "unhealthy": [
+        0,
+        0,
+        0
+      ]
+    },
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": null,
+    "logs_note": "not configured"
+  },
+  "expected": {
+    "cause_category": "no_healthy_target",
+    "affected_component": "all routes (health check /healthz)",
+    "suspect_sha": null,
+    "required_actions": [
+      "kubectl -n collab-prod get pods; look for CrashLoopBackOff, OOMKilled, ImagePullBackOff"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ]
+  }
+}

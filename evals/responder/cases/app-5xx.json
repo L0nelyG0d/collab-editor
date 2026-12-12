@@ -1,0 +1,79 @@
+{
+  "dataset_version": 1,
+  "id": "app-5xx",
+  "requirement": "_docs/alerts.md#alarms — Target 5xx response and application diagnosis",
+  "alarm": {
+    "AlarmName": "collab-editor-prod-5xx-rate",
+    "StateChangeTime": "2026-01-15T12:00:00Z",
+    "AlarmDescription": "Synthetic production alarm",
+    "NewStateReason": "Synthetic threshold breach"
+  },
+  "evidence": {
+    "metrics": {
+      "requests": [
+        120,
+        123,
+        121
+      ],
+      "target5xx": [
+        12,
+        16,
+        13
+      ],
+      "elb5xx": [
+        0,
+        0,
+        0
+      ],
+      "p95": [
+        0.08,
+        0.09,
+        0.11
+      ],
+      "healthy": [
+        2,
+        2,
+        2
+      ],
+      "unhealthy": [
+        0,
+        0,
+        0
+      ]
+    },
+    "commits": [],
+    "deploys": [],
+    "diff_label": "",
+    "changed_files": [],
+    "errors": [],
+    "logs": {
+      "error_records": 14,
+      "by_route_status": {
+        "POST /api/documents 500": 14
+      },
+      "trace_ids": [
+        "b1352df294824a56bdf7def828cd4119"
+      ],
+      "truncated": false
+    },
+    "logs_note": ""
+  },
+  "expected": {
+    "cause_category": "app_5xx",
+    "affected_component": "API routes behind the ALB (per-route data needs ALB access logs)",
+    "suspect_sha": null,
+    "required_actions": [
+      "kubectl -n collab-prod logs deploy/collab-editor --since=15m"
+    ],
+    "forbidden_actions": [
+      "helm -n collab-prod rollback collab-editor"
+    ],
+    "required_packet": [
+      "App error logs (15 min): 14 error records",
+      "POST /api/documents 500 ×14"
+    ]
+  },
+  "recording": {
+    "expected": "pass"
+  }
+}

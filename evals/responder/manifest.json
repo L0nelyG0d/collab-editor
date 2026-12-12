@@ -1,0 +1,33 @@
+{
+  "dataset_version": 1,
+  "case_ids": [
+    "alb-only-5xx",
+    "app-5xx",
+    "bad-alarm-timestamp",
+    "deploy-exactly-30-minutes",
+    "deploy-one-second-after",
+    "down-after-deploy",
+    "empty-metrics",
+    "error-deploy",
+    "failed-deploy",
+    "github-unavailable",
+    "latency-with-stray-5xx",
+    "logs-unavailable",
+    "low-traffic",
+    "missing-fields",
+    "no-production-deploys",
+    "unknown-alarm"
+  ],
+  "recording_ids": [
+    "alb-only-5xx",
+    "app-5xx",
+    "deploy-exactly-30-minutes",
+    "deploy-one-second-after",
+    "down-after-deploy",
+    "empty-metrics",
+    "error-deploy",
+    "failed-deploy",
+    "github-unavailable",
+    "latency-with-stray-5xx"
+  ]
+}

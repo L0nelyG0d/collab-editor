@@ -1,0 +1,2 @@
+Application 5xx responses dominate the alarm. App logs show errors on document creation.
+Next action: Inspect the app deployment logs for the first document-creation error.
