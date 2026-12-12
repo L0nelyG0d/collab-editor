@@ -104,3 +104,6 @@ TestUpdateDuringTransfer
 TestUpdateDuringTransferToOwnerWithRoom
 TestCompactDuringTransfer
 TestCopyWhileSourceGrows
+TestLogBytesFollowsTheUpdateLog
+TestLogBytesBackfill
+TestUsageQueryDoesNotReadTheUpdateLog

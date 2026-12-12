@@ -17,7 +17,7 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | table | columns |
 |---|---|
 | users | id bigserial pk, username text unique, password_hash text, created_at |
-| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, link_role text null in ('viewer','editor'), trashed_at null, created_at, updated_at |
+| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, log_bytes bigint default 0, link_role text null in ('viewer','editor'), trashed_at null, created_at, updated_at |
 | doc_updates | doc_id fk documents on delete cascade, seq bigint, data bytea, pk (doc_id, seq) |
 | doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
 | access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |

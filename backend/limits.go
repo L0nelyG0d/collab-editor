@@ -76,10 +76,13 @@ func (l limits) storageError() error {
 
 // usageSQL counts the documents of user $1 and the bytes stored for them:
 // snapshots, update log and versions. octet_length reads only the size, not
-// the content. A fixed query: the user is always a bound argument.
+// the content. The update log is read from documents.log_bytes, kept by
+// triggers (db/schema.sql), so the cost of this query, paid by every live
+// write under the owner's lock, does not grow with the number of log rows
+// (#92); it reads one row per document and its versions, both limited. A
+// fixed query: the user is always a bound argument.
 const usageSQL = `SELECT (SELECT count(*) FROM documents WHERE owner_id = $1),
-	(SELECT COALESCE(sum(octet_length(snapshot)), 0) FROM documents WHERE owner_id = $1)
-	+ (SELECT COALESCE(sum(octet_length(x.data)), 0) FROM doc_updates x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = $1)
+	(SELECT COALESCE(sum(COALESCE(octet_length(snapshot), 0) + log_bytes), 0) FROM documents WHERE owner_id = $1)
 	+ (SELECT COALESCE(sum(octet_length(x.state)), 0) FROM doc_versions x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = $1)`
 
 // lockUsage locks userID's account against other limited writes until tx ends
@@ -145,6 +148,5 @@ const compactedBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0)
 	FROM documents d WHERE d.id = $1::uuid`
 
 // documentBytesSQL is the size of document $1 without its versions.
-const documentBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0)
-	+ (SELECT COALESCE(sum(octet_length(data)), 0) FROM doc_updates WHERE doc_id = d.id)
+const documentBytesSQL = `SELECT COALESCE(octet_length(d.snapshot), 0) + d.log_bytes
 	FROM documents d WHERE d.id = $1::uuid`
