@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -166,6 +167,62 @@ func TestStorageUsageCountsEachByteOnce(t *testing.T) {
 				used += len(data)
 			}
 			tt.check(t, env, s, used)
+		})
+	}
+}
+
+// A snapshot on a shared document uses only its owner's storage (#151).
+func TestStorageUsageCountsSnapshotsOnlyForTheOwner(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.StoragePerUser = 1000
+	owner, ownerUser := env.registered()
+	shared := owner.createDoc("Shared snapshot")["id"].(string)
+
+	members := []struct {
+		role   string
+		client *client
+		userID int64
+	}{
+		{role: roleEditor},
+		{role: roleViewer},
+	}
+	for i := range members {
+		c, user := env.registered()
+		members[i].client, members[i].userID = c, user.ID
+		addMember(t, shared, user.ID, members[i].role)
+	}
+
+	snapshot := []byte(strings.Repeat("s", 900))
+	if _, err := testDB(t).Exec(context.Background(),
+		"UPDATE documents SET snapshot = $2, snapshot_seq = 1, last_seq = 1 WHERE id = $1::uuid",
+		shared, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedFor(t, ownerUser.ID); got != 900 {
+		t.Errorf("owner usage = %d bytes, want 900", got)
+	}
+
+	for _, member := range members {
+		t.Run(member.role, func(t *testing.T) {
+			if got := storedFor(t, member.userID); got != 0 {
+				t.Errorf("member usage before own writes = %d bytes, want 0", got)
+			}
+
+			own := member.client.createDoc("Member's own document")["id"].(string)
+			w, _, _ := env.join(member.client, own)
+			w.send(updateFrame(1, strings.Repeat("u", 600)))
+			if !ackedOrFull(w) {
+				t.Errorf("600-byte update in member's own document closed with %d, want ACK", closeStorageFull)
+			}
+			r := member.client.do("POST", "/api/documents/"+own+"/versions",
+				map[string]string{"name": "Own version", "state": b64(strings.Repeat("v", 300))})
+			if r.Code != http.StatusCreated {
+				t.Errorf("300-byte version in member's own document = HTTP %d, want %d", r.Code, http.StatusCreated)
+			}
+			if got := storedFor(t, member.userID); got != 900 {
+				t.Errorf("member usage after 600-byte update and 300-byte version = %d bytes, want 900", got)
+			}
 		})
 	}
 }
