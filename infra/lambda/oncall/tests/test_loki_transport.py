@@ -1,0 +1,115 @@
+"""#135 #136: the Loki request never follows a redirect (the token must not reach another host) and
+never runs past its total time budget, however slowly the server sends. Local servers only."""
+
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import evidence  # noqa: E402
+
+AUTH = "Basic dGVzdDp0b2tlbg=="
+
+
+def fetch(request, budget, max_bytes=2_000_000):
+    # Before #135/#136 the Loki call was a plain urlopen with a per-read timeout; use that path
+    # when the dedicated transport does not exist yet, so the regression shows as a failed assertion.
+    if hasattr(evidence, "loki_get"):
+        return evidence.loki_get(request, budget=budget, max_bytes=max_bytes)
+    with urllib.request.urlopen(request, timeout=budget) as response:
+        return response.read()
+
+
+def serve(handler_class):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler_class)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+class Quiet(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class LokiTransportTest(unittest.TestCase):
+    def start(self, handler_class):
+        server, url = serve(handler_class)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return url
+
+    def test_135_a_redirect_is_not_followed_and_the_token_stays_put(self):
+        seen = []
+
+        class Target(Quiet):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                body = b'{"status":"success","data":{"result":[]}}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        target = self.start(Target)
+
+        class Redirect(Quiet):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", target + "/steal")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        origin = self.start(Redirect)
+        request = urllib.request.Request(origin + "/loki/api/v1/query_range", headers={"Authorization": AUTH})
+        try:
+            fetch(request, budget=2.0)
+            followed = True
+        except urllib.error.HTTPError as error:
+            followed = False
+            self.assertEqual(error.code, 302)
+        self.assertEqual(seen, [], "the redirect target must never be contacted with the Grafana token")
+        self.assertFalse(followed)
+
+    def test_136_a_slow_drip_response_stops_at_the_total_deadline(self):
+        class Drip(Quiet):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "40")
+                self.end_headers()
+                try:
+                    for _ in range(40):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.1)
+                except OSError:
+                    pass
+
+        url = self.start(Drip)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            fetch(urllib.request.Request(url), budget=1.0)
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_136_an_oversized_response_is_refused(self):
+        class Big(Quiet):
+            def do_GET(self):
+                body = b"x" * 5000
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        url = self.start(Big)
+        with self.assertRaises(evidence.LogsUnavailable):
+            fetch(urllib.request.Request(url), budget=2.0, max_bytes=1000)
+
+
+if __name__ == "__main__":
+    unittest.main()
