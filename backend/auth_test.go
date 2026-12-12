@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -322,14 +323,70 @@ func TestSessionExpiresAfterSevenDays(t *testing.T) {
 
 func TestSecureCookie(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
-	env.srv.CookieSecure = true
-	name := uniqueName(t)
-	cleanupUser(t, name)
-	r := env.client().do("POST", "/api/register", map[string]string{"username": name, "password": "password123"})
-	for _, name := range []string{sessionCookie, knownDeviceCookie} {
-		if sc := setCookieLine(r.Header, name); r.Code != 201 || !strings.Contains(sc, "; Secure") {
-			t.Fatalf("register = %d, Set-Cookie %q, want Secure", r.Code, sc)
-		}
+	db := testDB(t)
+	for _, mode := range []struct {
+		appEnv string
+		secure bool
+	}{
+		{appEnv: "production", secure: true},
+		{appEnv: "development", secure: false},
+	} {
+		t.Run(mode.appEnv, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"APP_ENV":      mode.appEnv,
+				"DATABASE_URL": db.Config().ConnString(),
+				"JWT_SECRET":   string(testSecret),
+			}
+			cfg, err := configFromEnv(func(key string) string { return env[key] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := NewServer(db, []byte(cfg.JWTSecret), cfg.CookieSecure)
+			t.Cleanup(srv.Shutdown)
+			handler := srv.Handler()
+
+			username := uniqueName(t)
+			cleanupUser(t, username)
+			body := `{"username":` + strconv.Quote(username) + `,"password":"password123"}`
+			// Login uses the user created by the preceding registration.
+			for _, endpoint := range []struct {
+				name   string
+				status int
+			}{
+				{name: "register", status: http.StatusCreated},
+				{name: "login", status: http.StatusOK},
+			} {
+				t.Run(endpoint.name, func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodPost, "/api/"+endpoint.name, strings.NewReader(body))
+					req.Header.Set("Content-Type", "application/json")
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+					if rec.Code != endpoint.status {
+						t.Fatalf("status = %d, want %d", rec.Code, endpoint.status)
+					}
+					for _, want := range []struct {
+						name string
+						path string
+					}{
+						{name: sessionCookie, path: "/"},
+						{name: knownDeviceCookie, path: "/api/login"},
+					} {
+						cookie, err := http.ParseSetCookie(setCookieLine(rec.Header(), want.name))
+						if err != nil {
+							t.Errorf("%s cookie missing or invalid: %v", want.name, err)
+							continue
+						}
+						if cookie.Secure != mode.secure {
+							t.Errorf("%s Secure = %t, want %t", want.name, cookie.Secure, mode.secure)
+						}
+						if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != want.path {
+							t.Errorf("%s attributes = HttpOnly:%t SameSite:%v Path:%q, want HttpOnly:true SameSite:Lax Path:%q",
+								want.name, cookie.HttpOnly, cookie.SameSite, cookie.Path, want.path)
+						}
+					}
+				})
+			}
+		})
 	}
 }
