@@ -146,56 +146,58 @@ Next steps:
 
 **Tests.** `python -m unittest discover -s infra/lambda/oncall/tests` (CI: Oncall workflow). The golden cases in `test_responder.py` pin the deterministic diagnosis for each failure type, so a change to the rules shows up as a failing case.
 
-## Container Insights: pod metrics, pod logs, USE dashboard (#116, #118)
+## Grafana Cloud: pod metrics, pod logs, USE dashboard (#116, #118)
 
-**Decision (user, 2026-12-12):** CloudWatch Container Insights for both pod metrics (#116) and pod logs (#118), shared, so logs are shipped once. Not metrics-server + kube-state-metrics + Grafana Cloud, not a separate Fluent Bit DaemonSet. Tracing (#117) is not part of this.
+**Decision (user, 2026-12-12, "Switch to Grafana"):** Grafana Cloud Free instead of CloudWatch Container Insights (about $52 a month at US East rates against $0). One Grafana Alloy pod ships both pod metrics (#116) and pod logs (#118), so logs are shipped once. Tracing (#117) is not part of this. The on-call responder's bounded log query (#118) follows separately.
 
-**What `infra/environments/prod/observability.tf` adds**
-- The `amazon-cloudwatch-observability` EKS addon (CloudWatch agent + Fluent Bit) in **standard** mode (not enhanced), with Application Signals/traces off. Its pods use the node role, which gets `CloudWatchAgentServerPolicy`.
-- Log groups created before the addon, each with an explicit retention: `/aws/containerinsights/collab-editor-prod/application` (pod stdout/stderr, 7 days), `.../performance` (metric records, 1 day; the metrics themselves stay), `.../dataplane` and `.../host` (kubelet/node logs the addon ships by default, 1 day).
-- Dashboard `collab-editor-prod-use`: pod CPU and memory % of limit, pod CPU/memory requests % of node, container restarts, node CPU/memory/disk %, and RDS `CPUUtilization`, `DatabaseConnections`, `FreeableMemory` for the prod DB (RDS already publishes these; nothing is collected for them).
-- The on-call Lambda role (`alerts.tf`) may run Logs Insights queries on the application group only (`logs:StartQuery` scoped to it, `logs:GetQueryResults`); no write or delete on any log group.
+**What is in the repo**
+- `deploy/k8s/alloy-values.yaml`: chart `grafana/alloy` 1.16.1 (latest on Artifact Hub, read 2026-12-12) as **one Deployment pod** in namespace `monitoring`, no DaemonSet, no kube-state-metrics, no node-exporter, no config reloader. Installed with Helm like Traefik (no Helm or Kubernetes provider in Terraform: the prod root creates the cluster, and a provider configured from a cluster made in the same apply is fragile).
+  - Metrics: the kubelet's cAdvisor endpoint of each node, through the API server proxy, every 60 s, filtered by an allowlist: container CPU, memory working set, memory limit, CPU quota/period (limit), CPU throttling (`container_cpu_cfs_*`), OOM events, container start time, filesystem usage, node CPU cores and memory. Only containers in `collab-prod`, `collab-dev`, `traefik`, `kube-system`, `monitoring` plus the node itself.
+  - Logs: stdout/stderr of pods in `collab-prod`, `collab-dev`, `traefik`, read from the Kubernetes API (no host paths), labels `cluster`, `namespace`, `pod`, `container`, `app`.
+- `infra/environments/prod/observability.tf`: only the CloudWatch dashboard `collab-editor-prod-db` with RDS `CPUUtilization`, `DatabaseConnections`, `FreeableMemory` (RDS publishes these already). One dashboard, 3 metrics: inside CloudWatch's free 3 dashboards of up to 50 metrics each, and the only dashboard in this repo.
+- Removed against the first version of this PR: the `amazon-cloudwatch-observability` addon, its 4 log groups, `CloudWatchAgentServerPolicy` on the node role (#128: no pod gets CloudWatch write rights any more) and the on-call role's Logs Insights grant.
 
-**Signals, checked against standard mode:** utilization and limits/requests, restarts and node saturation are exported. CPU throttling is not a standard-mode metric (enhanced mode adds it, billed per observation); memory pressure shows as memory % of limit near 100 plus restarts.
+**USE signals in Grafana (Explore or a dashboard, data source of the stack's Prometheus):**
+- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app sets no CPU limit, so this is empty for it; use usage in cores instead)
+- Memory % of limit: `container_memory_working_set_bytes / container_spec_memory_limit_bytes`
+- Throttling: `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])`
+- Errors: restarts as `changes(container_start_time_seconds{namespace="collab-prod"}[1h])` (approximate: there is no kube-state-metrics, to save a pod) and `increase(container_oom_events_total[1h])`
+- Node saturation: `rate(container_cpu_usage_seconds_total{container=""}[5m]) / machine_cpu_cores`, `container_memory_working_set_bytes{container=""} / machine_memory_bytes`, `container_fs_usage_bytes{container=""} / container_fs_limit_bytes{container=""}`
+- Not collected: CPU/memory **requests** % of node (that is kube-state-metrics data); `kubectl describe node` shows them.
+- DB: CloudWatch dashboard `collab-editor-prod-db` (or add CloudWatch as a data source in Grafana later).
 
-**Owner steps (on the MacBook, profile `collab`, region `ap-southeast-2`)** — nothing changes in AWS until these are done:
-1. `terraform -chdir=infra/environments/prod init` (a fresh checkout needs the `-backend-config` shown at the top of `infra/environments/prod/backend.tf`)
-2. `terraform -chdir=infra/environments/prod plan` must show only these changes: 4 log groups, 1 IAM policy attachment, the EKS addon, the dashboard, and an in-place update of the on-call IAM policy. If any log group above already exists (the addon was installed by hand), import it first instead of letting the plan fail: `terraform -chdir=infra/environments/prod import aws_cloudwatch_log_group.ci_application /aws/containerinsights/collab-editor-prod/application` (same for the others).
-3. Apply after approval: `terraform -chdir=infra/environments/prod apply`.
-4. Check: `kubectl -n amazon-cloudwatch get pods` shows the agent and Fluent Bit running; after ~10 minutes the dashboard shows pods, and `aws logs tail /aws/containerinsights/collab-editor-prod/application --profile collab --region ap-southeast-2 --since 10m` shows pod logs.
+**Pod capacity (#127).** The single `t3.small` node takes at most **11 pods** (no prefix delegation or `max_pods` override). Pods after this change: collab-prod 1, collab-dev 1, Traefik 1, CoreDNS 2, aws-node 1, kube-proxy 1, Alloy 1 = **8** (the Container Insights version had 10). A `maxSurge: 1` rollout of prod and dev at the same time needs 10; Traefik rolling at the same moment, 11. So there is room for both rollouts; the 11th slot is the last. Anything new (a Job, another add-on, a second replica) has to be counted against this. Alloy requests 50m CPU and 128Mi memory (limit 256Mi) of the node's 2 vCPU / 2 GiB.
 
-**Cost — monthly estimate (estimate only; the owner confirms with Cost Explorer after applying)**
+**Expected volume.** Metrics: about 9 containers × about 11 kept series each + about 15 node series + `up` ≈ **150 active series**; each rollout adds about 15 new series for the new pod name for a while. Even at 100 rollouts a month this stays far below 10k. Logs: about **1 GB a month** (a guess; nothing in the repo measures it; node and kubelet logs are no longer shipped), against 50 GB. Check the real numbers after a day in the stack's usage/billing page.
 
-Sources, read 2026-12-12: [AWS CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/) and [Grafana Cloud Free](https://grafana.com/get/). Region: `ap-southeast-2` (Sydney), the only region `infra/environments/prod/variables.tf` allows. The AWS page, as read, shows only US East rates ("Pricing values displayed here are based on US East Regions"; "Pricing varies by Region"), so the dollar figures below use those rates; check the Sydney rates with the page's region selector before approval.
+**Owner steps** — nothing changes in AWS or Grafana until these are done.
+1. Create the stack: sign up at grafana.com (Free, no card) and create a Grafana Cloud stack. In the Cloud Portal, open the stack's **Prometheus** tile and note the remote write URL (ends in `/api/prom/push`) and the username (number); open the **Loki** tile and note its URL (ends in `/loki/api/v1/push`) and username.
+2. Create one token: Cloud Portal → Access Policies → create a policy with scopes `metrics:write` and `logs:write` for this stack only, then add a token to it. Copy it once; do not paste it into a file, chat or issue.
+3. Create the Kubernetes Secret on the MacBook (kube context of the prod cluster). Exact names: namespace `monitoring`, Secret `grafana-cloud`, keys `prom-url`, `prom-user`, `loki-url`, `loki-user`, `token`. The token is read without echo so it stays out of shell history:
+   ```
+   kubectl create namespace monitoring
+   read -rs GC_TOKEN
+   kubectl -n monitoring create secret generic grafana-cloud \
+     --from-literal=prom-url='<Prometheus URL>' --from-literal=prom-user='<Prometheus user>' \
+     --from-literal=loki-url='<Loki URL>' --from-literal=loki-user='<Loki user>' \
+     --from-file=token=<(printf %s "$GC_TOKEN")
+   unset GC_TOKEN
+   ```
+4. Terraform (profile `collab`, region `ap-southeast-2`): `terraform -chdir=infra/environments/prod init` (a fresh checkout needs the `-backend-config` at the top of `backend.tf`), then `terraform -chdir=infra/environments/prod plan`. It must show only: create `aws_cloudwatch_dashboard.db`. (If the earlier Container Insights version of this PR was ever applied, it also shows the addon, 4 log groups, the policy attachment and the on-call policy change being removed; that is expected.) Apply after approval: `terraform -chdir=infra/environments/prod apply`.
+5. Install Alloy: the two `helm` commands at the top of `deploy/k8s/alloy-values.yaml`.
+6. Check: `kubectl -n monitoring get pods` shows one `alloy-…` pod Running; `kubectl -n monitoring logs deploy/alloy | grep -i error` shows no 401/403; `kubectl describe node` shows `Non-terminated Pods: (8 in total)` against `pods: 11` in Allocatable, and the CPU/memory requests. In Grafana, Explore → Prometheus: `up{cluster="collab-editor-prod"}` is 1; Explore → Loki: `{cluster="collab-editor-prod", namespace="collab-prod"}` shows pod logs.
+7. To rotate the token: create a new one, `kubectl -n monitoring delete secret grafana-cloud`, repeat step 3, `kubectl -n monitoring rollout restart deploy/alloy`, then delete the old token in the portal.
 
-Assumptions from the repo: 1 cluster, 1 node (`aws_eks_node_group.main`: `t3.small`, desired/min/max 1, `infra/environments/prod/main.tf`). About 10 pods: collab-editor in `collab-prod` and `collab-dev` (1 replica each, `replicaCount: 1`, autoscaling off in `deploy/helm/collab-editor/values.yaml`), Traefik (1, `deploy/k8s/traefik-values.yaml`), EKS system pods (CoreDNS ×2, aws-node, kube-proxy) and the addon's own pods (CloudWatch agent, Fluent Bit, controller). About 5 services and 5 namespaces (`collab-prod`, `collab-dev`, `traefik`, `kube-system`, `amazon-cloudwatch`). Pod stdout plus node logs: about 1 GB a month (a guess; nothing in the repo measures it).
+**Cost: Grafana Cloud Free limits** (source: [grafana.com/pricing](https://grafana.com/pricing/), read 2026-12-12)
 
-Container Insights, standard mode (counts and per-unit log sizes from the AWS page's EKS example):
-
-| Item | Arithmetic | Monthly |
+| Item | Free tier, as the page states it | This setup |
 |---|---|---|
-| Metrics: 24/cluster, 8/node, 9/pod, 6/service, 6/namespace | 24 + 8×1 + 9×10 + 6×5 + 6×5 = 182 metrics | |
-| Metrics cost (free tier: 10 custom metrics; $0.30 per metric, first 10,000) | (182 − 10) × $0.30 | $51.60 |
-| Performance log records (GB per cluster 0.01621, node 0.21365, pod 0.45845, service 0.02182, namespace 0.0185) | 0.01621 + 0.21365 + 10×0.45845 + 5×0.02182 + 5×0.0185 ≈ 5.02 GB | |
-| Pod and node logs (assumption above) | ≈ 1 GB | |
-| Log ingestion (free tier: 5 GB shared by ingestion, archive storage and Logs Insights scans; $0.50 per GB) | (5.02 + 1 − 5) × $0.50 ≈ 1.02 × $0.50 | ≈ $0.51 |
-| Log storage ($0.03 per GB per month; 1–7 day retention keeps well under 1 GB stored) | < 1 GB × $0.03 | < $0.03 |
-| Logs Insights scans (on-call queries on the ~1 GB application group) | no per-GB rate on the page as read | not priced here |
-| Dashboard (free tier: 3 custom dashboards, up to 50 metrics each) and RDS metrics | free | $0 |
-| **Total** | | **≈ $52 a month** (US East rates) |
+| Price | "Always $0", "No charges ever", "No credit card required" | $0 |
+| Metrics | "Limited to 10k active series per month", 14 days retention | ≈ 150 series |
+| Logs | "Limited to 50 GB ingested per month", 14 day retention | ≈ 1 GB |
+| Users | "Limited to 3 active users per month" | team fits |
+| Kubernetes Monitoring app | 2,232 host hours and 37,944 container hours a month | not used (plain Alloy) |
+| AWS side | not a Grafana charge | Alloy's share of the existing node; data out to the internet from the node may add a little AWS data transfer (about 1–2 GB a month) |
+| DB dashboard | CloudWatch free allowance (3 dashboards, 50 metrics each) | $0 |
 
-Metrics are almost all of it, and they scale with pods: each extra pod adds 9 metrics (9 × $0.30 = $2.70) and about 0.46 GB of performance logs. The free 5 GB of logs is also used by the on-call Lambda logs, so ingestion may cost slightly more.
-
-Grafana Cloud Free (metrics-server + kube-state-metrics + a collector shipping to Grafana Cloud):
-
-| Item | Free tier limit (grafana.com/get) | This setup |
-|---|---|---|
-| Metrics | 10k billable series, 14 days retention | fits only with the collector's series filtered to the needed signals (estimate, not from the page) |
-| Logs | 50 GB, 14 days retention | ≈ 1 GB pod/node logs: fits |
-| Users | 3 active users | fits |
-| Grafana bill | "Free forever access" | $0 |
-| Collector CPU/RAM | not a Grafana charge | extra pods on the single `t3.small` node, which competes with the app pods for its capacity |
-| Egress | not priced on either page read | data sent from the node to Grafana Cloud may add AWS data-transfer charges; check before choosing |
-| RDS panels | — | still need CloudWatch data (`GetMetricData`, see the on-call cost table above) |
-
-**Comparison:** about $52 a month for Container Insights (US East rates, before Sydney adjustment) against about $0 a month for Grafana Cloud Free plus collector capacity on the node and possible egress. The user chose Container Insights anyway (decision above: one AWS-native agent set shared with log shipping in #118, no collector to run on a 1-node cluster). The addon itself has no charge. Enhanced mode ($0.21 per 1M observations) is not used.
+**If the limits are exceeded:** the pricing page does not say, and Grafana's usage-limits documentation page (read the same day) does not state the Free tier behaviour for series or log volume either. With no card on file there is no bill; expect writes over the limit to be refused or throttled by Grafana Cloud, which shows as gaps in metrics or logs and errors in `kubectl -n monitoring logs deploy/alloy`. The fixes are on our side: narrow the allowlist or the log namespaces in `deploy/k8s/alloy-values.yaml`. Upgrading to a paid plan would need a separate decision.

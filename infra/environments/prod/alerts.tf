@@ -117,22 +117,6 @@ resource "aws_iam_role_policy" "oncall" {
         Action   = "cloudwatch:GetMetricData"
         Resource = "*"
       },
-      {
-        # #118: Logs Insights queries on the pod log group only. StartQuery is
-        # scoped to that group; GetQueryResults has no resource-level
-        # permissions, so it needs "*" but only returns ids StartQuery made.
-        # No log mutation grants.
-        Sid      = "QueryPodLogs"
-        Effect   = "Allow"
-        Action   = "logs:StartQuery"
-        Resource = [aws_cloudwatch_log_group.ci_application.arn, "${aws_cloudwatch_log_group.ci_application.arn}:*"]
-      },
-      {
-        Sid      = "ReadPodLogQueryResults"
-        Effect   = "Allow"
-        Action   = "logs:GetQueryResults"
-        Resource = "*"
-      },
     ]
   })
 }
