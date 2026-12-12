@@ -62,7 +62,13 @@ function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
   if (state.status === 'loading') return <Loading />
   if (state.status === 'signed-out') {
-    return <Navigate to="/login" replace state={{ from: location.pathname, expired: state.expired }} />
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ from: location.pathname, expired: state.expired, logoutPending: state.logoutPending === true }}
+      />
+    )
   }
   return children
 }

@@ -136,9 +136,9 @@ describe('offline', () => {
     expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual([])
   })
 
-  it('clears local data on log out even when the server cannot be reached, and says the session is still open', async () => {
+  it('signs out on log out even when the server cannot be reached, and ends the server session once it is back (#90)', async () => {
     const d = device()
-    const { user } = d.load()
+    const first = d.load()
     const ed = await editorOf()
     await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
     act(() => {
@@ -147,12 +147,56 @@ describe('offline', () => {
     await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Private notes'))
 
     d.goOffline()
-    await user.click(screen.getByRole('button', { name: 'Log out' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The copies on this device were removed, but the server session could not be ended.',
-    )
+    await first.user.click(screen.getByRole('button', { name: 'Log out' }))
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+    expect(screen.getByText(/You are logged out on this device\./)).toBeInTheDocument()
     expect(d.store.data.size).toBe(0)
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual(['collab:logout-pending'])
+    expect(d.api.session).toBe('amara') // the server could not be told yet
+
+    // A reload while still offline does not sign anyone in.
+    first.unmount()
+    d.load('/')
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+
+    // Back online: the server session is ended, once.
+    const before = d.api.calls.filter((c) => c.method === 'logout').length
+    d.goOnline()
+    await waitFor(() => expect(d.api.session).toBeNull())
+    expect(d.api.calls.filter((c) => c.method === 'logout').length).toBe(before + 1)
     expect(Object.keys(localStorage).filter((k) => k.startsWith('collab:'))).toEqual([])
+  })
+
+  it('forgets the signed-in profile when the session ends, keeps the copies for the same user and clears them for another (#90)', async () => {
+    const d = device()
+    const first = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    act(() => {
+      ed.commands.insertContent('Kept notes')
+    })
+    await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Kept notes'))
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+
+    d.api.expireSession()
+    await act(() => d.api.staleUnauthorized())
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+    expect(localStorage.getItem('collab:me')).toBeNull()
+    expect(d.store.textOf(d.me.id, d.docId)).toContain('Kept notes')
+
+    // An offline reload no longer signs the previous person in.
+    first.unmount()
+    d.goOffline()
+    const second = d.load('/')
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+
+    // Another person logs in on this device: the first person's copies go.
+    d.goOnline()
+    await second.user.type(await screen.findByLabelText('Username'), 'tomas')
+    await second.user.type(screen.getByLabelText('Password'), 'password123')
+    await second.user.click(screen.getByRole('button', { name: 'Log in' }))
+    await waitFor(() => expect(d.store.data.size).toBe(0))
+    expect(Object.keys(localStorage).filter((k) => k.startsWith(`collab:doc:${d.me.id}:`))).toEqual([])
   })
 
   it('keeps unsynced offline edits on a failed log out unless the person confirms deleting them', async () => {
@@ -175,9 +219,7 @@ describe('offline', () => {
     expect(await editorBox('Field notes')).toHaveTextContent('Offline only')
 
     await user.click(screen.getByRole('button', { name: 'Delete them and log out' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The copies on this device were removed, but the server session could not be ended.',
-    )
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
     expect(d.store.data.size).toBe(0)
   })
 

@@ -10,6 +10,8 @@ const PREFIX = 'collab:'
 const ME = `${PREFIX}me`
 const docKey = (userId: number, docId: string) => `${PREFIX}doc:${userId}:${docId}`
 const UNSYNCED = `${PREFIX}unsynced:`
+/** Set after an offline log out: the server session still has to be ended. */
+const LOGOUT_PENDING = `${PREFIX}logout-pending`
 const unsyncedKey = (userId: number, docId: string) => `${UNSYNCED}${userId}:${docId}`
 
 function read<T>(key: string, valid: (v: unknown) => v is T): T | null {
@@ -42,6 +44,20 @@ function withWireDefaults(d: DocumentInfo | null): DocumentInfo | null {
 export const offlineProfile = {
   saveMe: (u: User) => localStorage.setItem(ME, JSON.stringify(u)),
   loadMe: () => read(ME, isUser),
+  /** After the session ended: nobody is signed in offline any more; the copies stay for the same user's next log in. */
+  forgetMe: () => localStorage.removeItem(ME),
+  /** Whether this device holds signed-in data or copies of a user other than userId. */
+  holdsOtherUser(userId: number): boolean {
+    const me = read(ME, isUser)
+    if (me && me.id !== userId) return true
+    return Object.keys(localStorage).some((k) => {
+      const m = /^collab:(?:doc|unsynced):(\d+):/.exec(k)
+      return m !== null && Number(m[1]) !== userId
+    })
+  },
+  markLogoutPending: () => localStorage.setItem(LOGOUT_PENDING, '1'),
+  logoutPending: () => localStorage.getItem(LOGOUT_PENDING) !== null,
+  clearLogoutPending: () => localStorage.removeItem(LOGOUT_PENDING),
   saveDoc: (userId: number, d: DocumentInfo) => localStorage.setItem(docKey(userId, d.id), JSON.stringify(d)),
   loadDoc: (userId: number, docId: string) => withWireDefaults(read(docKey(userId, docId), isDoc)),
   forgetDoc(userId: number, docId: string) {

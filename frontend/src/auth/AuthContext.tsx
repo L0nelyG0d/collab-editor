@@ -6,7 +6,12 @@ import type { Credentials, User } from '../services/types'
 
 type AuthState =
   | { status: 'loading' }
-  | { status: 'signed-out'; expired: boolean }
+  | {
+      status: 'signed-out'
+      expired: boolean
+      /** Logged out on this device, but the server session is ended only once the server can be reached. */
+      logoutPending?: boolean
+    }
   | { status: 'signed-in'; user: User }
 
 interface AuthContextValue {
@@ -14,7 +19,10 @@ interface AuthContextValue {
   login(credentials: Credentials): Promise<void>
   register(credentials: Credentials): Promise<void>
   /**
-   * Clears this device's copies; rejects if the server session could not be ended.
+   * Clears this device's copies and signs out. If the server cannot be
+   * reached, the page is signed out anyway and the server session is ended on
+   * the next start or when the connection returns (#90); if the server refuses,
+   * rejects with its error and the page stays signed in.
    * When this device holds edits the server has not acked, in an open or a closed
    * document, does nothing and rejects with UnsyncedChangesError, unless `force` is set.
    */
@@ -51,28 +59,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const confirmSessionEnded = useCallback(() => {
+    offlineProfile.forgetMe()
     setSessionEnded(false)
     setState({ status: 'signed-out', expired: true })
   }, [])
 
   useEffect(() => {
     let cancelled = false
-    api.me().then(
-      (user) => {
-        if (user) offlineProfile.saveMe(user)
-        if (!cancelled) setState(user ? { status: 'signed-in', user } : { status: 'signed-out', expired: false })
-      },
-      (err) => {
-        // Server unreachable: whoever last used this device stays signed in
-        // offline, so their local documents open; otherwise show log in.
-        const cached = err instanceof ApiError && err.isNetworkError ? offlineProfile.loadMe() : null
-        if (!cancelled) setState(cached ? { status: 'signed-in', user: cached } : { status: 'signed-out', expired: false })
-      },
-    )
+    const checkSession = () =>
+      api.me().then(
+        (user) => {
+          if (user) offlineProfile.saveMe(user)
+          // No session on the server: nobody may be signed in offline from this device.
+          else offlineProfile.forgetMe()
+          if (!cancelled) setState(user ? { status: 'signed-in', user } : { status: 'signed-out', expired: false })
+        },
+        (err) => {
+          // Server unreachable: whoever last used this device stays signed in
+          // offline, so their local documents open; otherwise show log in.
+          const cached = err instanceof ApiError && err.isNetworkError ? offlineProfile.loadMe() : null
+          if (!cancelled) setState(cached ? { status: 'signed-in', user: cached } : { status: 'signed-out', expired: false })
+        },
+      )
+    if (!offlineProfile.logoutPending()) {
+      checkSession()
+    } else {
+      // An offline log out left the server session open: end it first, and
+      // never sign anyone in from the cached profile meanwhile.
+      api.logout().then(
+        () => {
+          offlineProfile.clearLogoutPending()
+          if (!cancelled) checkSession()
+        },
+        () => {
+          if (!cancelled) setState({ status: 'signed-out', expired: false, logoutPending: true })
+        },
+      )
+    }
     return () => {
       cancelled = true
     }
   }, [api])
+
+  const logoutPending = state.status === 'signed-out' && state.logoutPending === true
+  useEffect(() => {
+    if (!logoutPending) return
+    // Back online: end the server session that the offline log out left open.
+    const retry = () => {
+      api.logout().then(
+        () => {
+          offlineProfile.clearLogoutPending()
+          setState((s) => (s.status === 'signed-out' && s.logoutPending ? { status: 'signed-out', expired: false } : s))
+        },
+        () => {
+          // Still unreachable: the next start or 'online' event tries again.
+        },
+      )
+    }
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [api, logoutPending])
 
   useEffect(
     () =>
@@ -82,6 +128,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         api.me().then(
           (user) => {
             if (user) return
+            // The session is gone: an offline reload must not sign in from the cached profile.
+            // The copies stay for the same user's next log in.
+            offlineProfile.forgetMe()
             // Signing out would destroy the open document and the edits the server never got.
             if ([...guards.current].some((hasUnsaved) => hasUnsaved())) {
               setSessionEnded(true)
@@ -97,24 +146,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [api, onSessionExpired],
   )
 
+  /**
+   * A log in replaces any session this device still had open, and the local
+   * copies of another user are never shown to, or asked about by, this one.
+   */
+  const adoptDevice = useCallback(
+    async (user: User) => {
+      offlineProfile.clearLogoutPending()
+      if (offlineProfile.holdsOtherUser(user.id)) {
+        offlineProfile.clear()
+        await localStore.clearAll()
+      }
+      offlineProfile.saveMe(user)
+    },
+    [localStore],
+  )
+
   const login = useCallback(
     async (c: Credentials) => {
       const user = await api.login(c)
-      offlineProfile.saveMe(user)
+      await adoptDevice(user)
       setSessionEnded(false)
       setState({ status: 'signed-in', user })
     },
-    [api],
+    [api, adoptDevice],
   )
 
   const register = useCallback(
     async (c: Credentials) => {
       const user = await api.register(c)
-      offlineProfile.saveMe(user)
+      await adoptDevice(user)
       setSessionEnded(false)
       setState({ status: 'signed-in', user })
     },
-    [api],
+    [api, adoptDevice],
   )
 
   const userId = state.status === 'signed-in' ? state.user.id : 0
@@ -134,9 +199,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // drop them even when the server could not end the session (offline).
     offlineProfile.clear()
     await localStore.clearAll()
-    if (serverError) throw serverError
+    // Unreachable server: the device is signed out anyway, and the server
+    // session is ended on the next start or when the connection returns. A
+    // server that answered and refused keeps the page signed in.
+    const unreachable = serverError instanceof ApiError && serverError.isNetworkError
+    if (serverError && !unreachable) throw serverError
+    if (unreachable) offlineProfile.markLogoutPending()
     setSessionEnded(false)
-    setState({ status: 'signed-out', expired: false })
+    setState({ status: 'signed-out', expired: false, logoutPending: unreachable })
   }, [api, localStore, userId])
 
   const value = useMemo(
