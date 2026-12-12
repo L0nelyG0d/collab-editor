@@ -60,7 +60,7 @@ export function AppHeader({ children }: { children?: ReactNode }) {
         setUnsyncedTitles(err.titles)
         setConfirmForce(true)
       } else {
-        setError(`The copies on this device were removed, but the server session could not be ended. ${describeError(err, 'logout')}`)
+        setError(describeError(err, 'logout'))
       }
       setPending(false)
     }

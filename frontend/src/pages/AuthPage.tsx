@@ -16,7 +16,9 @@ interface FieldErrors {
 export function AuthPage({ mode }: { mode: Mode }) {
   const { login, register } = useAuth()
   const location = useLocation()
-  const expired = (location.state as { expired?: boolean } | null)?.expired === true
+  const navState = location.state as { expired?: boolean; logoutPending?: boolean } | null
+  const expired = navState?.expired === true
+  const logoutPending = navState?.logoutPending === true
   const isLogin = mode === 'login'
 
   const [username, setUsername] = useState('')
@@ -68,6 +70,11 @@ export function AuthPage({ mode }: { mode: Mode }) {
             : 'Write documents together, each of you in your own ink.'}
         </p>
 
+        {logoutPending && !formError && (
+          <p className="notice" role="status">
+            You are logged out on this device. The server ends the session when the connection is back.
+          </p>
+        )}
         {expired && !formError && (
           <p className="notice" role="status">
             Your session has ended. Log in again to continue.
