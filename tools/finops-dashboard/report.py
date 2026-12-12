@@ -3,7 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
 import json
 from pathlib import Path
@@ -62,7 +62,23 @@ def rate(numerator, observed):
     }
 
 
+def validate_pricing(pricing):
+    for rates in pricing.values():
+        for kind in TOKEN_KINDS:
+            value = rates.get(kind)
+            if value is None:
+                continue
+            try:
+                rate = Decimal(value)
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError(f"pricing rate for {kind} must be a finite nonnegative number") from None
+            if type(value) is bool or not rate.is_finite() or rate < ZERO:
+                raise ValueError(f"pricing rate for {kind} must be a finite nonnegative number")
+
+
 def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None, infra=None, stats=None):
+    validate_pricing(pricing)
+
     def selected(issue, when):
         return in_cohort(issue, when, issues, start, end)
 

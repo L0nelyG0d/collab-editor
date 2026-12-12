@@ -204,6 +204,75 @@ class FinOpsTest(unittest.TestCase):
                 with self.subTest(model=model, source=item["source"]):
                     self.assertEqual(item["model"], model)
 
+    def test_shared_import_corroborates_branch_issues(self):
+        export = read_json(FIXTURES / "closed-issues.json")
+        # The repository still lists a reopened issue with historical closure evidence.
+        export[0]["data"]["repository"]["issues"]["nodes"][0]["closedAt"] = None
+        self.assertNotIn(54, delivered_issues(export))
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            metadata = out / "repository-issues.json"
+            metadata.write_text(json.dumps(export))
+            events = out / "events.jsonl"
+            cases = (
+                ("claude", "claude-code", "claude.jsonl", "main"),
+                ("codex", "codex", "rollout-fixture.jsonl", "issue-99-other"),
+            )
+            for importer, source, fixture, branch in cases:
+                input_path = out / f"{importer}.jsonl"
+                input_path.write_text((FIXTURES / fixture).read_text().replace(
+                    json.dumps(branch), '"issue-9999-synthetic-missing"'))
+                subprocess.run([sys.executable, str(ROOT / f"import_{importer}.py"),
+                                str(input_path), "--output", str(events),
+                                "--repository-issues", str(metadata)], check=True, capture_output=True)
+                imported = [item for item in read_events(events) if item["source"] == source]
+                self.assertEqual([(item["issue"], item["rejected_fields"]) for item in imported],
+                                 [(54, 0), ("invalid", 1)])
+            report = aggregate(read_events(events), delivered_issues(export), read_json(ROOT / "pricing.json"))
+            self.assertEqual(set(report["per_issue"]), {54})
+            self.assertGreater(Decimal(report["unattributed"]["total_usd_exact"]), 0)
+
+    def test_model_snapshot_dates_are_calendar_dates(self):
+        cases = (
+            ("gpt-5.4-2025-13-45", False),
+            ("gpt-5.4-2025-02-29", False),
+            ("gpt-5.4-2024-02-29", True),
+            ("claude-opus-4-5-20250229", False),
+            ("claude-opus-4-5-20240229", True),
+            ("gemini-2.5-flash-preview-04-31", False),
+            ("gemini-2.5-flash-preview-02-29", True),
+        )
+        for model, valid in cases:
+            for item in self.untrusted_events("model", model):
+                with self.subTest(model=model, source=item["source"]):
+                    self.assertEqual(item["model"], model if valid else "invalid")
+                    self.assertEqual(item["rejected_fields"], 0 if valid else 1)
+
+    def test_uuid_with_long_digit_run_is_still_rejected(self):
+        cases = (
+            ("abcdef01-2345-6789-abcd-a12345678901", True),
+            ("abcdef01-2345-6789-abcd-123456789012", False),
+            ("a1234567890123bc", False),
+        )
+        for value, valid in cases:
+            for field, output in (("sessionId", "session_id"), ("parentId", "parent_id"),
+                                  ("attemptId", "attempt_id")):
+                for item in self.untrusted_events(field, value):
+                    with self.subTest(value=value, field=field, source=item["source"]):
+                        if valid:
+                            self.assertRegex(item[output], r"^[0-9a-f]{64}$")
+                        else:
+                            self.assertEqual(item[output], "invalid")
+                        self.assertEqual(item["rejected_fields"], 0 if valid else 1)
+                        self.assertNotIn(value, json.dumps(item))
+
+    def test_rejects_invalid_pricing_before_aggregation(self):
+        for rate in ("-0.01", "NaN", "Infinity", "-Infinity", float("nan"), float("inf")):
+            with self.subTest(rate=rate):
+                pricing = {"gpt-5.4": {"provider": "openai", "input": rate}}
+                with self.assertRaisesRegex(ValueError, "pricing rate for input must be a finite nonnegative number"):
+                    aggregate([], {}, pricing)
+
     def test_cli_import_replaces_source_and_counts_bad_lines(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "events.jsonl"
@@ -247,7 +316,7 @@ class FinOpsTest(unittest.TestCase):
                     self.assertIn(f"<td>Skipped input lines</td><td>{len(bad_lines)}</td>",
                                   (out / "report.html").read_text())
 
-    def test_cli_import_counts_bare_cr_at_eof_toward_line_limit(self):
+    def test_cli_import_measures_raw_bytes_and_line_endings(self):
         limit = 1024 * 1024
         importers = (
             ("claude", "claude-code", "claude.jsonl", 0),
@@ -255,11 +324,22 @@ class FinOpsTest(unittest.TestCase):
         )
         for importer, source, fixture, record_index in importers:
             record = (FIXTURES / fixture).read_bytes().splitlines()[record_index]
-            for ending, skipped in ((b"\n", 0), (b"\r\n", 0), (b"\r", 1)):
-                with self.subTest(importer=importer, ending=ending), tempfile.TemporaryDirectory() as directory:
+            multibyte = json.dumps({**json.loads(record), "padding": "é" * 512},
+                                  ensure_ascii=False).encode("utf-8")
+            self.assertLess(len(multibyte.ljust(limit + 1).decode("utf-8")), limit)
+            cases = (
+                ("exact LF", record.ljust(limit) + b"\n", 0),
+                ("exact CRLF", record.ljust(limit) + b"\r\n", 0),
+                ("bare CR at EOF", record.ljust(limit) + b"\r", 1),
+                ("extra CR before CRLF", record.ljust(limit) + b"\r\r\n", 1),
+                ("multibyte exact", multibyte.ljust(limit) + b"\n", 0),
+                ("multibyte oversized", multibyte.ljust(limit + 1) + b"\n", 1),
+            )
+            for case, line, skipped in cases:
+                with self.subTest(importer=importer, case=case), tempfile.TemporaryDirectory() as directory:
                     input_path = Path(directory) / "input.jsonl"
                     events = Path(directory) / "events.jsonl"
-                    input_path.write_bytes(record.ljust(limit) + ending)
+                    input_path.write_bytes(line)
                     subprocess.run([sys.executable, str(ROOT / f"import_{importer}.py"),
                                     str(input_path), "--output", str(events)],
                                    check=True, capture_output=True)

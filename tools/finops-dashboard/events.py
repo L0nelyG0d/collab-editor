@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
+
+from delivered import repository_issues
 
 ROOT = Path(__file__).resolve().parent
 MAX_JSONL_LINE_BYTES = 1024 * 1024
@@ -13,13 +15,14 @@ TOKEN_KINDS = ("input", "output", "cache_read", "cache_write", "input_unknown_ca
 INVALID = "invalid"
 # Family patterns enumerate allowed suffixes instead of copying arbitrary model text.
 VERSION = r"[0-9]{1,2}(?:\.[0-9]{1,2}){0,2}"
-DATE = r"(?:20[0-9]{2}-[0-9]{2}-[0-9]{2}|20[0-9]{6})"
+DATE_PART = r"20[0-9]{2}-[0-9]{2}-[0-9]{2}|20[0-9]{6}"
+DATE = rf"(?P<snapshot>{DATE_PART})"
 MODEL_FAMILIES = tuple(map(re.compile, (
     rf"claude-(?:opus|sonnet|haiku|fable|mythos)-{VERSION}(?:-[0-9]{{1,2}})?(?:-{DATE}|-latest)?",
     rf"claude-{VERSION}(?:-[0-9]{{1,2}})?-(?:opus|sonnet|haiku|fable|mythos)(?:-{DATE}|-latest)?",
     rf"gpt-{VERSION}(?:-(?:mini|nano|pro|turbo|sol|astra|terra|luna|codex(?:-spark|-max|-mini)?))?(?:-{DATE}|-latest)?",
     rf"o[134](?:-(?:mini|pro))?(?:-{DATE}|-latest)?",
-    rf"gemini-{VERSION}-(?:flash(?:-lite)?|pro)(?:-(?:preview|latest|thinking|exp))?(?:-{DATE}|-[0-9]{{2}}-[0-9]{{2}})?",
+    rf"gemini-{VERSION}-(?:flash(?:-lite)?|pro)(?:-(?:preview|latest|thinking|exp))?(?:-(?P<snapshot>{DATE_PART}|[0-9]{{2}}-[0-9]{{2}}))?",
     rf"codex-(?:mini|{VERSION})(?:-{DATE}|-latest)?",
 )))
 IDENTIFIER = re.compile(r"(?:[0-9a-fA-F]{12,64}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})")
@@ -55,13 +58,30 @@ def validated_text(value, pattern):
     return INVALID
 
 
+def valid_snapshot_date(snapshot):
+    if snapshot is None:
+        return True
+    if len(snapshot) == 5:
+        # A yearless month-day can occur in a leap year.
+        snapshot = f"2000-{snapshot}"
+    elif len(snapshot) == 8:
+        snapshot = f"{snapshot[:4]}-{snapshot[4:6]}-{snapshot[6:]}"
+    try:
+        date.fromisoformat(snapshot)
+    except ValueError:
+        return False
+    return True
+
+
 def model_name(value):
     if value is None:
         return None
     if (isinstance(value, str) and len(value) <= 64
-            and all(len(part) <= 12 for part in value.split("-"))
-            and any(pattern.fullmatch(value) for pattern in MODEL_FAMILIES)):
-        return value
+            and all(len(part) <= 12 for part in value.split("-"))):
+        for pattern in MODEL_FAMILIES:
+            match = pattern.fullmatch(value)
+            if match and valid_snapshot_date(match["snapshot"]):
+                return value
     return INVALID
 
 
@@ -177,7 +197,18 @@ def import_cli(source, importer, pattern):
     parser = argparse.ArgumentParser(description=f"Import {source} usage metadata")
     parser.add_argument("inputs", nargs="+", type=Path, help="JSONL files or directories")
     parser.add_argument("--output", type=Path, default=ROOT / "out/events.jsonl")
+    parser.add_argument("--repository-issues", type=Path,
+                        help="GitHub issue export (open and closed) for verifying shared-log attribution")
     args = parser.parse_args()
+    repository_numbers = None
+    if args.repository_issues is not None:
+        export = json.loads(args.repository_issues.read_text(encoding="utf-8"))
+        repository_numbers = set()
+        for issue in repository_issues(export):
+            number = issue["number"]
+            if type(number) is not int or number < 1:
+                parser.error("--repository-issues must contain positive integer issue numbers")
+            repository_numbers.add(number)
     paths = set()
     for path in args.inputs:
         paths.update(path.rglob(pattern) if path.is_dir() else [path])
@@ -199,7 +230,13 @@ def import_cli(source, importer, pattern):
     output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     previous = read_events(output) if output.exists() else []
     retained = [item for item in previous if item["source"] != source]
-    output.write_text("".join(json.dumps(item) + "\n" for item in [*retained, *events.values()]), encoding="utf-8")
+    combined = [*retained, *events.values()]
+    if repository_numbers is not None:
+        for item in combined:
+            if type(item["issue"]) is int and item["issue"] not in repository_numbers:
+                item["issue"] = INVALID
+                item["rejected_fields"] += 1
+    output.write_text("".join(json.dumps(item) + "\n" for item in combined), encoding="utf-8")
     stats_path = output.with_suffix(f".{source}.stats.json")
     stats_path.write_text(json.dumps(stats) + "\n", encoding="utf-8")
     print(f"{source}: {len(events)} events, {stats}")

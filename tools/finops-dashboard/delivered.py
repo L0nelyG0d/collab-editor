@@ -5,20 +5,24 @@ import json
 from pathlib import Path
 
 
-def delivered_issues(export):
+def repository_issues(export):
     pages = export if isinstance(export, list) else [export]
-    delivered = {}
     for page in pages:
         if page.get("errors"):
             raise ValueError("GitHub export contains GraphQL errors")
-        for issue in page["data"]["repository"]["issues"]["nodes"]:
-            labels = {label["name"] for label in issue["labels"]["nodes"]}
-            closures = issue["timelineItems"]["nodes"]
-            if not labels.intersection({"feature", "bug"}) or not closures:
-                continue
-            closer = closures[-1].get("closer") or {}
-            if closer.get("__typename") == "PullRequest" and closer.get("merged") is True:
-                delivered[issue["number"]] = issue["closedAt"]
+        yield from page["data"]["repository"]["issues"]["nodes"]
+
+
+def delivered_issues(export):
+    delivered = {}
+    for issue in repository_issues(export):
+        labels = {label["name"] for label in issue["labels"]["nodes"]}
+        closures = issue["timelineItems"]["nodes"]
+        if not issue["closedAt"] or not labels.intersection({"feature", "bug"}) or not closures:
+            continue
+        closer = closures[-1].get("closer") or {}
+        if closer.get("__typename") == "PullRequest" and closer.get("merged") is True:
+            delivered[issue["number"]] = issue["closedAt"]
     return delivered
 
 
