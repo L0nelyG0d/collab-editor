@@ -3,7 +3,7 @@
 import argparse
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Context, Decimal, Inexact, InvalidOperation, ROUND_HALF_UP, localcontext
 from html import escape
 import json
 from pathlib import Path
@@ -13,15 +13,32 @@ from events import INVALID, ROOT, TOKEN_KINDS, count, read_events, timestamp
 
 ZERO = Decimal(0)
 MILLION = Decimal(1_000_000)
+MAX_PRICING_RATE = Decimal("1e20")
 COST_BASIS = "API-equivalent estimates, not actual bills"
+# Costs are accumulated exactly. A result that would need more digits than
+# EXACT_DIGITS raises instead of being rounded silently; rounding to cents
+# happens once, when a total is displayed.
+EXACT_DIGITS = 1000
 
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
 
 
-def dollars(value):
-    return str(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+def exact_context():
+    return Context(prec=EXACT_DIGITS, traps=[Inexact, InvalidOperation])
+
+
+def rounding_context(*values):
+    # Reserve room for two decimal places, a rounding carry and the quotient.
+    digits = max((value.adjusted() for value in values if value), default=0)
+    return Context(prec=max(28, digits + 30), rounding=ROUND_HALF_UP)
+
+
+def dollars(value, divisor=1):
+    divisor = Decimal(divisor)
+    with localcontext(rounding_context(value, divisor)):
+        return str((value / divisor).quantize(Decimal("0.01")))
 
 
 def in_cohort(issue, when, issues, start, end):
@@ -58,11 +75,41 @@ def rate(numerator, observed):
     return {
         "count": numerator,
         "observed": observed,
-        "percent": dollars(100 * Decimal(numerator) / observed) if observed else None,
+        "percent": dollars(100 * Decimal(numerator), observed) if observed else None,
     }
 
 
-def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None, infra=None, stats=None):
+def validate_pricing(pricing):
+    if type(pricing) is not dict:
+        raise ValueError("pricing file must be a JSON object that maps model names to rate objects")
+    for model, rates in pricing.items():
+        if type(rates) is not dict:
+            raise ValueError(f"pricing entry for model {model!r} must be an object of rates")
+        for kind in TOKEN_KINDS:
+            value = rates.get(kind)
+            if value is None:
+                continue
+            try:
+                rate = Decimal(value)
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError(f"pricing rate for {kind} must be a finite nonnegative number") from None
+            if type(value) is bool or not rate.is_finite() or rate < ZERO:
+                raise ValueError(f"pricing rate for {kind} must be a finite nonnegative number")
+            if rate > MAX_PRICING_RATE:
+                raise ValueError(f"pricing rate for {kind} is too large; maximum is 1e20 USD per million tokens")
+
+
+def aggregate(events, deliveries, pricing, **options):
+    validate_pricing(pricing)
+    try:
+        with localcontext(exact_context()):
+            return _aggregate(events, deliveries, pricing, **options)
+    except Inexact:
+        raise ValueError(f"cost totals need more than {EXACT_DIGITS} digits to stay exact") from None
+
+
+def _aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None, infra=None, stats=None):
+
     def selected(issue, when):
         return in_cohort(issue, when, issues, start, end)
 
@@ -144,7 +191,7 @@ def aggregate(events, deliveries, pricing, *, issues=None, start=None, end=None,
         },
         "calls": calls,
         "delivered_issues": sorted(delivered),
-        "usd_per_delivered_issue": dollars(spend / len(delivered)) if delivered else "n/a",
+        "usd_per_delivered_issue": dollars(spend, len(delivered)) if delivered else "n/a",
         "infrastructure": "provided" if infra is not None else "not provided",
         "total": money_row(attributed_model + model_cost[None], total_infra),
         "unattributed": unattributed,
@@ -250,11 +297,15 @@ def main():
             stats[source] = read_json(path)
     infra_path = args.infra or (args.out / "infra-costs.json")
     infra = read_json(infra_path) if args.infra or infra_path.exists() else None
-    report = aggregate(
-        read_events(args.events), delivered_issues(read_json(args.closed_issues)),
-        read_json(args.pricing), issues=set(args.issues) if args.issues else None,
-        start=args.start, end=args.end, infra=infra, stats=stats,
-    )
+    try:
+        pricing = read_json(args.pricing)
+        report = aggregate(
+            read_events(args.events), delivered_issues(read_json(args.closed_issues)),
+            pricing, issues=set(args.issues) if args.issues else None,
+            start=args.start, end=args.end, infra=infra, stats=stats,
+        )
+    except (ValueError, InvalidOperation) as exc:
+        parser.exit(2, f"{parser.prog}: error: {exc}\n")
     args.out.mkdir(mode=0o700, parents=True, exist_ok=True)
     (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (args.out / "report.html").write_text(render(report), encoding="utf-8")

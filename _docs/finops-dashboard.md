@@ -26,14 +26,15 @@ unreadable files and Claude snapshot duplicates. Input lines that are valid
 JSON but carry no eligible usage are ignored.
 Both importers count JSONL lines larger than 1 MiB (excluding the line ending) as skipped.
 
-Export closed issues using the authenticated GitHub CLI. These fields contain
-issue numbers, labels and closure metadata. The scripts themselves are offline.
+Export open and closed issues using the authenticated GitHub CLI. The export
+contains issue numbers, labels and closure metadata. The scripts themselves are
+offline.
 
 ```sh
 gh api graphql --paginate --slurp -f query='
   query($endCursor: String) {
     repository(owner: "L0nelyG0d", name: "collab-editor") {
-      issues(first: 50, after: $endCursor, states: CLOSED) {
+      issues(first: 50, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
           number closedAt
@@ -48,15 +49,28 @@ gh api graphql --paginate --slurp -f query='
         }
       }
     }
-  }' > out/closed-issues.json
-python3 delivered.py out/closed-issues.json
-python3 report.py --closed-issues out/closed-issues.json --start 2026-12-01 --end 2026-12-11
+  }' > out/repository-issues.json
+python3 delivered.py out/repository-issues.json
+python3 report.py --closed-issues out/repository-issues.json --start 2026-12-01 --end 2026-12-11
 # Or select issues independently of time:
-python3 report.py --closed-issues out/closed-issues.json --issues 54 55
+python3 report.py --closed-issues out/repository-issues.json --issues 54 55
 ```
 
-Open out/report.html locally or read out/report.json. Both are static and
-generated without external assets or calls. For manual infrastructure spending,
+For shared logs, pass the complete issue export from the source repository to
+both importers. Use a fresh output path when starting an import with repository
+corroboration. Branch issue numbers absent from the export become `invalid`,
+count as rejected fields, and remain unattributed. Open issues can be attributed
+and still count as undelivered. Empty files, unreadable exports, and malformed
+exports stop the import before it writes any output.
+
+```sh
+python3 import_claude.py "$CLAUDE_PROJECT_DIR" --repository-issues out/repository-issues.json --output out/shared/events.jsonl
+python3 import_codex.py "$CODEX_ROLLOUT_FILE" --repository-issues out/repository-issues.json --output out/shared/events.jsonl
+python3 report.py --events out/shared/events.jsonl --closed-issues out/repository-issues.json --out out/shared
+```
+
+Open the generated report.html locally or read report.json in the chosen output
+directory. Both are static and generated without external assets or calls. For manual infrastructure spending,
 place out/infra-costs.json beside the report or pass --infra with an array of
 entries such as `{"issue":54,"timestamp":"2026-12-11T09:00:00Z","usd":"0.12"}`.
 An absent file is reported as “not provided”. Supply only spend already
@@ -76,9 +90,12 @@ Date ranges are inclusive UTC dates. They filter usage and manual costs by
 timestamp and delivery by issue closure date. With a date bound, undated
 events are counted as excluded. Issue cohorts filter by branch attribution.
 Without a filter, all imported events and qualifying deliveries are included.
-JSON includes exact decimal amounts for reconciliation. Displayed USD amounts
-round to cents independently, so displayed rows may differ from the rounded
-total by a cent.
+JSON includes exact decimal amounts for reconciliation. Costs are multiplied
+and summed exactly, with no intermediate rounding; a total that would need
+more than 1000 significant digits stops the report with an error instead of
+being rounded. Each displayed USD amount is rounded to cents once (half up),
+from its own exact value, so displayed rows may differ from the rounded total
+by a cent.
 
 ## Privacy and limits
 
@@ -92,7 +109,12 @@ total by a cent.
   historical prices. An exact model match uses the listed API price when the
   provider is missing. A missing rate or model leaves tokens unpriced. Claude
   cache writes are unpriced because aggregate counts cannot distinguish TTLs.
-  Codex input without a known cache split is also unpriced.
+  Codex input without a known cache split is also unpriced. Custom pricing
+  files passed with `--pricing` require finite, nonnegative rates up to
+  `1e20` USD per million tokens. The file must be a JSON object that maps
+  each model name to an object of rates; any other shape (null, a list, a
+  string, or a null/non-object model entry) stops the report with a one-line
+  error. Use null for a single unavailable rate inside a model's object.
 - Retry/failure rates use calls with explicit retry/outcome evidence as their
   respective denominators. Most session logs omit those fields and failures
   without usage may leave no importable model event. GitHub closure records
@@ -100,13 +122,17 @@ total by a cent.
 - Model IDs must match a family in `MODEL_FAMILIES` in
   `tools/finops-dashboard/events.py` and use at most 64 lowercase ASCII
   characters. Each dash-separated segment is at most 12 characters and is a
-  recognized family word, version or date. Unknown IDs appear as "invalid"
+  recognized family word, version or date. Snapshot dates must exist on the
+  calendar. Yearless month-day suffixes may include February 29. Unknown IDs appear as "invalid"
   and their tokens remain unpriced. To add support for a new family, add a
   specific pattern that enumerates its permitted suffixes, add positive and
   rejection test cases, and add an official dated price entry if available.
 - Session, parent and attempt IDs must be bounded hex or UUID strings before
-  hashing. Only a valid issue number is extracted from a branch. Roles,
-  providers, outcomes and retry/failure categories use fixed enums.
+  hashing. A run of 12 or more decimal digits is rejected even in a
+  syntactically valid UUID. This preserves the existing filter for
+  credential-like numeric identifiers. Only a valid issue number is extracted
+  from a branch. Roles, providers, outcomes and retry/failure categories use
+  fixed enums.
 - Missing fields remain null. Rejected fields become the literal "invalid"
   and contribute to the selected cohort's rejected-field count. Invalid
   issue attribution is treated as unattributed. Invalid token counts do
