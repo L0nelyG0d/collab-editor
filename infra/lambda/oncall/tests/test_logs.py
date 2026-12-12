@@ -159,6 +159,12 @@ class AppLogsTest(unittest.TestCase):
             found = evidence.collect(ALARM_TIME, CONFIG, opener=loki_opener(calls=calls), ssm=ssm)
             self.assertEqual((found.logs, found.logs_note, calls), (None, note, []))
 
+    def test_a_pasted_push_url_queries_the_same_base(self):
+        calls = []
+        evidence.collect(ALARM_TIME, dict(CONFIG, loki_url=CONFIG["loki_url"] + "/loki/api/v1/push"),
+                         opener=loki_opener(calls=calls), ssm=FakeSSM())
+        self.assertTrue(calls[0][0].full_url.startswith("https://logs-prod-004.grafana.net/loki/api/v1/query_range?"))
+
     def test_non_https_url_is_refused(self):
         calls = []
         found = evidence.collect(ALARM_TIME, dict(CONFIG, loki_url="http://logs.example"), opener=loki_opener(calls=calls), ssm=FakeSSM())

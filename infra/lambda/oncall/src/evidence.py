@@ -160,7 +160,8 @@ def app_logs(alarm_time: datetime, config: dict, ssm, opener) -> dict:
     })
     auth = base64.b64encode(f"{user}:{token}".encode()).decode()
     request = urllib.request.Request(
-        f"{url.rstrip('/')}/loki/api/v1/query_range?{query}",
+        # The owner may paste the push URL (…/loki/api/v1/push); only its base is used.
+        f"{url.split('/loki/', 1)[0].rstrip('/')}/loki/api/v1/query_range?{query}",
         headers={"Authorization": f"Basic {auth}", "User-Agent": "collab-editor-oncall"},
     )
     with opener(request, timeout=LOKI_TIMEOUT) as response:
