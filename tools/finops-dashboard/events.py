@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+MAX_JSONL_LINE_BYTES = 1024 * 1024
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_write", "input_unknown_cache")
 INVALID = "invalid"
 # Family patterns enumerate allowed suffixes instead of copying arbitrary model text.
@@ -135,12 +136,21 @@ def event(source, row, context, identity, usage):
 def rows(path, stats):
     try:
         with path.open("rb") as source:
-            for line in source:
+            # Leave room for a CRLF terminator at the size limit.
+            read_size = MAX_JSONL_LINE_BYTES + 2
+            while line := source.readline(read_size):
+                if len(line.removesuffix(b"\n").removesuffix(b"\r")) > MAX_JSONL_LINE_BYTES:
+                    stats["skipped_lines"] += 1
+                    # Discard the remainder in bounded chunks before reading another record.
+                    while line and not line.endswith(b"\n"):
+                        line = source.readline(read_size)
+                    continue
                 try:
                     row = json.loads(line)
-                    if not isinstance(row, dict):
-                        raise ValueError("expected object")
-                except (UnicodeError, ValueError):
+                except Exception:
+                    stats["skipped_lines"] += 1
+                    continue
+                if not isinstance(row, dict):
                     stats["skipped_lines"] += 1
                     continue
                 yield row
