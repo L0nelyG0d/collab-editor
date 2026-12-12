@@ -107,6 +107,16 @@ def format_packet(result: dict, evidence: Evidence, ai_summary: str | None) -> s
         lines.append(f"Newest commit on main: {newest['sha']} {newest['message']} ({newest['author']})")
     if evidence.changed_files:
         lines.append(f"Changed in {evidence.diff_label}: " + ", ".join(evidence.changed_files[:6]))
+    if evidence.logs:
+        logs = evidence.logs
+        routes = ", ".join(f"{key} ×{count}" for key, count in logs["by_route_status"].items())
+        more = "+" if logs.get("truncated") else ""
+        line = f"App error logs (15 min): {logs['error_records']}{more} error records"
+        lines.append(line + (f"; {routes}" if routes else ""))
+        if logs["trace_ids"]:
+            lines.append("Trace IDs: " + ", ".join(logs["trace_ids"]))
+    elif evidence.logs_note:
+        lines.append(f"Logs unavailable: {evidence.logs_note}")
     lines.append("Next steps:")
     lines.extend(f"• {action}" for action in result["actions"])
     if evidence.errors:

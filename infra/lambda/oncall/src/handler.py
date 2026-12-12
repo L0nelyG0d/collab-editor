@@ -9,6 +9,8 @@ Configuration (environment variables, set by infra/environments/prod/alerts.tf):
   ENVIRONMENT     label shown in the message, e.g. "prod"
   ALB_DIMENSION, TARGET_GROUP_DIMENSION  CloudWatch dimensions of the production ALB
   GITHUB_REPO     owner/name of the public repository, for production deploys, their diff and commits
+  LOKI_URL, LOKI_USER  Grafana Cloud Loki URL and numeric user (instance ID) for app log evidence
+  LOKI_TOKEN_PARAMETER SSM SecureString parameter holding a read-only (logs:read) Grafana token
   GEMINI_MODEL    Gemini model for the AI summary (default gemini-flash-latest)
   DIAGNOSIS       "off" disables the diagnostic reply
 """
@@ -33,7 +35,7 @@ _SECRET_TTL_SECONDS = 300
 _TOKEN_FORMAT = re.compile(r"^[0-9]+:[A-Za-z0-9_-]{20,}$")
 _CHAT_FORMAT = re.compile(r"^-?[0-9]+$|^@[A-Za-z0-9_]{5,}$")
 # Seconds the diagnosis needs at worst (evidence + Gemini) and the reply send needs at worst.
-_DIAGNOSIS_BUDGET = 55  # ≤ 8 GitHub calls × 3 s + CloudWatch 2 × 8 s + Gemini 8 s
+_DIAGNOSIS_BUDGET = 63  # ≤ 8 GitHub calls × 3 s + CloudWatch 2 × 8 s + SSM 4 s + Loki 4 s + Gemini 8 s
 _REPLY_BUDGET = 22
 _secret_cache: dict = {"value": None, "loaded_at": 0.0}
 
@@ -86,6 +88,9 @@ def diagnostic_packet(alarm: Alarm, secret: dict, *, collect=evidence_module.col
             "alb_dimension": os.environ.get("ALB_DIMENSION", ""),
             "target_group_dimension": os.environ.get("TARGET_GROUP_DIMENSION", ""),
             "github_repo": os.environ.get("GITHUB_REPO", ""),
+            "loki_url": os.environ.get("LOKI_URL", ""),
+            "loki_user": os.environ.get("LOKI_USER", ""),
+            "loki_token_parameter": os.environ.get("LOKI_TOKEN_PARAMETER", ""),
         }
         found = collect(alarm_time, config)
         result = diagnose.findings(alarm.name, alarm_time, found)

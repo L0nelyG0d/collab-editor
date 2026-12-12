@@ -1,11 +1,20 @@
-"""Read-only evidence for an alarm: recent ALB metrics, production deploys and their diff, recent commits.
+"""Read-only evidence for an alarm: recent ALB metrics, production deploys and their diff, recent commits,
+and counts of recent error-level app log records from Grafana Cloud Loki.
 
 Every source is optional: a failure is recorded in `errors` and the rest still works,
 so a broken source never stops the alert itself.
 """
 
+import base64
+import http.client
 import json
+import os
+import re
+import socket
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -14,6 +23,15 @@ import awsclient
 
 WINDOW_MINUTES = 15
 GITHUB_TIMEOUT = 3.0
+# App logs (#118): a bounded LogQL query over the structured JSON logs of the prod pods.
+LOKI_TIMEOUT = 4.0  # total budget for the whole Loki call (#136), not per socket read
+LOKI_MAX_BYTES = 2_000_000
+LOG_LIMIT = 200
+LOG_QUERY = '{namespace="collab-prod", container="app"} | json | level="ERROR"'
+_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
+_ROUTE = re.compile(r"^[A-Z]{3,7} /[A-Za-z0-9_./{}-]{0,80}$|^unmatched$")
+_LOKI_USER = re.compile(r"^[0-9]{1,12}$")
+_LOKI_TOKEN = re.compile(r"^[A-Za-z0-9_=+/.-]{20,512}$")
 
 # (id, metric name, statistic, dimension set)
 METRICS = [
@@ -34,6 +52,8 @@ class Evidence:
     diff_label: str = ""  # what changed_files describes
     changed_files: list = field(default_factory=list)  # "path (+a -d)"
     errors: list = field(default_factory=list)
+    logs: dict | None = None  # app_logs() summary; never raw log lines
+    logs_note: str = ""  # why logs are unavailable, e.g. "not configured", "timeout"
 
     def to_dict(self) -> dict:
         return {
@@ -41,16 +61,26 @@ class Evidence:
             "recent_commits": [{k: v for k, v in c.items() if k != "full_sha"} for c in self.commits],
             "recent_production_deploys": [{k: v for k, v in d.items() if k != "full_sha"} for d in self.deploys],
             "changed_files": {"what": self.diff_label, "files": self.changed_files},
+            "app_error_logs_last_15_min": self.logs or {"unavailable": self.logs_note},
             "unavailable": self.errors,
         }
 
 
-def collect(alarm_time: datetime, config: dict, *, cloudwatch=None, opener=urllib.request.urlopen) -> Evidence:
+def collect(alarm_time: datetime, config: dict, *, cloudwatch=None, opener=urllib.request.urlopen, ssm=None,
+            loki_opener=None) -> Evidence:
+    """`opener` serves GitHub only. Loki carries the Grafana token, so it always goes through its own
+    redirect-refusing, deadline-bound transport unless a test passes `loki_opener` explicitly."""
     evidence = Evidence()
     try:
         evidence.metrics = alb_metrics(alarm_time, config, cloudwatch)
     except Exception as error:  # noqa: BLE001 - evidence is best effort
         evidence.errors.append(f"metrics: {type(error).__name__}")
+    try:
+        evidence.logs = app_logs(alarm_time, config, ssm, loki_opener)
+    except LogsUnavailable as error:
+        evidence.logs_note = str(error)
+    except Exception as error:  # noqa: BLE001
+        evidence.logs_note = _describe_logs(error)
 
     repo = config.get("github_repo")
     if not repo:
@@ -103,6 +133,207 @@ def alb_metrics(alarm_time: datetime, config: dict, cloudwatch) -> dict:
         result["Id"]: [round(value, 3) for value in result.get("Values", [])]
         for result in response.get("MetricDataResults", [])
     }
+
+
+class LogsUnavailable(Exception):
+    """App logs are not configured or the token cannot be used; the message is safe to show."""
+
+
+def app_logs(alarm_time: datetime, config: dict, ssm, loki_opener=None) -> dict:
+    """Counts of error-level app log records around the alarm, by route and status, plus a few trace IDs.
+
+    Only these selected fields leave this function: raw log lines may hold error texts and are
+    never passed on to Telegram or Gemini."""
+    url, user, parameter = (config.get(k) or "" for k in ("loki_url", "loki_user", "loki_token_parameter"))
+    if not (url.startswith("https://") and _LOKI_USER.match(user) and parameter):
+        raise LogsUnavailable("not configured")
+    if ssm is None:
+        ssm = awsclient.client("ssm", fast=True)
+    try:
+        token = ssm.get_parameter(Name=parameter, WithDecryption=True)["Parameter"]["Value"].strip()
+    except Exception as error:  # noqa: BLE001 - report the AWS error type only
+        raise LogsUnavailable(f"token unavailable ({type(error).__name__})") from None
+    if not token:
+        raise LogsUnavailable("token missing")
+    if not _LOKI_TOKEN.match(token):
+        raise LogsUnavailable("token malformed")  # checked so it never reaches a header or an error text
+
+    end = alarm_time.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    start = end - timedelta(minutes=WINDOW_MINUTES + 1)
+    query = urllib.parse.urlencode({
+        "query": LOG_QUERY,
+        "start": int(start.timestamp()) * 10**9,
+        "end": int(end.timestamp()) * 10**9,
+        "limit": LOG_LIMIT,
+        "direction": "backward",
+    })
+    auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+    request = urllib.request.Request(
+        # The owner may paste the push URL (…/loki/api/v1/push); only its base is used.
+        f"{url.split('/loki/', 1)[0].rstrip('/')}/loki/api/v1/query_range?{query}",
+        headers={"Authorization": f"Basic {auth}", "User-Agent": "collab-editor-oncall"},
+    )
+    data = json.loads(loki_get(request, opener=loki_opener))
+    lines = [value[1] for stream in data["data"]["result"] for value in stream.get("values", [])]
+    return summarize_log_lines(lines[:LOG_LIMIT], truncated=len(lines) >= LOG_LIMIT)
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """#135: urllib would resend the Authorization header (the Grafana token) to the redirect target,
+    even another host over plain http. Never follow: the 3xx surfaces as an HTTPError instead."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class _Sockets:
+    """#137: the sockets of one Loki call, so the caller can end the worker at the deadline.
+
+    Each socket is held as a dup of its descriptor: shutting a dup down ends the connection for every
+    descriptor of it, and stays valid after TLS has taken over the original socket object. A socket that
+    connects after `close()` is shut down at once."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._dups: list = []
+        self._closed = False
+
+    def add(self, sock) -> None:
+        dup = socket.socket(fileno=os.dup(sock.fileno()))
+        with self._lock:
+            if not self._closed:
+                self._dups.append(dup)
+                return
+        _shut(dup)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            dups, self._dups = self._dups, []
+        for dup in dups:
+            _shut(dup)
+
+
+def _shut(dup) -> None:
+    try:
+        dup.shutdown(socket.SHUT_RDWR)  # a read blocked in the worker returns at once
+    except OSError:
+        pass  # already disconnected
+    dup.close()
+
+
+def _tracked(connection_class, sockets: _Sockets):
+    class Tracked(connection_class):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            create = self._create_connection
+
+            def create_tracked(*a, **k):
+                sock = create(*a, **k)
+                sockets.add(sock)  # before TLS, so a dripped handshake is cut off too
+                return sock
+
+            self._create_connection = create_tracked
+
+    return Tracked
+
+
+class _TrackedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, sockets: _Sockets):
+        super().__init__()
+        self._class = _tracked(http.client.HTTPConnection, sockets)
+
+    def http_open(self, req):
+        return self.do_open(self._class, req)
+
+
+class _TrackedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, sockets: _Sockets):
+        super().__init__()
+        self._class = _tracked(http.client.HTTPSConnection, sockets)
+
+    def https_open(self, req):
+        return self.do_open(self._class, req, context=self._context)
+
+
+def _loki_opener(sockets: _Sockets):
+    return urllib.request.build_opener(_RefuseRedirect, _TrackedHTTP(sockets), _TrackedHTTPS(sockets)).open
+
+
+def loki_get(request, *, opener=None, budget: float = LOKI_TIMEOUT, max_bytes: int = LOKI_MAX_BYTES) -> bytes:
+    """The Loki response body, read without following redirects (#135), within `budget` seconds in total
+    however slowly the server sends (#136), and at most `max_bytes` long.
+
+    Socket timeouts apply per read, and connect, TLS, the status line and the headers are read inside
+    urlopen, so a server dripping its headers could outlast the budget. The whole call therefore runs in a
+    worker thread. At the deadline the caller shuts the call's sockets down (#137), so a worker blocked on
+    a read fails at once and exits instead of living on in a reused Lambda container. The worker only
+    writes into its own local `outcome`, which nothing reads after the deadline."""
+    deadline = time.monotonic() + budget
+    outcome: dict = {}
+    sockets = _Sockets()
+    open_url = opener or _loki_opener(sockets)
+
+    def work():
+        try:
+            outcome["body"] = _loki_read(request, open_url, deadline, budget, max_bytes)
+        except BaseException as error:  # noqa: BLE001 - re-raised in the caller below
+            outcome["error"] = error
+
+    worker = threading.Thread(target=work, name="loki-get", daemon=True)
+    worker.start()
+    try:
+        worker.join(max(deadline - time.monotonic(), 0))
+        timed_out = worker.is_alive()  # checked before the shutdown, which makes the worker fail and exit
+    finally:
+        sockets.close()  # ends a worker still blocked on the network; frees the dups either way
+    if timed_out:
+        raise TimeoutError("Loki deadline")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["body"]
+
+
+def _loki_read(request, open_url, deadline: float, budget: float, max_bytes: int) -> bytes:
+    # A read that outlasts the deadline is cut off by the socket shutdown in loki_get (#137).
+    with open_url(request, timeout=budget) as response:
+        body = response.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise LogsUnavailable("response too large")
+    if time.monotonic() > deadline:
+        raise TimeoutError("Loki deadline")
+    return body
+
+
+def summarize_log_lines(lines: list, *, truncated: bool) -> dict:
+    counts: dict = {}
+    trace_ids: list = []
+    for text in lines:
+        try:
+            record = json.loads(text)
+        except (TypeError, ValueError):
+            record = None
+        if not isinstance(record, dict):
+            record = {}
+        route, status = record.get("route"), record.get("status")
+        if isinstance(route, str) and _ROUTE.match(route) and isinstance(status, int) and 100 <= status <= 599:
+            key = f"{route} {status}"
+        else:
+            key = "other"
+        counts[key] = counts.get(key, 0) + 1
+        trace_id = record.get("trace_id")
+        if isinstance(trace_id, str) and _TRACE_ID.match(trace_id) and trace_id not in trace_ids and len(trace_ids) < 3:
+            trace_ids.append(trace_id)
+    top = sorted(counts.items(), key=lambda item: (item[0] == "other", -item[1]))[:6]
+    return {"error_records": len(lines), "by_route_status": dict(top), "trace_ids": trace_ids, "truncated": truncated}
+
+
+def _describe_logs(error: Exception) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        return f"Loki HTTP {error.code}"
+    if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+        return "timeout"
+    return type(error).__name__
 
 
 def production_deploys(repo: str, opener, limit: int = 3) -> list:
