@@ -357,6 +357,7 @@ func (s *Server) isKnownDevice(r *http.Request, username string) bool {
 }
 
 func (s *Server) setKnownDeviceCookie(w http.ResponseWriter, username string) {
+	// nosemgrep: cookie-missing-secure -- Secure is CookieSecure, off only when APP_ENV=development
 	http.SetCookie(w, &http.Cookie{
 		Name: knownDeviceCookie, Value: s.knownDeviceValue(username), Path: "/api/login",
 		MaxAge: int(knownDeviceTTL / time.Second), HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.CookieSecure,
