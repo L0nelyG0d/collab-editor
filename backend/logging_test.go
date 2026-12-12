@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -325,5 +327,155 @@ func TestLogsErrorCorrelation(t *testing.T) {
 	rec := logs2.wait(t, "internal error", "", 1)[0]
 	if rec["request_id"] != inRequestID || rec["trace_id"] != inTrace || rec["user_id"] != float64(42) || rec["error"] != "boom" || rec["level"] != "ERROR" {
 		t.Errorf("internal error record: %v", rec)
+	}
+}
+
+// panicMarker is in every panic value below; it must never reach the logs.
+const panicMarker = "PANIC-VALUE-SECRET"
+
+// panicEnv serves h behind logRequests on route GET /boom. JSON logs go to
+// the first buffer; net/http's own error log (where an unrecovered panic is
+// printed as plain text) goes to the second.
+func panicEnv(t *testing.T, h http.HandlerFunc) (string, *logBuffer, *logBuffer) {
+	t.Helper()
+	logs, httpErrs := &logBuffer{}, &logBuffer{}
+	srv := NewServer(closedDB(t), testSecret, false)
+	srv.Log = newLogger(logs)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /boom", h)
+	ts := httptest.NewUnstartedServer(srv.logRequests(mux, mux))
+	ts.Config.ErrorLog = log.New(httpErrs, "", 0)
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return ts.URL + "/boom", logs, httpErrs
+}
+
+// getWithIDs sends GET url with the incoming trace and request IDs and
+// returns the status and body, or the transport error.
+func getWithIDs(t *testing.T, url string) (int, string, error) {
+	t.Helper()
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("traceparent", "00-"+inTrace+"-"+inParent+"-01")
+	req.Header.Set("X-Request-ID", inRequestID)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer res.Body.Close() //nolint:errcheck // read below
+	body, err := io.ReadAll(res.Body)
+	return res.StatusCode, string(body), err
+}
+
+// checkPanicLogs checks the completion record of a panicking request: one,
+// status 500, level ERROR, with the incoming IDs and user 42; and that
+// neither the panic value, a stack nor a net/http panic line was logged.
+func checkPanicLogs(t *testing.T, logs, httpErrs *logBuffer) {
+	t.Helper()
+	rec := logs.wait(t, "http request", "GET /boom", 1)[0]
+	checkCompletion(t, rec, "GET", http.StatusInternalServerError)
+	if rec["level"] != "ERROR" || rec["request_id"] != inRequestID || rec["trace_id"] != inTrace || rec["user_id"] != float64(42) {
+		t.Errorf("panic completion record: %v", rec)
+	}
+	out := logs.String()
+	for _, leak := range []string{panicMarker, "goroutine "} {
+		if strings.Contains(out, leak) {
+			t.Errorf("logs contain %q:\n%s", leak, out)
+		}
+	}
+	for _, r := range logs.records(t) {
+		if r["level"] == "INFO" && strings.Contains(r["msg"].(string), "panic") {
+			t.Errorf("INFO-level panic record: %v", r)
+		}
+	}
+	if s := httpErrs.String(); s != "" {
+		t.Errorf("net/http logged the panic as plain text:\n%s", s)
+	}
+}
+
+func TestLogsHandlerPanicBeforeResponse(t *testing.T) {
+	t.Parallel()
+	url, logs, httpErrs := panicEnv(t, func(_ http.ResponseWriter, r *http.Request) {
+		setLogUser(r.Context(), 42)
+		panic(errors.New(panicMarker))
+	})
+	status, body, err := getWithIDs(t, url)
+
+	checkPanicLogs(t, logs, httpErrs)
+	if err != nil || status != http.StatusInternalServerError || !strings.Contains(body, "internal error") || strings.Contains(body, panicMarker) {
+		t.Errorf("response = %d %q %v, want 500 internal error", status, body, err)
+	}
+	errRec := logs.wait(t, "handler panic", "", 1)[0]
+	if errRec["level"] != "ERROR" || errRec["request_id"] != inRequestID || errRec["trace_id"] != inTrace || errRec["user_id"] != float64(42) {
+		t.Errorf("panic error record not correlated: %v", errRec)
+	}
+	if errRec["panic_type"] != "*errors.errorString" {
+		t.Errorf("panic_type = %v, want *errors.errorString", errRec["panic_type"])
+	}
+}
+
+func TestLogsHandlerPanicAfterResponseStarted(t *testing.T) {
+	t.Parallel()
+	// The status line is already sent: the connection is aborted, as
+	// net/http does for an unrecovered panic, so the body is truncated.
+	url, logs, httpErrs := panicEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		setLogUser(r.Context(), 42)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial"))
+		http.NewResponseController(w).Flush() //nolint:errcheck // flushed so the status is sent
+		panic(panicMarker)
+	})
+	status, _, err := getWithIDs(t, url)
+
+	checkPanicLogs(t, logs, httpErrs)
+	if err == nil {
+		t.Errorf("response %d completed normally, want an aborted connection", status)
+	}
+	if errRec := logs.wait(t, "handler panic", "", 1)[0]; errRec["panic_type"] != "string" || errRec["request_id"] != inRequestID {
+		t.Errorf("panic error record: %v", errRec)
+	}
+}
+
+func TestLogsHandlerAbortIsRepanicked(t *testing.T) {
+	t.Parallel()
+	url, logs, httpErrs := panicEnv(t, func(_ http.ResponseWriter, r *http.Request) {
+		setLogUser(r.Context(), 42)
+		panic(http.ErrAbortHandler)
+	})
+	if _, _, err := getWithIDs(t, url); err == nil {
+		t.Error("aborted request answered")
+	}
+	checkPanicLogs(t, logs, httpErrs)
+	if n := len(logs.find(t, "handler panic", "")); n != 0 {
+		t.Errorf("deliberate abort logged as %d panics", n)
+	}
+}
+
+// TestLogsHandlerPanicRepanicValue calls the middleware directly to see what
+// it panics with: http.ErrAbortHandler unchanged, and ErrAbortHandler in
+// place of any value once the response has started.
+func TestLogsHandlerPanicRepanicValue(t *testing.T) {
+	t.Parallel()
+	for name, h := range map[string]http.HandlerFunc{
+		"abort": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+		"started": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			panic(panicMarker)
+		},
+	} {
+		srv := NewServer(closedDB(t), testSecret, false)
+		srv.Log = newLogger(&logBuffer{})
+		mux := http.NewServeMux()
+		mux.Handle("GET /boom", h)
+		got := func() (p any) {
+			defer func() { p = recover() }()
+			srv.logRequests(mux, mux).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/boom", nil))
+			return nil
+		}()
+		if got != http.ErrAbortHandler {
+			t.Errorf("%s: middleware panicked with %v, want http.ErrAbortHandler", name, got)
+		}
 	}
 }
