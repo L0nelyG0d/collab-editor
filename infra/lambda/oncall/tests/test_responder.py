@@ -1,5 +1,6 @@
 """AI On-Call Responder: evidence collection, deterministic diagnosis (golden cases), Gemini summary, handler flow."""
 
+import dataclasses
 import io
 import json
 import os
@@ -340,6 +341,24 @@ class HandlerFlowTest(unittest.TestCase):
         [alarm] = alarms_from_event(self.event("alarm.json"))
         text = handler_module.diagnostic_packet(alarm, self.secret(None), collect=broken_collect)
         self.assertIn("Diagnosis unavailable (RuntimeError)", text)
+
+    def test_missing_alarm_time_is_disclosed_in_the_packet(self):
+        # #107: without StateChangeTime the window is anchored to processing time; say so.
+        [alarm] = alarms_from_event(self.event("alarm.json"))
+        windows = []
+
+        def collect(alarm_time, config):
+            windows.append(alarm_time)
+            return evidence.Evidence()
+
+        no_ai = lambda *args: None  # noqa: E731
+        text = handler_module.diagnostic_packet(alarm, self.secret(None), collect=collect, summarize=no_ai)
+        self.assertNotIn("processing time", text)
+
+        alarm = dataclasses.replace(alarm, time="")
+        text = handler_module.diagnostic_packet(alarm, self.secret(None), collect=collect, summarize=no_ai)
+        self.assertIn("Alarm time missing: the metric window ends at processing time", text)
+        self.assertLess(abs((windows[-1] - datetime.now(timezone.utc)).total_seconds()), 60)
 
     def test_full_packet_with_fakes_never_contains_secrets(self):
         os.environ.update(ALB_DIMENSION="app/collab/1", TARGET_GROUP_DIMENSION="targetgroup/tg/2", GITHUB_REPO="L0nelyG0d/collab-editor")
