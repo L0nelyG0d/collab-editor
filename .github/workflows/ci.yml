@@ -67,6 +67,8 @@ jobs:
         env:
           CI: "true"
         run: npm test
+      - name: Test the load-test suite (Yjs updates against the editor's yjs, tiers, safety switch)
+        run: node --test docs/load-testing/test/*.test.mjs
       - name: Build
         working-directory: frontend
         run: npm run build
