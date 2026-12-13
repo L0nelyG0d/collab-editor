@@ -1,4 +1,4 @@
--- collab-editor schema. Idempotent: applied at every server start.
+-- collab-editor schema. Idempotent and additive: applied at a server start or by "server migrate" when its hash differs from schema_version (#178).
 
 CREATE TABLE IF NOT EXISTS users (
     id            bigserial   PRIMARY KEY,

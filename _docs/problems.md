@@ -21,6 +21,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
+| P-12 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
 
 ## Details
 
@@ -66,6 +67,12 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `aws_db_instance.main` in `infra/environments/prod/main.tf`. The Semgrep triage (#62) identified the missing PostgreSQL log export.
 - **Done:** the issue branch enables the export after Terraform creates a seven-day log group. [Alerts runbook](alerts.md#runbook) documents the logs and their cost.
 - **Left:** QA and review, owner approval of the plan and cost before any apply (#11), and verification that PostgreSQL log lines arrive in CloudWatch after deployment.
+
+### P-12 Every pod start locks `documents` and `doc_updates` with the schema DDL
+- **Where:** `applySchema` in `backend/store.go`, called by `run` in `backend/main.go`; `backend/db/schema.sql`
+- **Cause:** every start ran all of `schema.sql`; its `ALTER TABLE`, `DROP/CREATE TRIGGER` and `CREATE INDEX IF NOT EXISTS` lock the tables before checking whether anything changes, so a start waits for open writes and every later write queues behind it. With the HPA on (#176) this would happen at each scale-out, at peak traffic.
+- **Done:** `schema_version` holds the hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it matches, otherwise takes the advisory lock, re-checks, applies and records the hash. `server migrate` applies the schema and exits.
+- **Left:** QA and review. Running `migrate` as a job before the rollout is #11.
 
 ## Solved
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // startRun starts the real server the way the container does (run, configured
@@ -139,4 +141,204 @@ func TestStartTakesNoTableLocks(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("server start did not finish within 5 s while a write to doc_updates is open")
+}
+
+// emptyDatabase returns a URL for a new, empty PostgreSQL schema in the test
+// database: a connection made with it sees none of the tables of the shared
+// test schema, as on a new database. The schema is dropped when the test ends.
+func emptyDatabase(t *testing.T) string {
+	t.Helper()
+	db := testDB(t)
+	name := fmt.Sprintf("schema_gate_%d", time.Now().UnixNano())
+	if _, err := db.Exec(context.Background(), "CREATE SCHEMA "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(context.Background(), "DROP SCHEMA "+name+" CASCADE"); err != nil {
+			t.Errorf("drop schema %s: %v", name, err)
+		}
+	})
+	u, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", name)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func openPool(t *testing.T, databaseURL string) *pgxpool.Pool {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func recordedSchema(t *testing.T, pool *pgxpool.Pool) (hash string, appliedAt time.Time) {
+	t.Helper()
+	if err := pool.QueryRow(context.Background(), "SELECT hash, applied_at FROM schema_version").Scan(&hash, &appliedAt); err != nil {
+		t.Fatalf("schema_version: %v", err)
+	}
+	return hash, appliedAt
+}
+
+func checkTablesExist(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	for _, table := range []string{"users", "documents", "doc_updates", "doc_members", "doc_versions", "access_requests", "schema_version"} {
+		var ok bool
+		if err := pool.QueryRow(context.Background(), "SELECT to_regclass($1) IS NOT NULL", table).Scan(&ok); err != nil || !ok {
+			t.Errorf("table %s missing (err %v)", table, err)
+		}
+	}
+}
+
+// A new database is still fully created at the first start, and the next
+// start finds it current.
+func TestEmptyDatabaseIsCreatedAtFirstStart(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t))
+	ctx := context.Background()
+	applied, err := ensureSchema(ctx, pool)
+	if err != nil || !applied {
+		t.Fatalf("first start: applied %t, %v; want the schema applied", applied, err)
+	}
+	checkTablesExist(t, pool)
+	if hash, _ := recordedSchema(t, pool); hash != schemaHash(schemaSQL) {
+		t.Fatalf("recorded hash %s, want %s", hash, schemaHash(schemaSQL))
+	}
+	// The log_bytes triggers work in the new database.
+	var owner int64
+	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('u', 'x') RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	var doc string
+	if err := pool.QueryRow(ctx, "INSERT INTO documents (owner_id, title) VALUES ($1, 'd') RETURNING id::text", owner).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, 1, 'four')", doc); err != nil {
+		t.Fatal(err)
+	}
+	var logBytes int64
+	if err := pool.QueryRow(ctx, "SELECT log_bytes FROM documents WHERE id = $1::uuid", doc).Scan(&logBytes); err != nil || logBytes != 4 {
+		t.Fatalf("log_bytes %d (%v), want 4", logBytes, err)
+	}
+	applied, err = ensureSchema(ctx, pool)
+	if err != nil || applied {
+		t.Fatalf("second start: applied %t, %v; want nothing to do", applied, err)
+	}
+}
+
+// A changed schema.sql is applied once when two servers start together: both
+// find the old hash, both wait for the advisory lock, and the second one finds
+// the new hash under the lock. Not parallel: it holds the schema's advisory
+// lock, which every database test's schema check also takes.
+func TestChangedSchemaIsAppliedOnceByTwoServers(t *testing.T) {
+	databaseURL := emptyDatabase(t)
+	first, second := openPool(t, databaseURL), openPool(t, databaseURL)
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	// The new file counts its own runs.
+	changed := schemaSQL + "\nCREATE TABLE IF NOT EXISTS schema_runs (n int);\nINSERT INTO schema_runs VALUES (1);\n"
+
+	// Hold the advisory lock until both servers wait for it.
+	holder, err := first.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck // released below; a no-op then
+	if _, err := holder.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", schemaLockID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		applied bool
+		err     error
+	}
+	results := make(chan result, 2)
+	for _, pool := range []*pgxpool.Pool{first, second} {
+		go func() {
+			applied, err := ensureSchemaSQL(ctx, pool, changed)
+			results <- result{applied, err}
+		}()
+	}
+	waitForSchemaLockWaiters(t, second, 2)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	applies := 0
+	for range 2 {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("start: %v", r.err)
+		}
+		if r.applied {
+			applies++
+		}
+	}
+	var runs int
+	if err := first.QueryRow(ctx, "SELECT count(*) FROM schema_runs").Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if applies != 1 || runs != 1 {
+		t.Fatalf("changed schema applied %d times (%d runs recorded), want once", applies, runs)
+	}
+	if hash, _ := recordedSchema(t, first); hash != schemaHash(changed) {
+		t.Fatalf("recorded hash %s, want the changed file's %s", hash, schemaHash(changed))
+	}
+}
+
+// waitForSchemaLockWaiters waits until want sessions wait for the schema's
+// advisory lock.
+func waitForSchemaLockWaiters(t *testing.T, pool *pgxpool.Pool, want int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks
+			WHERE locktype = 'advisory' AND classid = 0 AND objid = $1 AND NOT granted`, schemaLockID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d sessions wait for the schema lock, want %d", waiting, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// "server migrate" applies the schema and returns without error (exit 0); a
+// second run changes nothing.
+func TestMigrateAppliesTheSchemaOnce(t *testing.T) {
+	databaseURL := emptyDatabase(t)
+	getenv := func(key string) string {
+		if key == "DATABASE_URL" {
+			return databaseURL
+		}
+		return ""
+	}
+	if err := migrate(getenv); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pool := openPool(t, databaseURL)
+	checkTablesExist(t, pool)
+	hash, appliedAt := recordedSchema(t, pool)
+	if hash != schemaHash(schemaSQL) {
+		t.Fatalf("recorded hash %s, want %s", hash, schemaHash(schemaSQL))
+	}
+	if err := migrate(getenv); err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if _, again := recordedSchema(t, pool); !again.Equal(appliedAt) {
+		t.Fatalf("second migrate applied the schema again (applied_at %v, then %v)", appliedAt, again)
+	}
+	if err := migrate(func(string) string { return "" }); err == nil {
+		t.Fatal("migrate without DATABASE_URL succeeded")
+	}
 }

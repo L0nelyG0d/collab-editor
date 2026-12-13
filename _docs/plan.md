@@ -22,8 +22,9 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
 | access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |
 | doc_versions | id bigserial pk, doc_id fk cascade, name text, state bytea, author_id fk users, created_at |
+| schema_version | id boolean pk default true, hash text, applied_at |
 
-The owner is `documents.owner_id`; `doc_members` holds everyone else.
+The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_version` holds one row, the SHA-256 of the `schema.sql` last applied: a server start (or `server migrate`) that finds the hash of its own file changes nothing and locks no table (#178).
 
 ## Rules
 - Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.
