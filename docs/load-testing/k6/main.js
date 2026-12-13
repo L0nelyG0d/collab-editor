@@ -3,7 +3,7 @@
 // Every parameter comes from config.js; run it with ../run.sh.
 import { browser } from 'k6/browser'
 import exec from 'k6/execution'
-import { Rate, Trend } from 'k6/metrics'
+import { Counter, Rate, Trend } from 'k6/metrics'
 
 import { PERSONAS, estimate, thresholdsFor } from './config.js'
 import {
@@ -269,6 +269,11 @@ export async function heavy(data) {
 // ---- browser: real Chromium ---------------------------------------------
 
 const uiErrors = new Rate('browser_ui_errors')
+// Requests the page sent to another origin than the target (MOCK_EXTERNAL=1
+// fails the run on any; the app's CSP already limits connect-src to 'self').
+const externalRequests = new Counter('browser_external_requests')
+const hostOf = (url) => ((/^[a-z]+:\/\/([^/?#]+)/i.exec(url) || [])[1] || '').toLowerCase()
+const targetHost = hostOf(cfg.baseURL)
 const collabVisible = new Trend('collab_visible_ms', true)
 
 /**
@@ -298,6 +303,13 @@ export async function browserUser(data) {
   const consoleErrors = []
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text())
+  })
+  page.on('request', (req) => {
+    const url = req.url()
+    if (/^(https?|wss?):/i.test(url) && hostOf(url) !== targetHost) {
+      externalRequests.add(1)
+      console.warn(`browser: request to another origin: ${url.slice(0, 80)}`)
+    }
   })
   if (owner.headers['X-Forwarded-For']) await page.setExtraHTTPHeaders({ 'X-Forwarded-For': owner.headers['X-Forwarded-For'] })
   let step = 'login'
@@ -378,7 +390,7 @@ export function handleSummary(data) {
     '',
     ...Object.keys(data.metrics)
       .sort()
-      .filter((k) => !k.startsWith('browser_') || k.startsWith('browser_web_vital') || k === 'browser_ui_errors')
+      .filter((k) => !k.startsWith('browser_') || k.startsWith('browser_web_vital') || k === 'browser_ui_errors' || k === 'browser_external_requests')
       .map((k) => {
         const v = data.metrics[k].values
         const th = data.metrics[k].thresholds
@@ -394,7 +406,8 @@ export function handleSummary(data) {
       `${fmt(metric(data, 'http_req_duration{kind:api}', 'p(95)') ?? metric(data, 'http_req_duration', 'p(95)'))} / ` +
       `${fmt(metric(data, 'http_req_duration{kind:api}', 'p(99)') ?? metric(data, 'http_req_duration', 'p(99)'))} | ` +
       `${fmt(metric(data, 'ws_ack_ms', 'p(95)'))} | ` +
-      `${fmt(metric(data, 'browser_web_vital_lcp', 'p(95)'))} / ${fmt(metric(data, 'browser_web_vital_fcp', 'p(95)'))} | ` +
+      `${fmt(metric(data, 'browser_web_vital_lcp', 'p(95)'))} / ${fmt(metric(data, 'browser_web_vital_fcp', 'p(95)'))} / ` +
+      `${fmt(metric(data, 'browser_web_vital_inp', 'p(95)'))} | ` +
       `${fmt((metric(data, 'http_req_failed', 'rate') ?? 0) * 100, 2)} % | | | |`,
     '',
   ]

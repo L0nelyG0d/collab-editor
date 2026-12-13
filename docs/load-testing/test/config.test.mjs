@@ -225,3 +225,19 @@ test('a refused run exits 107 through run.sh and plan.mjs, as k6 does', () => {
     { env: { ...process.env, ALLOW_PROD: '', RESULTS_DIR: mkdtempSync(join(tmpdir(), 'lt-run-')) }, encoding: 'utf8' })
   assert.equal(bad.status, 107, bad.stderr)
 })
+
+// #202: INP is measured and thresholded; metered external APIs are mocked
+// unless the run is confirmed as paid.
+test('INP threshold and the MOCK_EXTERNAL switch (#202)', () => {
+  const th = config.thresholdsFor(loadConfig({ TIER: 'smoke' }))
+  assert.deepEqual(th.browser_web_vital_inp, ['p(95)<200'])
+  assert.deepEqual(th.browser_external_requests, ['count<1'])
+  assert.deepEqual(config.thresholdsFor(loadConfig({ TIER: 'smoke', INP_P95_MS: '350' })).browser_web_vital_inp, ['p(95)<350'])
+  assert.equal(config.thresholdsFor(loadConfig({ TIER: 'smoke', BROWSER_VUS: '0' })).browser_web_vital_inp, undefined)
+  assert.equal(loadConfig({ TIER: 'smoke' }).mockExternal, true)
+  assert.throws(() => loadConfig({ TIER: 'smoke', MOCK_EXTERNAL: '0' }), /MOCK_EXTERNAL=0.*CONFIRM_COST=yes|CONFIRM_COST=yes/)
+  const live = loadConfig({ TIER: 'smoke', MOCK_EXTERNAL: '0', ...confirmed })
+  assert.equal(live.mockExternal, false)
+  assert.equal(config.thresholdsFor(live).browser_external_requests, undefined)
+  assert.throws(() => loadConfig({ TIER: 'smoke', MOCK_EXTERNAL: 'yes' }), /MOCK_EXTERNAL/)
+})

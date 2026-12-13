@@ -96,6 +96,7 @@ prints it before it starts).
 | `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents |
 | `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session on local runs (see "Rate limits"); always off on a production run |
 | `LOADTEST_PASSWORD` | `load-test-password-1` (local runs only) | Password of the generated accounts; a production run requires a random value of 20 or more characters |
+| `MOCK_EXTERNAL` | `1` | `1` keeps metered third-party APIs out of the run ("External APIs"); `0` (live) needs `CONFIRM_COST=yes` |
 | `CONFIRM_COST` | unset | `yes` to run above the 1K tier |
 | `ALLOW_PROD` | unset | `yes` to load a URL that is not local, or a target without `APP_ENV=development` |
 | `LOCAL_HOSTS` | unset | Comma-separated host names that count as local (compose services) |
@@ -152,6 +153,31 @@ conservative error. Presence carries a user but no cursor. The accounts and
 documents stay in the database after the run: on a shared database delete
 them with `cleanup.sql` ("Cleaning up a run").
 
+## External APIs
+
+`final-project-requirements.md` §2.6 asks for sandbox or mock switches for
+metered external APIs, so a load test never runs up a third-party bill or
+breaks a provider's terms. Today the app calls no external API (§2.5 is
+open): the backend's only outbound HTTP client is its own health check, and
+the frontend's Content-Security-Policy limits `connect-src` to `'self'`. The
+switch exists now so the §2.5 integrations are born behind it:
+
+- **Suite:** `MOCK_EXTERNAL=1` (default). The browser users count every
+  request the page sends to a host other than the target
+  (`browser_external_requests`, threshold 0), so a frontend that starts
+  calling a third party directly fails the run. `MOCK_EXTERNAL=0` (live
+  calls) counts as a paid run and needs `CONFIRM_COST=yes`. Protocol VUs
+  only ever call `BASE_URL`.
+- **Server (contract for §2.5):** every client of a metered API reads
+  `EXTERNAL_APIS` once at start-up: `mock` (the default whenever
+  `APP_ENV=development`) answers with deterministic fakes, with a fixed
+  delay from `EXTERNAL_MOCK_LATENCY_MS` so timeouts and circuit breakers
+  are still exercised; `sandbox` uses the provider's test mode and keys;
+  `live` is production only. The local stack, compose and the GitHub
+  Actions workflow set `EXTERNAL_APIS=mock`. A production run sets
+  `sandbox` or `mock` for the test window (paid runs, step 1) and the owner
+  checks the provider's dashboard after it.
+
 ## Little's Law: users, VUs and requests per second
 
 Every active user starts one session of length W in the peak window T, so
@@ -203,6 +229,8 @@ A crossed threshold fails the run (exit code 99). All are parameters.
 | `checks` | rate > 99 % | `CHECKS_MIN` | Status checks of every step |
 | `browser_web_vital_lcp` | p95 < 2500 ms | `LCP_P95_MS` | Core Web Vitals "good" |
 | `browser_web_vital_fcp` | p95 < 1800 ms | `FCP_P95_MS` | Core Web Vitals "good" |
+| `browser_web_vital_inp` | p95 < 200 ms | `INP_P95_MS` | Core Web Vitals "good": the delay of the browser user's clicks and keystrokes (login, open, type) under load; k6 reports it when the page is left (reload, next page) |
+| `browser_external_requests` | count < 1 (with `MOCK_EXTERNAL=1`) | `MOCK_EXTERNAL` | Any request of the page to another host than the target |
 | `browser_ui_errors` | rate < 1 % | `UI_ERROR_RATE_MAX` | Browser iterations with a failed step (timeout, missing text) or a console error |
 | `collab_visible_ms` | p95 < 2000 ms | `COLLAB_P95_MS` | A collaborator's edit visible in the browser |
 
@@ -369,8 +397,9 @@ owner's approval.
 Not started by #175. Each needs the owner's approval and the steps above:
 
 1. Deploy the load-test limits of #183 and #187 for the test window (both
-   must be merged first; see "Rate limits"). Never add generator addresses
-   to `TRUSTED_PROXIES`.
+   must be merged first; see "Rate limits"), and `EXTERNAL_APIS=sandbox` or
+   `mock` once §2.5 integrations exist ("External APIs"). Never add
+   generator addresses to `TRUSTED_PROXIES`.
 2. Run `1k` from one c7i.xlarge in ap-southeast-2 against production
    (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
    row in REPORT.md and check the generator sizing assumptions.

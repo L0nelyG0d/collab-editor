@@ -55,6 +55,7 @@ const DEFAULT_THRESHOLDS = {
   WS_ACK_P95_MS: 300, // UPDATE to ACK (one committed transaction)
   LCP_P95_MS: 2500, // Core Web Vitals "good"
   FCP_P95_MS: 1800,
+  INP_P95_MS: 200, // Core Web Vitals "good": the type and click steps under load
   UI_ERROR_RATE_MAX: 0.01, // browser iterations with a failed step or console error
   COLLAB_P95_MS: 2000, // a collaborator's edit visible in the browser
   CHECKS_MIN: 0.99,
@@ -163,6 +164,17 @@ function num(env, name, fallback, { min = 0, integer = false } = {}) {
   return n
 }
 
+/**
+ * MOCK_EXTERNAL: 1 (default) keeps every metered third-party API out of the
+ * run (README.md, "External APIs"); 0 allows live calls and counts as a
+ * paid run (CONFIRM_COST=yes).
+ */
+function mockExternal(env) {
+  const v = env.MOCK_EXTERNAL === undefined || env.MOCK_EXTERNAL === '' ? '1' : String(env.MOCK_EXTERNAL)
+  if (v !== '0' && v !== '1') throw new Error(`MOCK_EXTERNAL must be 1 (mock, the default) or 0 (live), got "${env.MOCK_EXTERNAL}"`)
+  return v === '1'
+}
+
 /** The lowest THINK_SCALE: 0 would make readers and power users loop without a pause. */
 export const THINK_SCALE_MIN = 0.05
 
@@ -238,6 +250,7 @@ function buildConfig(env) {
     thinkScale: num(env, 'THINK_SCALE', 1, { min: THINK_SCALE_MIN }),
     runID: env.RUN_ID ? String(env.RUN_ID) : '',
     allowProd: env.ALLOW_PROD === 'yes',
+    mockExternal: mockExternal(env),
     spoofClientIP: env.CLIENT_IP_SPOOF !== '0',
     password: env.LOADTEST_PASSWORD || DEFAULT_PASSWORD,
     thresholds,
@@ -279,6 +292,7 @@ export function checkSafety(env, cfg) {
   if (above(est.updatesPerS, free.updatesPerS)) over.push(`~${fmt1(est.updatesPerS)} sync UPDATE/s (1k: ~${fmt1(free.updatesPerS)})`)
   if (above(est.joinsPerS, free.joinsPerS)) over.push(`~${fmt1(est.joinsPerS)} socket joins/s (1k: ~${fmt1(free.joinsPerS)})`)
   if (cfg.rampUpS + cfg.holdS > free.durationS) over.push(`${(cfg.rampUpS + cfg.holdS) / 60} min of load (1k: ${free.durationS / 60})`)
+  if (!cfg.mockExternal) over.push('live external APIs (MOCK_EXTERNAL=0)')
   if (over.length > 0 && env.CONFIRM_COST !== 'yes') {
     throw new Error(
       `refusing to run above the ${FREE_TIER} tier (${over.join(', ')}) without CONFIRM_COST=yes: ` +
@@ -339,9 +353,12 @@ export function thresholdsFor(cfg) {
     Object.assign(th, {
       browser_web_vital_lcp: [`p(95)<${T.LCP_P95_MS}`],
       browser_web_vital_fcp: [`p(95)<${T.FCP_P95_MS}`],
+      browser_web_vital_inp: [`p(95)<${T.INP_P95_MS}`],
       browser_ui_errors: [`rate<${T.UI_ERROR_RATE_MAX}`],
       collab_visible_ms: [`p(95)<${T.COLLAB_P95_MS}`],
     })
+    // With mocks on, the page must not reach any origin but the target.
+    if (cfg.mockExternal) th.browser_external_requests = ['count<1']
   }
   return th
 }
