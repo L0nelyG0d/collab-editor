@@ -322,12 +322,32 @@ export function checkSafety(env, cfg) {
     if (!cfg.runID) {
       throw new Error('a production run needs RUN_ID (for example `openssl rand -hex 6`), so cleanup.sql can delete its accounts afterwards')
     }
+    // The error-rate thresholds are what stops a failing production run
+    // (thresholdsFor, #200). k6 can switch them off from outside the script
+    // (--no-thresholds, K6_NO_THRESHOLDS, or a config file), so those are
+    // refused here; run.sh passes K6_ARGS to k6 so this check sees it (#210).
+    const off = thresholdsOff(env)
+    if (off) {
+      throw new Error(`a production run keeps its thresholds, which stop it on errors: remove ${off}`)
+    }
     // cleanup.sql finds the run's accounts by name (lt<RUN_ID>u<n>), so the
     // name must be one no real account shares by chance (#211).
     if (!PROD_RUN_ID.test(cfg.runID)) {
       throw new Error('a production run needs a RUN_ID of exactly 12 characters 0-9, a-f (`openssl rand -hex 6`): cleanup.sql finds its accounts by name and accepts no other form')
     }
   }
+}
+
+/** What in the environment would turn k6's thresholds off (a flag in K6_ARGS, K6_NO_THRESHOLDS, a config file), or ''. */
+export function thresholdsOff(env) {
+  const flag = String(env.K6_NO_THRESHOLDS || '').trim().toLowerCase()
+  if (flag !== '' && flag !== 'false' && flag !== '0') return 'K6_NO_THRESHOLDS'
+  if (env.K6_CONFIG) return 'K6_CONFIG (a k6 config file can set noThresholds)'
+  for (const arg of String(env.K6_ARGS || '').split(/\s+/)) {
+    if (arg === '--no-thresholds' || arg.startsWith('--no-thresholds=')) return '--no-thresholds from K6_ARGS'
+    if (arg === '--config' || arg.startsWith('--config=') || /^-c/.test(arg)) return `${arg} from K6_ARGS (a k6 config file can set noThresholds)`
+  }
+  return ''
 }
 
 /** The RUN_ID of a production run, the only form cleanup.sql accepts. */

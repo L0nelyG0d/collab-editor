@@ -113,9 +113,11 @@ docker)
 			envs+=(-e "$v")
 		fi
 	done
-	# k6's own settings (K6_PROMETHEUS_RW_SERVER_URL and the like).
+	# k6's own settings (K6_PROMETHEUS_RW_SERVER_URL and the like), and
+	# K6_ARGS, so that k6/config.js sees a flag that would turn the
+	# thresholds of a production run off (#210).
 	while IFS= read -r v; do
-		case "$v" in K6_RUNNER | K6_IMAGE | K6_ARGS | K6_OUT | K6_ADDRESS | K6_BROWSER_HEADLESS) ;; *) envs+=(-e "$v") ;; esac
+		case "$v" in K6_RUNNER | K6_IMAGE | K6_OUT | K6_ADDRESS | K6_BROWSER_HEADLESS) ;; *) envs+=(-e "$v") ;; esac
 	done < <(compgen -e | grep '^K6_' || true)
 	docker run --rm --network host --user "$(id -u):$(id -g)" \
 		-v "$HERE:/suite:ro" -v "$RESULTS_DIR:/results" -w /suite \

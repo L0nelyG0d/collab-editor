@@ -262,7 +262,10 @@ whether it was started by run.sh or by `k6 run` directly:
   have `abortOnFail` with a one-minute `delayAbortEval`: once one of them
   fails, k6 stops the run (exit code 99) instead of keeping the load on
   real users for the rest of `HOLD`. Local runs keep going, so a saturated
-  stack is recorded to the end.
+  stack is recorded to the end. Because k6 can switch thresholds off from
+  outside the script, a production run refuses `--no-thresholds` and
+  `--config`/`-c` in `K6_ARGS`, `K6_NO_THRESHOLDS` and `K6_CONFIG` (exit
+  107); run.sh passes `K6_ARGS` to k6 so k6 checks it too.
 - A base URL that is not local needs `ALLOW_PROD=yes`. Local means
   `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` in dotted form, plus
   the exact host names in `LOCAL_HOSTS` (for example `LOCAL_HOSTS=app` for
