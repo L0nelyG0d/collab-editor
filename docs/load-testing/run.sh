@@ -36,7 +36,7 @@ mkdir -p "$RESULTS_DIR"
 
 # Every variable the suite reads (README.md, "Parameters").
 VARS=(TIER BASE_URL USERS SESSION PEAK_WINDOW RAMP_UP HOLD ARRIVAL_RATE BROWSER_VUS PERSONAS
-	SCENARIOS SEED_DOCS SEED_PARAGRAPHS TYPING_CPM THINK_SCALE RUN_ID CLIENT_IP_SPOOF LOADTEST_PASSWORD
+	SCENARIOS SEED_DOCS SEED_DOCS_PER_OWNER SEED_PARAGRAPHS TYPING_CPM THINK_SCALE RUN_ID CLIENT_IP_SPOOF LOADTEST_PASSWORD
 	ERROR_RATE_MAX P95_MS P99_MS AUTH_P95_MS WS_JOIN_P95_MS WS_ACK_P95_MS LCP_P95_MS FCP_P95_MS
 	INP_P95_MS UI_ERROR_RATE_MAX COLLAB_P95_MS CHECKS_MIN CONFIRM_COST ALLOW_PROD LOCAL_HOSTS MOCK_EXTERNAL K6_BROWSER_HEADLESS)
 
@@ -50,7 +50,10 @@ if [ -z "$runner" ]; then
 	if command -v k6 >/dev/null 2>&1; then runner=local; else runner=docker; fi
 fi
 
-args=(run --summary-trend-stats 'avg,min,med,p(95),p(99),max')
+# No anonymous usage report to Grafana from a load test. K6_ADDRESS opens
+# k6's REST API (live VUs and counters) for tools/sample.mjs.
+args=(run --no-usage-report --summary-trend-stats 'avg,min,med,p(95),p(99),max')
+if [ -n "${K6_ADDRESS:-}" ]; then args+=(--address "$K6_ADDRESS"); fi
 if [ -n "${K6_OUT:-}" ]; then args+=(--out "$K6_OUT"); fi
 # Extra k6 flags, for example an execution segment on one of several
 # generators: K6_ARGS="--execution-segment 0:1/2 --execution-segment-sequence 0,1/2,1".
@@ -81,7 +84,7 @@ docker)
 	done
 	# k6's own settings (K6_PROMETHEUS_RW_SERVER_URL and the like).
 	while IFS= read -r v; do
-		case "$v" in K6_RUNNER | K6_IMAGE | K6_ARGS | K6_OUT | K6_BROWSER_HEADLESS) ;; *) envs+=(-e "$v") ;; esac
+		case "$v" in K6_RUNNER | K6_IMAGE | K6_ARGS | K6_OUT | K6_ADDRESS | K6_BROWSER_HEADLESS) ;; *) envs+=(-e "$v") ;; esac
 	done < <(compgen -e | grep '^K6_' || true)
 	docker run --rm --network host --user "$(id -u):$(id -g)" \
 		-v "$HERE:/suite:ro" -v "$RESULTS_DIR:/results" -w /suite \

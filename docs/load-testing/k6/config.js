@@ -246,6 +246,9 @@ function buildConfig(env) {
     personas,
     seedDocs,
     seedParagraphs: num(env, 'SEED_PARAGRAPHS', 12, { min: 0, integer: true }),
+    // 50 keeps every seed owner under the default limit of 100 documents and
+    // puts many shared rooms behind one owner's account lock (REPORT.md, log #1).
+    seedDocsPerOwner: num(env, 'SEED_DOCS_PER_OWNER', 50, { min: 1, integer: true }),
     typingCPM: num(env, 'TYPING_CPM', 200, { min: 1 }),
     thinkScale: num(env, 'THINK_SCALE', 1, { min: THINK_SCALE_MIN }),
     runID: env.RUN_ID ? String(env.RUN_ID) : '',
@@ -256,6 +259,7 @@ function buildConfig(env) {
     thresholds,
   }
   if (cfg.runID && !/^[a-z0-9]{1,12}$/.test(cfg.runID)) throw new Error('RUN_ID must be 1 to 12 characters a-z, 0-9')
+  if (cfg.seedDocsPerOwner > 100) throw new Error('SEED_DOCS_PER_OWNER must be at most 100, the documents limit of one account')
   // Production is never loaded around its rate limits by trusting generator
   // addresses (#198): no X-Forwarded-For there, whatever CLIENT_IP_SPOOF says.
   if (isProductionRun(cfg)) cfg.spoofClientIP = false

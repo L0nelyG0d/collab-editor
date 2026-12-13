@@ -81,8 +81,6 @@ export const options = {
 
 // ---- seed: shared documents for readers and editors --------------------
 
-const SEED_DOCS_PER_OWNER = 50 // below the default limit of 100 documents per user
-
 /**
  * Creates the shared documents once per run (idempotent with a fixed
  * RUN_ID): seed owners, documents with generated paragraphs, and general
@@ -92,14 +90,14 @@ export async function setup() {
   const target = confirmTarget()
   const runID = cfg.runID || Math.random().toString(36).slice(2, 8).padEnd(6, '0')
   const docs = []
-  const owners = Math.ceil(cfg.seedDocs / SEED_DOCS_PER_OWNER)
+  const owners = Math.ceil(cfg.seedDocs / cfg.seedDocsPerOwner)
   for (let o = 0; o < owners; o++) {
     const api = new Api(userName(runID, 's', o))
     if (!api.signIn(Boolean(cfg.runID))) exec.test.abort(`setup: seed owner ${api.username} could not sign in`)
     const have = api.listDocuments().filter((d) => d.role === 'owner' && !d.trashedAt && d.title.startsWith('Seed '))
-    const want = Math.min(SEED_DOCS_PER_OWNER, cfg.seedDocs - o * SEED_DOCS_PER_OWNER)
+    const want = Math.min(cfg.seedDocsPerOwner, cfg.seedDocs - o * cfg.seedDocsPerOwner)
     for (let i = 0; i < want; i++) {
-      const n = o * SEED_DOCS_PER_OWNER + i
+      const n = o * cfg.seedDocsPerOwner + i
       const title = `Seed ${String(n).padStart(4, '0')} ${sentence(3).slice(0, -1)}`
       let doc = have.find((d) => d.title.startsWith(`Seed ${String(n).padStart(4, '0')} `))
       const linkRole = n % 2 === 0 ? 'editor' : 'viewer'
@@ -412,6 +410,25 @@ export function handleSummary(data) {
     '',
   ]
   const out = { stdout: lines.join('\n') }
-  if (__ENV.SUMMARY_FILE) out[__ENV.SUMMARY_FILE] = JSON.stringify(data, null, 2)
+  // The plan goes with the numbers, so tools/report.mjs can label and compare runs.
+  const plan = {
+    tier: cfg.tier,
+    users: cfg.users,
+    sessionS: cfg.sessionS,
+    windowS: cfg.windowS,
+    rampUpS: cfg.rampUpS,
+    holdS: cfg.holdS,
+    arrivalPerMin: cfg.arrivalPerMin,
+    concurrent: cfg.concurrent,
+    browserVUs: cfg.browserVUs,
+    scenarios: cfg.scenarios,
+    thinkScale: cfg.thinkScale,
+    mockExternal: cfg.mockExternal,
+    httpPerS: est.httpPerS,
+    updatesPerS: est.updatesPerS,
+    joinsPerS: est.joinsPerS,
+    executionSegment: __ENV.K6_EXECUTION_SEGMENT || '',
+  }
+  if (__ENV.SUMMARY_FILE) out[__ENV.SUMMARY_FILE] = JSON.stringify({ plan, ...data }, null, 2)
   return out
 }
