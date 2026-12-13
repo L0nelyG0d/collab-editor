@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import * as report from '../tools/report.mjs'
 import { loadRun, parseCSV, row, tiers, timeline } from '../tools/report.mjs'
 import { loadConfig } from '../k6/config.js'
 
@@ -35,9 +36,12 @@ test('a sharded row counts the tier\'s browsers once (#202)', () => {
   const cells = row([shard('0:1/2'), shard('1/2:1')]).split('|').map((c) => c.trim())
   assert.equal(cells[1], '5k (2 shards)')
   assert.equal(cells[3], `5 + ${(2 * vusMax - 5).toLocaleString('en-US')} (plan 833)`)
-  // One shard alone: its share of the browsers.
+  // One shard alone: its share of the browsers, as k6 splits them.
   const half = row([shard('0:1/2')]).split('|').map((c) => c.trim())
   assert.match(half[3], /^3 \+ /)
+  assert.deepEqual(['0:1/4', '1/4:1/2', '1/2:3/4', '3/4:1'].map((s) => report.segmentVUs(5, s)), [2, 1, 1, 1])
+  assert.equal(report.segmentVUs(50, '15/16:1'), 3)
+  assert.equal(report.segmentVUs(50, ''), 50)
 })
 
 test('SVG graphs', () => {

@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       browser_vus:
-        description: Chromium users per shard (empty = the tier's default split over the shards)
+        description: Chromium users for the whole tier, split over the shards like every scenario (empty = the tier's default)
         type: string
         default: ''
 
@@ -78,8 +78,8 @@ jobs:
       # The only target: the app on this runner.
       BASE_URL: http://localhost:8080
       TIER: ${{ inputs.tier }}
-      SHARD: ${{ matrix.shard }}
-      SHARDS: ${{ inputs.shards }}
+      SHARD_INDEX: ${{ matrix.shard }}
+      SHARD_COUNT: ${{ inputs.shards }}
       RESULTS: ${{ github.workspace }}/lt-results/shard-${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,13 +139,9 @@ jobs:
           if [ "$COMPRESSED" = true ]; then
             export SESSION=3m PEAK_WINDOW=18m RAMP_UP=2m HOLD=4m
           fi
-          if [ "$SHARDS" != 1 ]; then
-            # Shard i of n runs segment (i-1)/n:i/n of every scenario.
-            K6_EXECUTION_SEGMENT="$((SHARD - 1))/$SHARDS:$SHARD/$SHARDS"
-            K6_EXECUTION_SEGMENT_SEQUENCE=0
-            for i in $(seq 1 "$SHARDS"); do K6_EXECUTION_SEGMENT_SEQUENCE="$K6_EXECUTION_SEGMENT_SEQUENCE,$i/$SHARDS"; done
-            export K6_EXECUTION_SEGMENT K6_EXECUTION_SEGMENT_SEQUENCE
-          fi
+          # Shard i of n runs 1/n of every scenario: run.sh turns SHARD into
+          # k6's --execution-segment flags (k6 ignores them as variables).
+          export SHARD="$SHARD_INDEX/$SHARD_COUNT"
           if [ -n "$BROWSER_INPUT" ]; then
             case "$BROWSER_INPUT" in *[!0-9]*) echo "browser_vus must be a whole number" >&2; exit 1 ;; esac
             export BROWSER_VUS="$BROWSER_INPUT"

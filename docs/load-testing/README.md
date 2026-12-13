@@ -107,7 +107,8 @@ prints it before it starts).
 | `ALLOW_PROD` | unset | `yes` to load a URL that is not local, or a target without `APP_ENV=development` |
 | `LOCAL_HOSTS` | unset | Comma-separated host names that count as local (compose services) |
 | `K6_OUT` | unset | A k6 output, for example `experimental-prometheus-rw` for Grafana |
-| `K6_ARGS` | unset | Extra k6 flags, for example an execution segment |
+| `SHARD` | unset | `i/n`: run shard i of n, 1/n of every scenario (VUs, browsers and arrivals), on one of n generators; run.sh passes it to k6 as `--execution-segment` flags. k6 ignores `K6_EXECUTION_SEGMENT` as a variable, so run.sh refuses it |
+| `K6_ARGS` | unset | Extra k6 flags, for example `--verbose` |
 | `K6_ADDRESS` | unset | Opens k6's REST API there (for example `127.0.0.1:6565`) for `tools/sample.mjs` |
 | `K6_RUNNER`, `K6_IMAGE` | auto, pinned image | `local` or `docker`, and the image to use |
 | `RESULTS_DIR` | `results/<tier>-<time>` | Where the summary JSON goes |
@@ -340,12 +341,10 @@ password does not show in the host's process list.
 # once per run (keep both until cleanup.sql has run):
 export RUN_ID="$(openssl rand -hex 6)" LOADTEST_PASSWORD="$(openssl rand -base64 24)"
 # protocol generator i of n (k6 splits the arrival rate exactly):
-SCENARIOS=protocol CONFIRM_COST=yes ALLOW_PROD=yes \
-K6_ARGS="--execution-segment $((i-1))/$n:$i/$n" \
+SCENARIOS=protocol CONFIRM_COST=yes ALLOW_PROD=yes SHARD="$i/$n" \
   docs/load-testing/run.sh 100k https://<target>
 # browser generator j of m:
-SCENARIOS=browser CONFIRM_COST=yes ALLOW_PROD=yes \
-K6_ARGS="--execution-segment $((j-1))/$m:$j/$m" \
+SCENARIOS=browser CONFIRM_COST=yes ALLOW_PROD=yes SHARD="$j/$m" \
   docs/load-testing/run.sh 100k https://<target>
 ```
 
@@ -405,7 +404,8 @@ conservative error, and the run is too short to show slow leaks.
 
 **Pod-equivalent shards.** One runner carries about the 5K tier cleanly
 (REPORT.md). For larger tiers the workflow runs N shards, each with its own
-app, its own database and 1/N of the tier (k6 execution segments): one
+app, its own database and 1/N of the tier (`SHARD=i/N`, k6 execution
+segments; the N shards together run exactly the tier's VUs): one
 shard is what one of N app replicas would carry. That measures the per-pod
 part honestly (sockets, rooms, memory, CPU and latency per pod, the
 browser's Web Vitals at that per-pod load). It does not measure what the N
@@ -423,9 +423,9 @@ number is labelled as such in REPORT.md; it is not a measured 100K run.
 | 5k | laptop or Actions, 1 shard, compressed | everything (833 + 5 VUs), on one machine | as 1k | ≈ $0.50 |
 | 10k | Actions, 2 shards (a 4-vCPU laptop saturates: REPORT.md) | per pod at 5K each, all thresholds | one database for both halves (540 UPDATE/s), cross-pod sync | ≈ $1.40 |
 | 25k | Actions, 8 shards (521 + 2-3 VUs each) | per pod at about 3K each | one database at 1,351 UPDATE/s, 8 pods' sync fan-out, the ingress | ≈ $4.10 |
-| 50k | Actions, 16 shards (521 + 2 VUs each) | per pod at about 3K each | one database at 2,702 UPDATE/s, 16 pods, the ingress | ≈ $5.80 |
+| 50k | Actions, 16 shards (521 + 1-2 VUs each) | per pod at about 3K each | one database at 2,702 UPDATE/s, 16 pods, the ingress | ≈ $5.80 |
 | 75k | Actions, 16 shards (781 + 2-3 VUs each) | per pod at about 4.7K each | one database at 4,053 UPDATE/s, 16 pods, the ingress | ≈ $7.80 |
-| 100k | Actions, 16 shards (1,042 + 3 VUs each) | per pod at about 6.3K each | one database at 5,404 UPDATE/s, 16 pods, the ingress | ≈ $10.10 |
+| 100k | Actions, 16 shards (1,042 + 3-4 VUs each) | per pod at about 6.3K each | one database at 5,404 UPDATE/s, 16 pods, the ingress | ≈ $10.10 |
 
 From 10k up a single machine cannot hold the tier's protocol VUs, its
 browsers and the app at once, so only the paid run (or a bigger machine)

@@ -427,7 +427,8 @@ export function handleSummary(data) {
     httpPerS: est.httpPerS,
     updatesPerS: est.updatesPerS,
     joinsPerS: est.joinsPerS,
-    executionSegment: __ENV.K6_EXECUTION_SEGMENT || '',
+    // The segment k6 actually ran (run.sh SHARD, from its flags), not a variable.
+    executionSegment: exec.test.options.executionSegment || '',
   }
   if (__ENV.SUMMARY_FILE) out[__ENV.SUMMARY_FILE] = JSON.stringify({ plan, ...data }, null, 2)
   return out

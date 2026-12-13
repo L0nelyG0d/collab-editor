@@ -43,13 +43,39 @@ const holdMean = (run, col) => {
 
 const f = (v, d = 0) => (v === null || v === undefined || Number.isNaN(v) ? 'n/a' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }))
 
+/** A k6 value of an execution segment: 0, 1, 0.25, 25% or 1/4. */
+function fraction(v) {
+  const s = String(v).trim()
+  if (s.endsWith('%')) return Number(s.slice(0, -1)) / 100
+  const [a, b] = s.split('/')
+  return b === undefined ? Number(a) : Number(a) / Number(b)
+}
+
+/** The bounds of an execution segment: "1/4:1/2" is [0.25, 0.5], none is [0, 1]. */
+export function segmentBounds(seg) {
+  if (!seg) return [0, 1]
+  const [from, to] = String(seg).includes(':') ? String(seg).split(':') : ['0', String(seg)]
+  return [fraction(from), fraction(to)]
+}
+
+/** How many of n VUs a segment runs. k6 gives the rounding to the earlier segments (checked with k6 2.4 on equal shards), so the shards add up to n. */
+export function segmentVUs(n, seg) {
+  const [from, to] = segmentBounds(seg)
+  return Math.ceil(to * n - 1e-9) - Math.ceil(from * n - 1e-9)
+}
+
 /** One REPORT.md row for one run, or for the shards of one run (sums and worst percentiles). */
 export function row(runs) {
   const sum = (fn) => runs.reduce((a, r) => a + (fn(r) ?? 0), 0)
   const worst = (fn) => Math.max(...runs.map((r) => fn(r) ?? -Infinity))
   const p = runs[0].plan
-  const browserVUs = sum((r) => r.plan.browserVUs) / (runs.length > 1 && !p.executionSegment ? runs.length : 1)
-  const protocolPeak = sum((r) => (metric(r, 'vus', 'max') ?? 0) - (r.plan.browserVUs ?? 0))
+  // plan.browserVUs is the tier's; a shard (execution segment) runs its
+  // share of them. Unsegmented runs of one tier are generators that each ran
+  // the browsers once (SCENARIOS split), so they count once.
+  const browsersOf = (r) => segmentVUs(r.plan.browserVUs ?? 0, r.plan.executionSegment)
+  const segmented = runs.some((r) => r.plan.executionSegment)
+  const browserVUs = segmented ? sum(browsersOf) : sum((r) => r.plan.browserVUs) / runs.length
+  const protocolPeak = sum((r) => (metric(r, 'vus', 'max') ?? 0) - browsersOf(r))
   const reqs = sum((r) => metric(r, 'http_reqs', 'count'))
   const failed = sum((r) => (metric(r, 'http_req_failed', 'rate') ?? 0) * (metric(r, 'http_reqs', 'count') ?? 0))
   const wsFail = sum((r) => metric(r, 'ws_errors', 'passes'))

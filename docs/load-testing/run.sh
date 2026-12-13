@@ -13,6 +13,9 @@
 # local needs ALLOW_PROD=yes. k6 itself enforces both (k6/config.js), so a
 # direct `k6 run` is held to them too.
 #
+# SHARD=i/n runs shard i of n: 1/n of every scenario (k6 execution segments),
+# for n generators that together run the whole tier.
+#
 # Uses a local k6 when one is on PATH (K6_RUNNER=local), else the official
 # Docker image (K6_RUNNER=docker, image K6_IMAGE, host network so that
 # localhost is the host's). The summary JSON goes to RESULTS_DIR.
@@ -21,7 +24,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
-	sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
@@ -40,6 +43,34 @@ VARS=(TIER BASE_URL USERS SESSION PEAK_WINDOW RAMP_UP HOLD ARRIVAL_RATE BROWSER_
 	ERROR_RATE_MAX P95_MS P99_MS AUTH_P95_MS WS_JOIN_P95_MS WS_ACK_P95_MS LCP_P95_MS FCP_P95_MS
 	INP_P95_MS UI_ERROR_RATE_MAX COLLAB_P95_MS CHECKS_MIN CONFIRM_COST ALLOW_PROD LOCAL_HOSTS MOCK_EXTERNAL K6_BROWSER_HEADLESS)
 
+refuse() {
+	echo "run.sh: $*" >&2
+	# The exit code of a run refused before it starts, as k6 and plan.mjs use.
+	exit 107
+}
+
+# k6 reads the execution segment only from its flags; in the environment
+# K6_EXECUTION_SEGMENT is ignored and the shard would run the whole tier.
+if [ -n "${K6_EXECUTION_SEGMENT:-}${K6_EXECUTION_SEGMENT_SEQUENCE:-}" ]; then
+	refuse "k6 ignores K6_EXECUTION_SEGMENT and K6_EXECUTION_SEGMENT_SEQUENCE in the environment; use SHARD=i/n"
+fi
+segment=()
+if [ -n "${SHARD:-}" ]; then
+	[[ "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || refuse "SHARD must be i/n, for example 2/4, got \"$SHARD\""
+	i="${BASH_REMATCH[1]}" n="${BASH_REMATCH[2]}"
+	[ "$i" -le "$n" ] && [ "$n" -le 64 ] || refuse "SHARD must be i/n with 1 <= i <= n <= 64, got $SHARD"
+	if [ "$n" -gt 1 ]; then
+		# Shard i of n runs (i-1)/n:i/n of the sequence 0,1/n,...,1, so the n
+		# shards split every scenario's VUs and arrivals between them exactly.
+		from=0 to=1
+		[ "$i" -gt 1 ] && from="$((i - 1))/$n"
+		[ "$i" -lt "$n" ] && to="$i/$n"
+		seq=0
+		for ((k = 1; k < n; k++)); do seq="$seq,$k/$n"; done
+		segment=(--execution-segment "$from:$to" --execution-segment-sequence "$seq,1")
+	fi
+fi
+
 # The plan (Little's Law) before anything starts, when Node is available.
 if command -v node >/dev/null 2>&1; then
 	node "$HERE/plan.mjs" --run || exit $?
@@ -55,14 +86,14 @@ fi
 args=(run --no-usage-report --summary-trend-stats 'avg,min,med,p(95),p(99),max')
 if [ -n "${K6_ADDRESS:-}" ]; then args+=(--address "$K6_ADDRESS"); fi
 if [ -n "${K6_OUT:-}" ]; then args+=(--out "$K6_OUT"); fi
-# Extra k6 flags, for example an execution segment on one of several
-# generators: K6_ARGS="--execution-segment 0:1/2 --execution-segment-sequence 0,1/2,1".
+args+=("${segment[@]}")
+# Extra k6 flags, for example --verbose.
 if [ -n "${K6_ARGS:-}" ]; then
 	read -r -a extra <<<"$K6_ARGS"
 	args+=("${extra[@]}")
 fi
 
-echo "run.sh: tier $TIER against $BASE_URL with $runner k6; results in $RESULTS_DIR"
+echo "run.sh: tier $TIER${SHARD:+, shard $SHARD} against $BASE_URL with $runner k6; results in $RESULTS_DIR"
 status=0
 case "$runner" in
 local)
