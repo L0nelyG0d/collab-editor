@@ -4,7 +4,11 @@
 # this setting in production: there only the load balancer may be trusted.
 #
 #   docker compose -f docker-compose.yml -f docs/load-testing/compose.local.yml up --build
+#
+# EXTERNAL_APIS=mock keeps metered third-party APIs out of a load test
+# (README.md, "External APIs"); the app calls none yet.
 services:
   app:
     environment:
       TRUSTED_PROXIES: ${LOADTEST_TRUSTED_PROXIES:-127.0.0.1/32,172.16.0.0/12,192.168.0.0/16}
+      EXTERNAL_APIS: mock

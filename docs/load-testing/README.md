@@ -34,8 +34,8 @@ No health endpoint is benchmarked. Results go into [REPORT.md](REPORT.md).
    ```
 
    Or without the image: build the frontend (`cd frontend && npx vite build`)
-   and run the backend with `STATIC_DIR=frontend/dist TRUSTED_PROXIES=127.0.0.1/32,::1/128`
-   and the usual `DATABASE_URL`, `JWT_SECRET` and `APP_ENV=development`.
+   and run the backend with `STATIC_DIR=frontend/dist TRUSTED_PROXIES=127.0.0.1/32,::1/128
+   EXTERNAL_APIS=mock` and the usual `DATABASE_URL`, `JWT_SECRET` and `APP_ENV=development`.
 2. Run the smoke tier (100 users, about 20 concurrent, 1 browser, about 8 minutes):
 
    ```sh
@@ -181,8 +181,10 @@ switch exists now so the §2.5 integrations are born behind it:
   `APP_ENV=development`) answers with deterministic fakes, with a fixed
   delay from `EXTERNAL_MOCK_LATENCY_MS` so timeouts and circuit breakers
   are still exercised; `sandbox` uses the provider's test mode and keys;
-  `live` is production only. The local stack, compose and the GitHub
-  Actions workflow set `EXTERNAL_APIS=mock`. A production run sets
+  `live` is production only. The Quick start sets `EXTERNAL_APIS=mock`
+  in both forms (`compose.local.yml` and the backend command), and so does
+  the GitHub Actions workflow; the app reads no such variable yet, since
+  it calls no metered API. A production run sets
   `sandbox` or `mock` for the test window (paid runs, step 1) and the owner
   checks the provider's dashboard after it.
 
