@@ -71,8 +71,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-12 Every pod start locks `documents` and `doc_updates` with the schema DDL
 - **Where:** `applySchema` in `backend/store.go`, called by `run` in `backend/main.go`; `backend/db/schema.sql`
 - **Cause:** every start ran all of `schema.sql`; its `ALTER TABLE`, `DROP/CREATE TRIGGER` and `CREATE INDEX IF NOT EXISTS` lock the tables before checking whether anything changes, so a start waits for open writes and every later write queues behind it. With the HPA on (#176) this would happen at each scale-out, at peak traffic.
-- **Done:** `schema_version` holds the hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it matches, otherwise takes the advisory lock, re-checks, applies and records the hash. `server migrate` applies the schema and exits.
-- **Left:** QA and review. Running `migrate` as a job before the rollout is #11.
+- **Done:** `schema_version` holds the version (`-- schema-version: N` in the file) and hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it records the same version and hash or a newer version, otherwise takes the advisory lock, re-checks, applies and records both. An older file is never applied, so the old pods of a rollout or a rollback neither lock the tables again nor replace newer function bodies (#204). `server migrate` applies the schema and exits.
+- **Left:** QA and review. Running `migrate` as a job before the rollout is #11. A rollback to an image from before #178 runs its file without recording a version; its file equals version 1, so nothing is downgraded today.
 
 ## Solved
 

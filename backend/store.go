@@ -7,6 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
+	"regexp"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -20,14 +23,22 @@ var schemaSQL string
 // pods starting together, or the migrate job and a pod).
 const schemaLockID = 7_243_001
 
-// schemaVersionDDL creates the table that records the hash of the schema.sql
-// last applied. It holds one row: every write uses id = true. CREATE TABLE IF
-// NOT EXISTS locks no other table.
+// schemaVersionDDL creates the table that records the version and hash of the
+// schema.sql last applied. It holds one row: every write uses id = true.
+// These statements lock no other table. The ALTER TABLE adds the version
+// column to a table created before #204, which recorded only the hash; its
+// row then reads as version 0, older than any file.
 const schemaVersionDDL = `CREATE TABLE IF NOT EXISTS schema_version (
     id         boolean     PRIMARY KEY DEFAULT true,
+    version    integer     NOT NULL DEFAULT 0,
     hash       text        NOT NULL,
     applied_at timestamptz NOT NULL DEFAULT now()
-)`
+);
+ALTER TABLE schema_version ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 0`
+
+// schemaVersionLine is the line of schema.sql that numbers it. Every change
+// to the file raises the number by one (#204).
+var schemaVersionLine = regexp.MustCompile(`(?m)^-- schema-version: ([0-9]+)\s*$`)
 
 var (
 	errNotFound  = errors.New("not found")
@@ -40,41 +51,108 @@ func schemaHash(sql string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ensureSchema applies db/schema.sql unless the database already records its
-// hash (#178). The check reads schema_version without any lock but its own
-// ACCESS SHARE, so a pod that starts against a current schema touches no
-// other table: schema.sql's ALTER TABLE, trigger and index statements lock
-// documents and doc_updates even when there is nothing to change. It reports
-// whether this call applied the schema.
+// schemaFileVersion reads the "-- schema-version: N" line of a schema file.
+func schemaFileVersion(sql string) (int, error) {
+	m := schemaVersionLine.FindStringSubmatch(sql)
+	if m == nil {
+		return 0, errors.New("apply schema: schema.sql has no \"-- schema-version: N\" line")
+	}
+	return strconv.Atoi(m[1])
+}
+
+// schemaState is what schema_version records; found is false before the first
+// apply.
+type schemaState struct {
+	found   bool
+	version int
+	hash    string
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func readSchemaState(ctx context.Context, q rowQuerier) (schemaState, error) {
+	var s schemaState
+	err := q.QueryRow(ctx, "SELECT version, hash FROM schema_version").Scan(&s.version, &s.hash)
+	switch {
+	case err == nil:
+		s.found = true
+		return s, nil
+	case errors.Is(err, pgx.ErrNoRows),
+		hasSQLState(err, "42P01"), // no table yet
+		hasSQLState(err, "42703"): // a table from before #204, without the version column
+		return s, nil
+	}
+	return s, fmt.Errorf("apply schema: read version: %w", err)
+}
+
+// needsApply says whether a server whose file has this version and hash runs
+// it against the recorded state. A newer file is applied; an older one never,
+// so during a rollout or a rollback the old pods neither lock the tables again
+// nor run their CREATE OR REPLACE FUNCTION over newer bodies (#204). At the
+// same version a different hash is applied, as before #204, so a change whose
+// author forgot to raise the version still reaches the database.
+func needsApply(recorded schemaState, version int, hash string) bool {
+	switch {
+	case !recorded.found:
+		return true
+	case version != recorded.version:
+		return version > recorded.version
+	}
+	return hash != recorded.hash
+}
+
+func logNewerSchema(recorded schemaState, version int) {
+	if recorded.found && recorded.version > version {
+		slog.Info("schema: the database is newer than this server's schema.sql; not applying it",
+			slog.Int("database_version", recorded.version), slog.Int("file_version", version))
+	}
+}
+
+// ensureSchema applies db/schema.sql unless the database already records it
+// or a newer version (#178, #204). The check reads schema_version without any
+// lock but its own ACCESS SHARE, so a pod that starts against a current schema
+// touches no other table: schema.sql's ALTER TABLE, trigger and index
+// statements lock documents and doc_updates even when there is nothing to
+// change. It reports whether this call applied the schema.
 func ensureSchema(ctx context.Context, db *pgxpool.Pool) (bool, error) {
 	return ensureSchemaSQL(ctx, db, schemaSQL)
 }
 
 func ensureSchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string) (bool, error) {
-	hash := schemaHash(sql)
-	var current string
-	err := db.QueryRow(ctx, "SELECT hash FROM schema_version").Scan(&current)
-	switch {
-	case err == nil && current == hash:
+	version, err := schemaFileVersion(sql)
+	if err != nil {
+		return false, err
+	}
+	recorded, err := readSchemaState(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	if !needsApply(recorded, version, schemaHash(sql)) {
+		logNewerSchema(recorded, version)
 		return false, nil
-	case err != nil && !errors.Is(err, pgx.ErrNoRows) && !hasSQLState(err, "42P01"): // 42P01: no table yet
-		return false, fmt.Errorf("apply schema: read version: %w", err)
 	}
 	return applySchemaSQL(ctx, db, sql, false)
 }
 
 // applySchema runs db/schema.sql in one transaction under an advisory lock,
-// whatever schema_version says, and records its hash. Server starts use
-// ensureSchema.
+// whatever schema_version says, and records its version and hash. Server
+// starts use ensureSchema.
 func applySchema(ctx context.Context, db *pgxpool.Pool) error {
 	_, err := applySchemaSQL(ctx, db, schemaSQL, true)
 	return err
 }
 
-// applySchemaSQL takes the advisory lock, re-checks the recorded hash unless
-// force is set (another server may have applied the schema while this one
-// waited), runs sql and records its hash, all in one transaction.
+// applySchemaSQL takes the advisory lock, re-checks the recorded schema unless
+// force is set (another server may have applied the same or a newer file while
+// this one waited), runs sql and records its version and hash, all in one
+// transaction.
 func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force bool) (bool, error) {
+	version, err := schemaFileVersion(sql)
+	if err != nil {
+		return false, err
+	}
 	hash := schemaHash(sql)
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -88,12 +166,12 @@ func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force boo
 		return false, fmt.Errorf("apply schema: version table: %w", err)
 	}
 	if !force {
-		var current string
-		err := tx.QueryRow(ctx, "SELECT hash FROM schema_version").Scan(&current)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return false, fmt.Errorf("apply schema: read version: %w", err)
+		recorded, err := readSchemaState(ctx, tx)
+		if err != nil {
+			return false, err
 		}
-		if current == hash {
+		if !needsApply(recorded, version, hash) {
+			logNewerSchema(recorded, version)
 			return false, tx.Commit(ctx)
 		}
 	}
@@ -102,8 +180,9 @@ func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force boo
 	if _, err := tx.Exec(ctx, sql); err != nil {
 		return false, fmt.Errorf("apply schema: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO schema_version (hash) VALUES ($1)
-		ON CONFLICT (id) DO UPDATE SET hash = EXCLUDED.hash, applied_at = now()`, hash); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_version (version, hash) VALUES ($1, $2)
+		ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, hash = EXCLUDED.hash, applied_at = now()`,
+		version, hash); err != nil {
 		return false, fmt.Errorf("apply schema: record version: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

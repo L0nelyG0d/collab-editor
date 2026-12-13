@@ -390,3 +390,13 @@ func TestOlderSchemaIsNotReappliedInAMixedRollout(t *testing.T) {
 		t.Fatalf("schema_gate_f() = %d (%v), want 3: an older file replaced the newer function body", body, err)
 	}
 }
+
+// A schema file must carry its version line; without it no server applies it.
+func TestSchemaFileVersion(t *testing.T) {
+	if v, err := schemaFileVersion(schemaSQL); err != nil || v < 1 {
+		t.Fatalf("db/schema.sql: version %d, %v; want a \"-- schema-version: N\" line with N >= 1", v, err)
+	}
+	if _, err := schemaFileVersion("CREATE TABLE t (n int);"); err == nil {
+		t.Fatal("a file without a version line was accepted")
+	}
+}

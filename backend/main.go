@@ -20,9 +20,10 @@
 // container image has no shell or curl, so its health check runs this.
 //
 // "server migrate" applies db/schema.sql to DATABASE_URL and exits 0, for a
-// job that runs before a rollout; when the database already records the
-// schema's hash it changes nothing (#178). A server start does the same check,
-// so a start against a current schema takes no table locks.
+// job that runs before a rollout; when the database already records this
+// schema version and hash, or a newer version, it changes nothing (#178,
+// #204). A server start does the same check, so a start against a current
+// schema takes no table locks.
 package main
 
 import (
