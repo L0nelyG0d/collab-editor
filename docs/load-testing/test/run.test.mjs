@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+// A made-up value of production length, the same as config.test.mjs's.
+const strong = 'k3J9-vQ2x-Lm8r-Zt4w-Hy6p'
 const runSh = fileURLToPath(new URL('../run.sh', import.meta.url))
 const workflow = fileURLToPath(new URL('../../../.github/workflows/loadtest.yml', import.meta.url))
 
@@ -59,7 +61,7 @@ test('the workflow gives each shard to run.sh as SHARD (#202)', () => {
 // #210: --no-thresholds turned off the production auto-abort of #200, and
 // the failing run exited 0. A production run refuses it; k6 sees K6_ARGS too.
 test('a production run refuses --no-thresholds before k6 starts (#210)', () => {
-  const prod = { ALLOW_PROD: 'yes', RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: 'k3J9-vQ2x-Lm8r-Zt4w-Hy6p' }
+  const prod = { ALLOW_PROD: 'yes', RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: strong }
   for (const env of [{ K6_ARGS: '--no-thresholds' }, { K6_ARGS: '--verbose --no-thresholds=true' }, { K6_NO_THRESHOLDS: 'true' }]) {
     const { run, args } = runWithStub({ ...prod, ...env })
     assert.equal(run.status, 107, `${JSON.stringify(env)}: ${run.stderr}`)
