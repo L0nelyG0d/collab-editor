@@ -1,0 +1,10 @@
+# Local load tests with the compose stack: the app trusts X-Forwarded-For from
+# Docker's own networks, so each simulated user gets its own client address
+# for the login and register rate limits (README.md, "Rate limits"). Never use
+# this setting in production: there only the load balancer may be trusted.
+#
+#   docker compose -f docker-compose.yml -f docs/load-testing/compose.local.yml up --build
+services:
+  app:
+    environment:
+      TRUSTED_PROXIES: ${LOADTEST_TRUSTED_PROXIES:-127.0.0.1/32,172.16.0.0/12,192.168.0.0/16}

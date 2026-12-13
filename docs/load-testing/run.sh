@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Runs one tier of the load test against one base URL:
+#
+#   docs/load-testing/run.sh <tier> [base-url]
+#
+# tier: smoke, 1k, 5k, 10k, 25k, 50k, 75k or 100k. base-url defaults to
+# http://localhost:8080. Every other parameter is an environment variable
+# (README.md, "Parameters"), for example:
+#
+#   RAMP_UP=5m HOLD=10m PERSONAS=reader=70,editor=30 docs/load-testing/run.sh 1k
+#
+# Above the 1k tier the run needs CONFIRM_COST=yes; a base URL that is not
+# local needs ALLOW_PROD=yes. k6 itself enforces both (k6/config.js), so a
+# direct `k6 run` is held to them too.
+#
+# Uses a local k6 when one is on PATH (K6_RUNNER=local), else the official
+# Docker image (K6_RUNNER=docker, image K6_IMAGE, host network so that
+# localhost is the host's). The summary JSON goes to RESULTS_DIR.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() {
+	sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+	exit 2
+}
+
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+case "$1" in -h | --help) usage ;; esac
+
+export TIER="$1"
+export BASE_URL="${2:-${BASE_URL:-http://localhost:8080}}"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+RESULTS_DIR="${RESULTS_DIR:-$HERE/results/$TIER-$stamp}"
+mkdir -p "$RESULTS_DIR"
+
+# Every variable the suite reads (README.md, "Parameters").
+VARS=(TIER BASE_URL USERS SESSION PEAK_WINDOW RAMP_UP HOLD ARRIVAL_RATE BROWSER_VUS PERSONAS
+	SCENARIOS SEED_DOCS SEED_PARAGRAPHS TYPING_CPM THINK_SCALE RUN_ID CLIENT_IP_SPOOF LOADTEST_PASSWORD
+	ERROR_RATE_MAX P95_MS P99_MS AUTH_P95_MS WS_JOIN_P95_MS WS_ACK_P95_MS LCP_P95_MS FCP_P95_MS
+	UI_ERROR_RATE_MAX COLLAB_P95_MS CHECKS_MIN CONFIRM_COST ALLOW_PROD K6_BROWSER_HEADLESS)
+
+# The plan (Little's Law) before anything starts, when Node is available.
+if command -v node >/dev/null 2>&1; then
+	node "$HERE/plan.mjs" --run || exit $?
+fi
+
+runner="${K6_RUNNER:-}"
+if [ -z "$runner" ]; then
+	if command -v k6 >/dev/null 2>&1; then runner=local; else runner=docker; fi
+fi
+
+args=(run --summary-trend-stats 'avg,min,med,p(95),p(99),max')
+if [ -n "${K6_OUT:-}" ]; then args+=(--out "$K6_OUT"); fi
+# Extra k6 flags, for example an execution segment on one of several
+# generators: K6_ARGS="--execution-segment 0:1/2 --execution-segment-sequence 0,1/2,1".
+if [ -n "${K6_ARGS:-}" ]; then
+	read -r -a extra <<<"$K6_ARGS"
+	args+=("${extra[@]}")
+fi
+
+echo "run.sh: tier $TIER against $BASE_URL with $runner k6; results in $RESULTS_DIR"
+case "$runner" in
+local)
+	export SUMMARY_FILE="$RESULTS_DIR/summary.json"
+	cd "$HERE"
+	exec k6 "${args[@]}" k6/main.js
+	;;
+docker)
+	# The browser image also runs the protocol scenarios. Pinned by digest:
+	# grafana/k6:2.4.0-with-browser.
+	image="${K6_IMAGE:-grafana/k6:2.4.0-with-browser@sha256:3bf4f075f693201c0b884058fc3fb8a8b37ab574f4f3d54d1073feea69596a4e}"
+	envs=(-e "SUMMARY_FILE=/results/summary.json")
+	for v in "${VARS[@]}"; do
+		if [ -n "${!v:-}" ]; then envs+=(-e "$v=${!v}"); fi
+	done
+	# k6's own settings (K6_PROMETHEUS_RW_SERVER_URL and the like).
+	while IFS= read -r v; do
+		case "$v" in K6_RUNNER | K6_IMAGE | K6_ARGS | K6_OUT | K6_BROWSER_HEADLESS) ;; *) envs+=(-e "$v") ;; esac
+	done < <(compgen -e | grep '^K6_' || true)
+	exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+		-v "$HERE:/suite:ro" -v "$RESULTS_DIR:/results" -w /suite \
+		"${envs[@]}" "$image" "${args[@]}" k6/main.js
+	;;
+*)
+	echo "run.sh: K6_RUNNER must be local or docker" >&2
+	exit 2
+	;;
+esac
