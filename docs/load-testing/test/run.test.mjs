@@ -55,3 +55,19 @@ test('the workflow gives each shard to run.sh as SHARD (#202)', () => {
   assert.ok(!/K6_EXECUTION_SEGMENT/.test(yml), 'loadtest.yml still sets K6_EXECUTION_SEGMENT')
   assert.match(yml, /SHARD="\$SHARD_INDEX\/\$SHARD_COUNT"/)
 })
+
+// #210: --no-thresholds turned off the production auto-abort of #200, and
+// the failing run exited 0. A production run refuses it; k6 sees K6_ARGS too.
+test('a production run refuses --no-thresholds before k6 starts (#210)', () => {
+  const prod = { ALLOW_PROD: 'yes', RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: 'k3J9-vQ2x-Lm8r-Zt4w-Hy6p' }
+  for (const env of [{ K6_ARGS: '--no-thresholds' }, { K6_ARGS: '--verbose --no-thresholds=true' }, { K6_NO_THRESHOLDS: 'true' }]) {
+    const { run, args } = runWithStub({ ...prod, ...env })
+    assert.equal(run.status, 107, `${JSON.stringify(env)}: ${run.stderr}`)
+    assert.equal(args, null, `${JSON.stringify(env)}: k6 started`)
+  }
+  // A local run may still turn thresholds off; the extra flags reach k6's own check too.
+  const local = runWithStub({ K6_ARGS: '--no-thresholds' })
+  assert.equal(local.run.status, 0, local.run.stderr)
+  assert.ok(local.args.includes('--no-thresholds'))
+  assert.ok(local.args.includes('K6_ARGS'), 'K6_ARGS is passed to the container by name')
+})

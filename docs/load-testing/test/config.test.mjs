@@ -253,3 +253,16 @@ test('a production run needs a RUN_ID of 12 hex characters (#211)', () => {
   // Local runs keep short readable ids.
   assert.equal(loadConfig({ TIER: 'smoke', RUN_ID: 'qa1' }).runID, 'qa1')
 })
+
+// #210: thresholds hold the production auto-abort, so a production run
+// cannot turn them off (k6 flags and variables the script cannot see).
+test('a production run keeps its thresholds (#210)', () => {
+  const prod = { ...prodEnv, LOADTEST_PASSWORD: strong, RUN_ID: '0a1b2c3d4e5f' }
+  assert.doesNotThrow(() => loadConfig(prod))
+  for (const off of [{ K6_NO_THRESHOLDS: 'true' }, { K6_NO_THRESHOLDS: '1' }, { K6_ARGS: '--no-thresholds' },
+    { K6_ARGS: '--out json=x --no-thresholds=true' }, { K6_ARGS: '--config k6.json' }, { K6_ARGS: '-c k6.json' }, { K6_CONFIG: 'k6.json' }]) {
+    assert.throws(() => loadConfig({ ...prod, ...off }), /threshold/, JSON.stringify(off))
+    assert.doesNotThrow(() => loadConfig({ TIER: 'smoke', ...off }), JSON.stringify(off))
+  }
+  assert.doesNotThrow(() => loadConfig({ ...prod, K6_NO_THRESHOLDS: 'false', K6_ARGS: '--verbose' }))
+})
