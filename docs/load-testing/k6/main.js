@@ -13,6 +13,7 @@ import {
   base64,
   between,
   cfg,
+  confirmTarget,
   metrics,
   openDocument,
   pick,
@@ -105,6 +106,7 @@ const SEED_DOCS_PER_OWNER = 50 // below the default limit of 100 documents per u
  * access "editor" for even and "viewer" for odd documents.
  */
 export async function setup() {
+  const target = confirmTarget()
   const runID = cfg.runID || Math.random().toString(36).slice(2, 8).padEnd(6, '0')
   const docs = []
   const owners = Math.ceil(cfg.seedDocs / SEED_DOCS_PER_OWNER)
@@ -132,7 +134,7 @@ export async function setup() {
       docs.push({ id: doc.id, linkRole })
     }
   }
-  console.log(`setup: run ${runID}, ${docs.length} seed documents, ${cfg.users} users (lt${runID}u0..)`)
+  console.log(`setup: ${target} target, run ${runID}, ${docs.length} seed documents, ${cfg.users} users (lt${runID}u0..)`)
   return { runID, docs, seedOwner: userName(runID, 's', 0) }
 }
 

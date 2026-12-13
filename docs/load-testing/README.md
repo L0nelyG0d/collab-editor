@@ -94,7 +94,8 @@ prints it before it starts).
 | `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session (see "Rate limits") |
 | `LOADTEST_PASSWORD` | `load-test-password-1` | Password of the generated accounts |
 | `CONFIRM_COST` | unset | `yes` to run above the 1K tier |
-| `ALLOW_PROD` | unset | `yes` to load a URL that is not local |
+| `ALLOW_PROD` | unset | `yes` to load a URL that is not local, or a target without `APP_ENV=development` |
+| `LOCAL_HOSTS` | unset | Comma-separated host names that count as local (compose services) |
 | `K6_OUT` | unset | A k6 output, for example `experimental-prometheus-rw` for Grafana |
 | `K6_ARGS` | unset | Extra k6 flags, for example an execution segment |
 | `K6_RUNNER`, `K6_IMAGE` | auto, pinned image | `local` or `docker`, and the image to use |
@@ -209,10 +210,22 @@ whether it was started by run.sh or by `k6 run` directly:
 - Above the 1K tier (more users, concurrent sessions or browsers than tier
   `1k`, whatever the tier name) it needs `CONFIRM_COST=yes`.
 - A base URL that is not local needs `ALLOW_PROD=yes`. Local means
-  `localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `host.docker.internal`,
-  a single-label name such as a compose service, `172.16.0.0/12` and
-  `192.168.0.0/16`. Everything else counts as production, because the only
-  cloud environment of this project is production.
+  `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` in dotted form, plus
+  the exact host names in `LOCAL_HOSTS` (for example `LOCAL_HOSTS=app` for
+  a compose service, or `host.docker.internal` on Docker Desktop).
+  Everything else counts as production, because the only cloud environment
+  of this project is production: single-label names (the production
+  Service is called `collab-editor`, so a pod in the cluster would reach it
+  as `http://collab-editor`), private ranges and integer IPv4 forms.
+- A URL is not enough: `kubectl port-forward` or an SSH tunnel to
+  production lands on `localhost:8080`, the default `BASE_URL`. So before
+  setup writes anything, it sends `POST /api/logout` without a session
+  (stores nothing) and looks at the cleared session cookie: the server sets
+  its `Secure` attribute unless it runs with `APP_ENV=development`
+  (`backend/main.go`). A target whose cookie is `Secure`, or that sets no
+  session cookie at all, stops the run with exit code 108 unless
+  `ALLOW_PROD=yes`. Local stacks run with `APP_ENV=development` (Quick
+  start, compose and the GitHub Actions workflow all do).
 
 ## Rate limits
 

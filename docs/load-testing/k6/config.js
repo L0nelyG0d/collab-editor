@@ -90,23 +90,63 @@ export function parseWeights(value) {
   return w
 }
 
-const LOCAL_NAMES = /^(localhost|host\.docker\.internal|\[::1\]|::1|[a-z0-9-]+)$/i
+/** LOCAL_HOSTS: extra host names that count as local, such as compose services. */
+export function parseLocalHosts(value) {
+  if (!value) return []
+  return String(value)
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => {
+      if (h === '') return false
+      if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h)) throw new Error(`LOCAL_HOSTS: "${h}" is not a host name`)
+      return true
+    })
+}
 
 /**
- * True for a URL that cannot be the production site: localhost, loopback, a
- * single-label name (a compose service such as "app") or a Docker/home
- * private range (172.16.0.0/12, 192.168.0.0/16). Everything else counts as
- * production: the project has one cloud environment, and it is production.
+ * True for a URL whose host is loopback: localhost, *.localhost, 127.0.0.0/8
+ * or ::1, or a name listed in LOCAL_HOSTS. Everything else counts as
+ * production, including single-label names (the production Service is
+ * "collab-editor"), private ranges and integer IPv4 forms: the project has
+ * one cloud environment, and it is production. A port-forward or tunnel to
+ * production also lands on localhost, so setup() asks the target as well
+ * (checkTarget).
  */
-export function isLocalURL(url) {
-  const m = /^(https?|wss?):\/\/([^/:?#]+|\[[^\]]+\])(:\d+)?(\/|$|\?)/i.exec(url)
+export function isLocalURL(url, localHosts = []) {
+  const m = /^(https?|wss?):\/\/([^/:?#@]+|\[[^\]]+\])(:\d+)?(\/|$|\?)/i.exec(url)
   if (!m) throw new Error(`BASE_URL must look like http://host[:port]: "${url}"`)
   const host = m[2].toLowerCase()
-  if (host.endsWith('.localhost') || LOCAL_NAMES.test(host)) return true
-  const ip = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)
-  if (!ip) return false
-  const [a, b] = [Number(ip[1]), Number(ip[2])]
-  return a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '[::1]') return true
+  if (localHosts.includes(host)) return true
+  const ip = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  return Boolean(ip) && Number(ip[1]) === 127 && ip.slice(2).every((o) => Number(o) <= 255)
+}
+
+/**
+ * What the target says it is, from the Set-Cookie headers of its answer to
+ * POST /api/logout without a session (setup() sends it before any write; it
+ * stores nothing). The server clears the session cookie with the Secure
+ * attribute unless APP_ENV=development (backend/main.go), so a missing
+ * Secure means a development server. Returns "development" or "production";
+ * throws when the target is, or may be, production without ALLOW_PROD=yes.
+ */
+export function checkTarget(env, setCookies) {
+  const session = (setCookies || []).map(String).find((c) => /^\s*session=/.test(c))
+  const allowed = env.ALLOW_PROD === 'yes'
+  if (!session) {
+    if (allowed) return 'production'
+    throw new Error(
+      'cannot confirm that the target is a development server: POST /api/logout set no session cookie. ' +
+        'Is BASE_URL the collab-editor? Without ALLOW_PROD=yes only a server with APP_ENV=development is loaded',
+    )
+  }
+  const secure = session.split(';').some((a) => a.trim().toLowerCase() === 'secure')
+  if (!secure) return 'development'
+  if (allowed) return 'production'
+  throw new Error(
+    'refusing to load this target without ALLOW_PROD=yes: it is not running with APP_ENV=development ' +
+      '(its session cookie is Secure), so it may be production behind a port-forward or tunnel',
+  )
 }
 
 function num(env, name, fallback, { min = 0, integer = false } = {}) {
@@ -129,6 +169,7 @@ export function loadConfig(env) {
   if (!tier) throw new Error(`TIER must be one of ${TIER_NAMES.join(', ')}, got "${env.TIER}"`)
 
   const baseURL = String(env.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '')
+  const localHosts = parseLocalHosts(env.LOCAL_HOSTS)
   const users = num(env, 'USERS', tier.users, { min: 1, integer: true })
   const sessionS = seconds(env.SESSION || tier.session)
   const windowS = seconds(env.PEAK_WINDOW || tier.peakWindow)
@@ -166,6 +207,7 @@ export function loadConfig(env) {
   const cfg = {
     tier: tierName,
     baseURL,
+    localHosts,
     wsURL: baseURL.replace(/^http/i, 'ws'),
     users,
     sessionS,
@@ -200,7 +242,8 @@ function freeTierLimit() {
 /**
  * The safety switch. Above the 1K tier (more users, concurrent sessions or
  * browsers than tier 1k) a run needs CONFIRM_COST=yes; a URL that is not
- * local (isLocalURL) needs ALLOW_PROD=yes.
+ * local (isLocalURL) needs ALLOW_PROD=yes. setup() then asks the target
+ * itself (checkTarget) before it writes anything.
  */
 export function checkSafety(env, cfg) {
   const free = freeTierLimit()
@@ -214,10 +257,10 @@ export function checkSafety(env, cfg) {
         'such a run needs a paid load generator and scales the target; see docs/load-testing/README.md, "Cost"',
     )
   }
-  if (!isLocalURL(cfg.baseURL) && env.ALLOW_PROD !== 'yes') {
+  if (!isLocalURL(cfg.baseURL, cfg.localHosts) && env.ALLOW_PROD !== 'yes') {
     throw new Error(
-      `refusing to load ${cfg.baseURL} without ALLOW_PROD=yes: only localhost, loopback, compose service names ` +
-        'and Docker private ranges count as local, and the only cloud environment is production',
+      `refusing to load ${cfg.baseURL} without ALLOW_PROD=yes: only localhost, loopback and LOCAL_HOSTS ` +
+        'count as local, and the only cloud environment is production',
     )
   }
 }

@@ -9,7 +9,7 @@ import { Counter, Rate, Trend } from 'k6/metrics'
 import { clearInterval, clearTimeout, setInterval, setTimeout } from 'k6/timers'
 import { WebSocket } from 'k6/websockets'
 
-import { BEHAVIOUR, loadConfig } from './config.js'
+import { BEHAVIOUR, checkTarget, loadConfig } from './config.js'
 import { Writer, awarenessUpdate, randomClientID } from './yjs.js'
 
 // Throws in the init context (bad value, or the safety switch refused):
@@ -30,6 +30,29 @@ export const metrics = {
   wsCompactRequests: new Counter('ws_compact_requests'), // asked, not answered by protocol VUs
   rateLimited: new Counter('rate_limited'), // 429 from register or login
   sessionFailed: new Rate('session_failed'), // a persona session that could not sign in or open its document
+}
+
+/**
+ * Asks the target what it is before setup writes anything: POST /api/logout
+ * without a session stores nothing and clears the session cookie, Secure
+ * unless the server runs with APP_ENV=development. Aborts the run (exit
+ * code 108) when the target is, or may be, production without
+ * ALLOW_PROD=yes: a port-forward or tunnel to production looks local.
+ */
+export function confirmTarget() {
+  const res = http.post(`${cfg.baseURL}/api/logout`, null, {
+    redirects: 0,
+    tags: { name: 'POST /api/logout (target check)', kind: 'probe' },
+    responseCallback: http.expectedStatuses({ min: 200, max: 599 }),
+  })
+  const cookies = (res.cookies && res.cookies.session) || []
+  const headers = cookies.map((c) => `session=${c.value}${c.secure ? '; Secure' : ''}`)
+  try {
+    return checkTarget(__ENV, headers)
+  } catch (e) {
+    exec.test.abort(`setup: ${e.message}`)
+  }
+  return 'production'
 }
 
 // ---- small utilities ---------------------------------------------------
