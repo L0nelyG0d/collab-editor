@@ -278,7 +278,8 @@ const fmt1 = (v) => (Math.round(v * 10) / 10).toString()
 /**
  * The safety switch. Above the 1K tier (more users, concurrent sessions,
  * browsers, planned HTTP requests, sync UPDATEs or socket joins per second,
- * or a longer ramp-up plus hold than tier 1k's defaults) a run needs
+ * a longer ramp-up plus hold, or more seed documents or seed UPDATEs than
+ * tier 1k's defaults) a run needs
  * CONFIRM_COST=yes; a URL that is not
  * local (isLocalURL) needs ALLOW_PROD=yes. setup() then asks the target
  * itself (checkTarget) before it writes anything.
@@ -296,6 +297,10 @@ export function checkSafety(env, cfg) {
   if (above(est.updatesPerS, free.updatesPerS)) over.push(`~${fmt1(est.updatesPerS)} sync UPDATE/s (1k: ~${fmt1(free.updatesPerS)})`)
   if (above(est.joinsPerS, free.joinsPerS)) over.push(`~${fmt1(est.joinsPerS)} socket joins/s (1k: ~${fmt1(free.joinsPerS)})`)
   if (cfg.rampUpS + cfg.holdS > free.durationS) over.push(`${(cfg.rampUpS + cfg.holdS) / 60} min of load (1k: ${free.durationS / 60})`)
+  // setup() writes the seed documents and their paragraphs (#212).
+  if (cfg.seedDocs > free.seedDocs) over.push(`${cfg.seedDocs} seed documents (1k: ${free.seedDocs})`)
+  const seedUpdates = cfg.seedDocs * cfg.seedParagraphs
+  if (seedUpdates > free.seedDocs * free.seedParagraphs) over.push(`${seedUpdates} seed UPDATEs (1k: ${free.seedDocs * free.seedParagraphs})`)
   if (!cfg.mockExternal) over.push('live external APIs (MOCK_EXTERNAL=0)')
   if (over.length > 0 && env.CONFIRM_COST !== 'yes') {
     throw new Error(

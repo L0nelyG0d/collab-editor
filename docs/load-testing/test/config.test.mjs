@@ -52,7 +52,7 @@ test('persona weights are configurable and normalised', () => {
 test('every parameter can be overridden', () => {
   const cfg = loadConfig({
     TIER: '1k', USERS: '600', SESSION: '5m', PEAK_WINDOW: '30m', RAMP_UP: '2m', HOLD: '3m',
-    BROWSER_VUS: '0', BASE_URL: 'http://app:8080/', LOCAL_HOSTS: 'app', P95_MS: '250', SEED_DOCS: '7',
+    BROWSER_VUS: '0', BASE_URL: 'http://app:8080/', LOCAL_HOSTS: 'app', P95_MS: '250', SEED_DOCS: '4',
   })
   assert.equal(cfg.baseURL, 'http://app:8080')
   assert.equal(cfg.wsURL, 'ws://app:8080')
@@ -61,7 +61,7 @@ test('every parameter can be overridden', () => {
   assert.equal(cfg.holdS, 180)
   assert.equal(cfg.browserVUs, 0)
   assert.equal(cfg.thresholds.P95_MS, 250)
-  assert.equal(cfg.seedDocs, 7)
+  assert.equal(cfg.seedDocs, 4)
   const rate = loadConfig({ TIER: 'smoke', ARRIVAL_RATE: '30', SESSION: '1m' })
   assert.equal(rate.concurrent, 30)
   assert.throws(() => loadConfig({ TIER: '2k' }), /TIER must be one of/)

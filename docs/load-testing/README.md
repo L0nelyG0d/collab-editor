@@ -254,7 +254,9 @@ whether it was started by run.sh or by `k6 run` directly:
   rate above tier `1k`'s defaults (`estimate()` in `k6/config.js`: HTTP
   requests, sync UPDATEs and socket joins per second, so a lower
   `THINK_SCALE`, a higher `TYPING_CPM` or a heavier `PERSONAS` mix counts),
-  or a longer `RAMP_UP` plus `HOLD` than tier `1k`'s 30 minutes.
+  or a longer `RAMP_UP` plus `HOLD` than tier `1k`'s 30 minutes, or more
+  setup than tier `1k`'s 5 seed documents and 60 seed UPDATEs
+  (`SEED_DOCS` times `SEED_PARAGRAPHS`).
   `THINK_SCALE` below 0.05 is refused outright (0 would loop without a
   pause).
 - On a production run (`ALLOW_PROD=yes`, or a URL that is not local) the
