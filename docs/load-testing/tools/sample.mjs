@@ -88,7 +88,9 @@ function pgConnections() {
   if (!pgContainer) return Promise.resolve(['', ''])
   const sql = "select count(*), count(*) filter (where state = 'active') from pg_stat_activity where backend_type = 'client backend'"
   return new Promise((resolve) => {
-    execFile('docker', ['exec', pgContainer, 'psql', '-U', pgUser, '-tAc', sql], { timeout: 4000 }, (err, stdout) => {
+    // pg_stat_activity covers every database; "postgres" always exists, while
+    // psql's default (a database named like the user) may not (#202).
+    execFile('docker', ['exec', pgContainer, 'psql', '-U', pgUser, '-d', 'postgres', '-tAc', sql], { timeout: 4000 }, (err, stdout) => {
       if (err) return resolve(['', ''])
       const [total, active] = stdout.trim().split('|')
       resolve([Number(total) - 1, Number(active) - 1]) // minus this query's own connection
