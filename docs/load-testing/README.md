@@ -21,7 +21,7 @@ No health endpoint is benchmarked. Results go into [REPORT.md](REPORT.md).
 | `tools/sample.mjs` | Samples CPU, memory, PostgreSQL connections and k6's live counters during a run |
 | `tools/report.mjs` | REPORT.md rows and SVG graphs from `summary.json` and the samples |
 | `results/` | The local runs of REPORT.md (other runs stay git-ignored) |
-| `test/` | `node --test` unit tests; CI runs them in the `frontend` job |
+| `test/` | `node --test` unit tests; CI runs them in the `frontend` job, and `cleanup.test.mjs` against PostgreSQL in the `backend` job (it needs `psql` and `TEST_DATABASE_URL`, and skips without them) |
 | `../../.github/workflows/loadtest.yml` | Free, manual runs in GitHub Actions ("Free runs") |
 
 ## Quick start: smoke tier on a laptop
@@ -99,7 +99,7 @@ prints it before it starts).
 | `SEED_PARAGRAPHS` | `12` | Generated paragraphs written into each new seed document |
 | `TYPING_CPM` | `200` | Keystrokes per minute; one UPDATE per keystroke, as the editor sends |
 | `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause; at least 0.05 (0.3 for quick smoke checks; above smoke it raises the rate, so `CONFIRM_COST` applies) |
-| `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents |
+| `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents. 1 to 12 characters a-z, 0-9 locally; a production run needs exactly 12 hex characters (`openssl rand -hex 6`), the only form `cleanup.sql` accepts |
 | `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session on local runs (see "Rate limits"); always off on a production run |
 | `LOADTEST_PASSWORD` | `load-test-password-1` (local runs only) | Password of the generated accounts; a production run requires a random value of 20 or more characters |
 | `MOCK_EXTERNAL` | `1` | `1` keeps metered third-party APIs out of the run ("External APIs"); `0` (live) needs `CONFIRM_COST=yes` |
@@ -359,8 +359,12 @@ Every run leaves accounts `lt<RUN_ID>u<n>`, `s<n>`, `b<n>` and `c<n>`, their
 documents (seed documents with general access "editor" or "viewer",
 "Browser N" documents shared with a second account) and their versions.
 `cleanup.sql` deletes exactly those names (`lt`, the run, one kind letter,
-digits) and everything they own, in one transaction. Without `commit=yes`
-it only prints the counts:
+digits) and everything they own, in one transaction. Because it finds the
+accounts by name, it accepts only a `RUN_ID` of exactly 12 hex characters,
+which no real account shares by chance, and any other value fails with a
+non-zero exit and deletes nothing. Without `commit=yes` it only prints the
+counts and the first and last account by creation time; check that both
+fall within the run before you delete:
 
 ```sh
 psql "$DATABASE_URL" -v run_id="$RUN_ID" -f docs/load-testing/cleanup.sql                # dry run

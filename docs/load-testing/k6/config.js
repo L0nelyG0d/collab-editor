@@ -322,8 +322,16 @@ export function checkSafety(env, cfg) {
     if (!cfg.runID) {
       throw new Error('a production run needs RUN_ID (for example `openssl rand -hex 6`), so cleanup.sql can delete its accounts afterwards')
     }
+    // cleanup.sql finds the run's accounts by name (lt<RUN_ID>u<n>), so the
+    // name must be one no real account shares by chance (#211).
+    if (!PROD_RUN_ID.test(cfg.runID)) {
+      throw new Error('a production run needs a RUN_ID of exactly 12 characters 0-9, a-f (`openssl rand -hex 6`): cleanup.sql finds its accounts by name and accepts no other form')
+    }
   }
 }
+
+/** The RUN_ID of a production run, the only form cleanup.sql accepts. */
+export const PROD_RUN_ID = /^[0-9a-f]{12}$/
 
 /** True when the run must be treated as a production run (ALLOW_PROD=yes or a URL that is not local). */
 export function isProductionRun(cfg) {

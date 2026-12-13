@@ -47,6 +47,10 @@ jobs:
       - name: Test with race detector
         working-directory: backend
         run: go test -race -count=1 ./...
+      - name: Test the load-test cleanup.sql against PostgreSQL
+        run: |
+          psql --version
+          node --test docs/load-testing/test/cleanup.test.mjs
 
   frontend:
     runs-on: ubuntu-latest

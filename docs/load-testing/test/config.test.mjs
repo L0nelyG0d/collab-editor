@@ -159,7 +159,7 @@ test('THINK_SCALE, TYPING_CPM and HOLD above the 1K plan need CONFIRM_COST=yes (
 test('a production run stops itself when errors cross the threshold (#200)', () => {
   assert.equal(typeof config.thresholdsFor, 'function', 'config.thresholdsFor')
   const prod = config.thresholdsFor(loadConfig({ TIER: 'smoke', BASE_URL: 'https://collab.example.com', ALLOW_PROD: 'yes',
-    RUN_ID: 'abc123', LOADTEST_PASSWORD: 'a-long-random-password-for-this-run' }))
+    RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: 'a-long-random-password-for-this-run' }))
   for (const name of ['http_req_failed', 'ws_errors', 'session_failed']) {
     const [t] = prod[name]
     assert.equal(t.abortOnFail, true, name)
@@ -184,7 +184,7 @@ test('a production run needs its own password and RUN_ID (#197)', () => {
   assert.throws(() => loadConfig({ ...prodEnv, LOADTEST_PASSWORD: strong }), /RUN_ID/)
   // ALLOW_PROD=yes on a local URL (a port-forward) is a production run too.
   assert.throws(() => loadConfig({ TIER: 'smoke', ALLOW_PROD: 'yes', RUN_ID: 'r1' }), /LOADTEST_PASSWORD/)
-  const cfg = loadConfig({ ...prodEnv, RUN_ID: 'r1', LOADTEST_PASSWORD: strong })
+  const cfg = loadConfig({ ...prodEnv, RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: strong })
   assert.equal(cfg.password, strong)
   // Local runs keep the documented default.
   assert.equal(loadConfig({ TIER: 'smoke' }).password, 'load-test-password-1')
@@ -208,10 +208,10 @@ test('run.sh passes the password to docker by name, not by value (#197)', () => 
 // #198: production must not be loaded around its rate limits by trusting
 // generator addresses, so a production run never sends X-Forwarded-For.
 test('a production run sends no X-Forwarded-For (#198)', () => {
-  const prod = { ...prodEnv, RUN_ID: 'r1', LOADTEST_PASSWORD: strong }
+  const prod = { ...prodEnv, RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: strong }
   assert.equal(loadConfig(prod).spoofClientIP, false)
   assert.equal(loadConfig({ ...prod, CLIENT_IP_SPOOF: '1' }).spoofClientIP, false)
-  assert.equal(loadConfig({ TIER: 'smoke', ALLOW_PROD: 'yes', RUN_ID: 'r1', LOADTEST_PASSWORD: strong }).spoofClientIP, false)
+  assert.equal(loadConfig({ TIER: 'smoke', ALLOW_PROD: 'yes', RUN_ID: '0a1b2c3d4e5f', LOADTEST_PASSWORD: strong }).spoofClientIP, false)
   assert.equal(loadConfig({ TIER: 'smoke' }).spoofClientIP, true)
   assert.equal(loadConfig({ TIER: 'smoke', CLIENT_IP_SPOOF: '0' }).spoofClientIP, false)
 })
