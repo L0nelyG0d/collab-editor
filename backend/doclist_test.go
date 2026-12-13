@@ -234,6 +234,12 @@ func TestListDocumentsPagingRejects(t *testing.T) {
 		{"another user's cursor", "cursor=" + url.QueryEscape(theirs)},
 		{"a cursor for another search", "cursor=" + url.QueryEscape(searchCursor)},
 		{"a documents cursor in the trash", "trashed=1&cursor=" + url.QueryEscape(cursor)},
+		// #208: PostgreSQL refuses these bytes in text (SQLSTATE 22021).
+		{"q with a NUL byte", "q=a%00b"},
+		{"q of a NUL byte", "q=%00"},
+		{"q of invalid UTF-8", "q=%FF"},
+		{"q with a NUL byte in the trash", "trashed=1&q=%00"},
+		{"q of invalid UTF-8 in the trash", "trashed=1&q=caf%C3"},
 	} {
 		if r := me.do("GET", "/api/documents?"+tc.query, nil); r.Code != 400 {
 			t.Errorf("%s = %d %s, want 400", tc.name, r.Code, r.Raw)
