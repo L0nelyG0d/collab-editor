@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -340,5 +341,52 @@ func TestMigrateAppliesTheSchemaOnce(t *testing.T) {
 	}
 	if err := migrate(func(string) string { return "" }); err == nil {
 		t.Fatal("migrate without DATABASE_URL succeeded")
+	}
+}
+
+// In a mixed-version window (a rolling update, a scale-out during a rollout,
+// a rollback) servers of two schema versions start in turn against one
+// database (#204). Only a file newer than the recorded schema is applied: a
+// start with an older file skips the DDL, so it neither takes the table locks
+// again nor runs its CREATE OR REPLACE FUNCTION over newer bodies. Before the
+// fix the gate compared hashes for equality, so every start of the other
+// version applied its file and recorded its own hash.
+func TestOlderSchemaIsNotReappliedInAMixedRollout(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t))
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	// Two later versions of schema.sql; each defines schema_gate_f() with its
+	// own body.
+	file := func(version int) string {
+		header := fmt.Sprintf("-- schema-version: %d", version)
+		return strings.Replace(schemaSQL, "-- schema-version: 1", header, 1) +
+			fmt.Sprintf("\nCREATE OR REPLACE FUNCTION schema_gate_f() RETURNS int LANGUAGE sql AS 'SELECT %d';\n", version)
+	}
+	older, newer := file(2), file(3)
+	starts := []struct {
+		name, sql   string
+		version     int
+		wantApplied bool
+	}{
+		{"old pod", older, 2, true}, // the database is at version 1
+		{"new pod", newer, 3, true},
+		{"old pod", older, 2, false},
+		{"new pod", newer, 3, false},
+		{"old pod (rollback)", older, 2, false},
+	}
+	for i, s := range starts {
+		applied, err := ensureSchemaSQL(ctx, pool, s.sql)
+		if err != nil {
+			t.Fatalf("start %d (%s, schema version %d): %v", i+1, s.name, s.version, err)
+		}
+		if applied != s.wantApplied {
+			t.Fatalf("start %d (%s, schema version %d): applied %t, want %t", i+1, s.name, s.version, applied, s.wantApplied)
+		}
+	}
+	var body int
+	if err := pool.QueryRow(ctx, "SELECT schema_gate_f()").Scan(&body); err != nil || body != 3 {
+		t.Fatalf("schema_gate_f() = %d (%v), want 3: an older file replaced the newer function body", body, err)
 	}
 }
