@@ -17,7 +17,12 @@ No health endpoint is benchmarked. Results go into [REPORT.md](REPORT.md).
 | `k6/yjs.js` | Hand-written Yjs updates the editor can render (no k6 imports) |
 | `plan.mjs` | Prints the plan of a run, or the tier table below (Node) |
 | `compose.local.yml` | Compose override for local runs (trusted proxies, see "Rate limits") |
+| `cleanup.sql` | Deletes one run's accounts and documents ("Cleaning up a run") |
+| `tools/sample.mjs` | Samples CPU, memory, PostgreSQL connections and k6's live counters during a run |
+| `tools/report.mjs` | REPORT.md rows and SVG graphs from `summary.json` and the samples |
+| `results/` | The local runs of REPORT.md (other runs stay git-ignored) |
 | `test/` | `node --test` unit tests; CI runs them in the `frontend` job |
+| `../../.github/workflows/loadtest.yml` | Free, manual runs in GitHub Actions ("Free runs") |
 
 ## Quick start: smoke tier on a laptop
 
@@ -90,6 +95,7 @@ prints it before it starts).
 | `PERSONAS` | `reader=60,editor=25,power=10,heavy=5` | Weights, normalised to 100 % |
 | `SCENARIOS` | `all` | `protocol` or `browser` to split a run over several generators |
 | `SEED_DOCS` | L / 50, 5 to 2,000 | Shared documents readers open and editors co-edit |
+| `SEED_DOCS_PER_OWNER` | `50` | Seed documents per seed account (at most 100, the per-user limit); all rooms of one owner share that owner's write lock (REPORT.md, log #1) |
 | `SEED_PARAGRAPHS` | `12` | Generated paragraphs written into each new seed document |
 | `TYPING_CPM` | `200` | Keystrokes per minute; one UPDATE per keystroke, as the editor sends |
 | `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause; at least 0.05 (0.3 for quick smoke checks; above smoke it raises the rate, so `CONFIRM_COST` applies) |
@@ -102,6 +108,7 @@ prints it before it starts).
 | `LOCAL_HOSTS` | unset | Comma-separated host names that count as local (compose services) |
 | `K6_OUT` | unset | A k6 output, for example `experimental-prometheus-rw` for Grafana |
 | `K6_ARGS` | unset | Extra k6 flags, for example an execution segment |
+| `K6_ADDRESS` | unset | Opens k6's REST API there (for example `127.0.0.1:6565`) for `tools/sample.mjs` |
 | `K6_RUNNER`, `K6_IMAGE` | auto, pinned image | `local` or `docker`, and the image to use |
 | `RESULTS_DIR` | `results/<tier>-<time>` | Where the summary JSON goes |
 
@@ -300,12 +307,13 @@ one address, so:
 
 ## Load generators
 
-Measured locally (k6 v2.4, this suite, 50 protocol VUs with default think
-times): about 1.5 MiB of memory and 0.1 % of a vCPU per protocol VU. With 50 %
-headroom one `c7i.4xlarge` (16 vCPU, 32 GiB) carries about 8,000 protocol
-VUs. A browser VU is a Chromium tab: plan 1 vCPU and 1 GiB each, so 15 per
-`c7i.4xlarge` (one vCPU left for k6); this is an assumption to check in the
-1K run with `docker stats`. Keep generators in the target's region
+Measured in the local runs of REPORT.md (k6 v2.4, this suite, default think
+times, `tools/sample.mjs`): about 2.2 MiB of memory and 0.07 % of a vCPU per
+protocol VU (1,750 VUs: 3.8 GiB, 1.0 to 1.3 vCPU). With 50 % headroom one
+`c7i.4xlarge` (16 vCPU, 32 GiB) carries about 8,000 protocol VUs (memory
+bound). A browser VU is a Chromium tab: about 0.25 vCPU and 270 MiB on
+average, with bursts of a full vCPU while a page loads, so plan 1 vCPU and
+1 GiB each, 15 per `c7i.4xlarge` (one vCPU left for k6). Keep generators in the target's region
 (ap-southeast-2) so latency and data transfer are the system's, not the
 internet's.
 
@@ -365,6 +373,65 @@ On production the database is only reachable from the cluster, for example
 with the app's connection string. `run.sh` prints this command at the end of
 every `ALLOW_PROD=yes` run. It is the last step of every paid run (below).
 
+## Free runs: what each tier measures without paying
+
+Two places run the suite for free, and neither touches AWS:
+
+- **Locally** with the Quick start stack: backend, PostgreSQL 16 in Docker,
+  k6 and Chromium in Docker, all on one machine. REPORT.md's numbers come
+  from a 4-vCPU, 15 GiB machine.
+- **GitHub Actions**, workflow `Load test (manual, in-runner stack)`
+  (`.github/workflows/loadtest.yml`). Started by hand only (Actions, Run
+  workflow: tier, shards, compressed, browser VUs); never on push or pull
+  request. Every shard is one `ubuntu-latest` runner (4 vCPU, 16 GiB; free
+  and unmetered for this public repository, at most 20 jobs at a time and 6
+  hours per job) that builds the backend and the frontend, starts them with
+  `APP_ENV=development` and `EXTERNAL_APIS=mock` next to a `postgres:16`
+  service, and runs its share of the tier against `http://localhost:8080`.
+  It has no cloud credentials, refuses any other `BASE_URL`, and uploads
+  `summary.json`, `samples.csv` (CPU, memory, connections, throughput),
+  `timeline.svg`, the k6 metrics as `metrics.csv.gz` (one row per sample,
+  importable into Grafana through a CSV data source) and the REPORT row
+  as artifacts kept 14 days; the run's page shows the rows.
+
+**Time-compressed tiers.** A real tier runs 10-minute sessions in a 60-minute
+window, 30 minutes of load. Both free places use `SESSION=3m PEAK_WINDOW=18m
+RAMP_UP=2m HOLD=4m` instead (the workflow's `compressed` input): by Little's
+Law L = λW, scaling W and T by the same 0.3 keeps the concurrency L, so the
+VUs, the persona mix and every per-VU rate are the tier's, and a run takes
+about 10 minutes. What changes: sessions start 3.3 times as often, so
+sign-ups and logins (bcrypt) run 3.3 times as fast as in the real tier, a
+conservative error, and the run is too short to show slow leaks.
+
+**Pod-equivalent shards.** One runner carries about the 5K tier cleanly
+(REPORT.md). For larger tiers the workflow runs N shards, each with its own
+app, its own database and 1/N of the tier (k6 execution segments): one
+shard is what one of N app replicas would carry. That measures the per-pod
+part honestly (sockets, rooms, memory, CPU and latency per pod, the
+browser's Web Vitals at that per-pod load). It does not measure what the N
+pods share: one PostgreSQL instance taking all N shards' writes, cross-pod
+sync (#184), the ingress and the load balancer. Those are extrapolated with
+Little's Law from the plan (`node docs/load-testing/plan.mjs`): the database
+must take the tier's whole sync UPDATE/s and sign-ins/s, which REPORT.md
+compares with what one shard's PostgreSQL used per UPDATE. An extrapolated
+number is labelled as such in REPORT.md; it is not a measured 100K run.
+
+| Tier | Free: where and how | Measured for free | Extrapolated (not measured) | Paid AWS run (estimate, "Cost per tier") |
+|---|---|---|---|---:|
+| smoke | laptop or Actions, 1 shard | everything | nothing | $0 |
+| 1k | laptop or Actions, 1 shard, compressed | everything at the tier's concurrency (167 + 2 VUs), on one machine | the real 30-minute hold; production network, ALB and RDS | ≈ $0.25 |
+| 5k | laptop or Actions, 1 shard, compressed | everything (833 + 5 VUs), on one machine | as 1k | ≈ $0.50 |
+| 10k | Actions, 2 shards (a 4-vCPU laptop saturates: REPORT.md) | per pod at 5K each, all thresholds | one database for both halves (540 UPDATE/s), cross-pod sync | ≈ $1.40 |
+| 25k | Actions, 8 shards (521 + 2-3 VUs each) | per pod at about 3K each | one database at 1,351 UPDATE/s, 8 pods' sync fan-out, the ingress | ≈ $4.10 |
+| 50k | Actions, 16 shards (521 + 2 VUs each) | per pod at about 3K each | one database at 2,702 UPDATE/s, 16 pods, the ingress | ≈ $5.80 |
+| 75k | Actions, 16 shards (781 + 2-3 VUs each) | per pod at about 4.7K each | one database at 4,053 UPDATE/s, 16 pods, the ingress | ≈ $7.80 |
+| 100k | Actions, 16 shards (1,042 + 3 VUs each) | per pod at about 6.3K each | one database at 5,404 UPDATE/s, 16 pods, the ingress | ≈ $10.10 |
+
+From 10k up a single machine cannot hold the tier's protocol VUs, its
+browsers and the app at once, so only the paid run (or a bigger machine)
+measures the shared database and network. The workflow's runs are free;
+the owner decides which paid tiers, if any, to buy.
+
 ## Cost per tier (AWS)
 
 Estimates for one run of a tier (about 45 minutes, billed as one hour),
@@ -413,6 +480,28 @@ Not started by #175. Each needs the owner's approval and the steps above:
    `RUN_ID` ("Cleaning up a run"), and check that its dry run then counts 0.
 
 ## How this suite was validated
+
+The tier runs of 2026-12-13 (1k, 5k and 10k, time-compressed, with sampling)
+and how to repeat them are in REPORT.md. A local run as there:
+
+```sh
+node docs/load-testing/tools/sample.mjs /tmp/samples.csv --pg-container <postgres container> &
+SESSION=3m PEAK_WINDOW=18m RAMP_UP=2m HOLD=4m CONFIRM_COST=yes K6_ADDRESS=127.0.0.1:6565 \
+  RESULTS_DIR=docs/load-testing/results/local-5k docs/load-testing/run.sh 5k http://localhost:8080
+kill %1; mv /tmp/samples.csv docs/load-testing/results/local-5k/
+node docs/load-testing/tools/report.mjs row docs/load-testing/results/local-5k
+```
+
+The red-team findings #197 to #200 were checked the same day against a
+local backend: a backend without `APP_ENV=development` (a stand-in for a
+port-forward to production) stopped setup with exit code 108 before any
+write; a host that sets no session cookie did the same; an `ALLOW_PROD=yes`
+run with `ERROR_RATE_MAX=0` stopped itself after 1m02s with exit code 99;
+`cleanup.sql` deleted exactly one run's accounts, documents, versions and
+memberships and kept a real account named like a different run (`ltabcu1`
+for run `ab`).
+
+Earlier validation of #175:
 
 On 2026-12-13, locally, no cloud resource involved:
 

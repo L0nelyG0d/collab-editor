@@ -1,0 +1,50 @@
+Tier 10k: 10000 users, 555.6 sessions/min, 1667 concurrent (protocol) + 2 browser VUs
+Planned: ~142.6 HTTP req/s, ~540.4 sync updates/s at steady state
+
+✓ browser_external_requests: count=0 rate=0
+✓ browser_ui_errors: rate=0 passes=0 fails=10
+  browser_web_vital_cls: avg=0.012 min=0 med=0.000 p(95)=0.049 p(99)=0.097 max=0.124
+✓ browser_web_vital_fcp: max=460 avg=229.333 min=96 med=216 p(95)=388.800 p(99)=451.880
+✓ browser_web_vital_inp: p(95)=80 p(99)=105.600 max=112 avg=58.286 min=0 med=64
+✓ browser_web_vital_lcp: avg=861.200 min=372 med=812 p(95)=1352.400 p(99)=1412.800 max=1436
+  browser_web_vital_ttfb: p(95)=40.100 p(99)=51.322 max=53.700 avg=16.843 min=3.600 med=12.600
+✓ checks: rate=1.000 passes=38375 fails=1
+✓ collab_visible_ms: avg=96.600 min=58 med=84.500 p(95)=162.950 p(99)=173.390 max=176
+  data_received: count=242527298 rate=416195.576
+  data_sent: count=26391520 rate=45289.887
+  dropped_iterations: count=3 rate=0.005
+  http_req_blocked: max=155.502 avg=0.095 min=0.001 med=0.005 p(95)=0.054 p(99)=0.480
+  http_req_connecting: p(95)=0 p(99)=0.271 max=155.407 avg=0.077 min=0 med=0
+  http_req_duration: avg=43.433 min=0.112 med=3.892 p(95)=187.456 p(99)=320.339 max=841.780
+  http_req_duration{expected_response:true}: max=841.780 avg=43.433 min=0.112 med=3.892 p(95)=187.456 p(99)=320.339
+✓ http_req_duration{kind:api}: avg=38.555 min=0.112 med=3.095 p(95)=180.711 p(99)=314.656 max=841.780
+✓ http_req_duration{kind:auth}: p(95)=240.893 p(99)=373.673 max=577.781 avg=119.755 min=65.740 med=94.189
+✓ http_req_failed: rate=0 passes=0 fails=46483
+  http_req_receiving: avg=0.179 min=0.006 med=0.044 p(95)=0.267 p(99)=2.219 max=165.272
+  http_req_sending: max=259.412 avg=0.279 min=0.004 med=0.016 p(95)=0.212 p(99)=4.836
+  http_req_tls_handshaking: min=0 med=0 p(95)=0 p(99)=0 max=0 avg=0
+  http_req_waiting: p(95)=185.569 p(99)=315.751 max=841.670 avg=42.975 min=0.087 med=3.680
+  http_reqs: count=46483 rate=79.768
+  iteration_duration: max=252796.973 avg=186101.952 min=51156.769 med=186979.292 p(95)=218715.757 p(99)=226689.468
+  iterations: rate=4.774 count=2782
+✓ session_failed: rate=0 passes=0 fails=2772
+  vus: value=1 min=0 max=1748
+  vus_max: max=1844 value=1844 min=1389
+✗ ws_ack_ms: avg=122.389 min=0 med=7 p(95)=306 p(99)=2950 max=13673
+  ws_awareness_received: count=696622 rate=1195.457
+  ws_broadcasts_received: count=2220554 rate=3810.642
+  ws_compact_requests: count=687 rate=1.179
+  ws_connecting: min=0.618 med=2.700 p(95)=179.370 p(99)=289.963 max=686.497 avg=38.924
+✓ ws_errors: rate=0.000 passes=1 fails=4196
+✓ ws_join_ms: avg=110.013 min=1 med=21 p(95)=547 p(99)=1082.560 max=2411
+  ws_msgs_received: count=6492653 rate=11141.894
+  ws_msgs_sent: count=212250 rate=364.237
+  ws_session_duration: p(95)=203294.692 p(99)=220659.806 max=252544.536 avg=105854.556 min=26.083 med=99669.898
+  ws_sessions: count=4197 rate=7.202
+  ws_state_bytes: med=2708 p(95)=65486.000 p(99)=86256.040 max=122095 avg=17331.514 min=0
+  ws_updates_sent: count=178235 rate=305.865
+
+REPORT.md row (fill DB CPU/connections, replicas and cost from the dashboards):
+| 10k | 10000 | 2 + 1746 | 79.8 | 3 / 181 / 315 | 306 | 1352 / 389 / 80 | 0.00 % | | | |
+
+time="2026-12-13T13:04:39Z" level=error msg="thresholds on metrics 'ws_ack_ms' have been crossed"

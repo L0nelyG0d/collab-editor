@@ -1,2 +1,8 @@
-# Summaries written by run.sh
-results/
+# Summaries written by run.sh. Only the curated local runs of REPORT.md are
+# committed (results/local-*: summary.json, samples.csv, summary.txt,
+# timeline.svg); logs and raw metric exports stay out.
+results/*
+!results/local-*/
+!results/*.svg
+results/local-*/*.log
+results/local-*/*.gz
