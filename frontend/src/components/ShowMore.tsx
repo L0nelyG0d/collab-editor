@@ -15,28 +15,28 @@ export function appendPage(docs: DocumentInfo[], page: DocumentInfo[]): Document
  * lands on the new rows even when the button goes away on the last page.
  *
  * `fetchMore` returns the next page, or null when the list changed meanwhile and the page must be dropped;
- * `append` adds the page's documents after the rows already shown.
+ * `append` adds the page's documents after the rows already shown. `refill` is true while every loaded row
+ * has been removed and more pages remain: the next page then loads by itself, without moving focus, so the
+ * list never looks empty while it is not (#209).
  */
 export function useShowMore(
   tbodyRef: RefObject<HTMLTableSectionElement | null>,
   fetchMore: () => Promise<DocumentPage | null>,
   append: (page: DocumentPage) => void,
+  refill: boolean,
 ) {
   const [more, setMore] = useState<MoreState>({ status: 'idle' })
   const focusRow = useRef<number | null>(null)
   const [announcement, setAnnouncement] = useState('')
 
-  const showMore = useCallback(async () => {
+  const showMore = useCallback(async (moveFocus = true) => {
     setMore({ status: 'loading' })
     try {
       const page = await fetchMore()
-      if (!page) {
-        // Dropped: the list was replaced meanwhile, and its own button starts afresh.
-        setMore({ status: 'idle' })
-        return
-      }
-      // The new rows follow the ones shown now (they sort after them).
-      focusRow.current = tbodyRef.current?.rows.length ?? null
+      // Dropped: a newer load replaces the list, and resets this state when it lands.
+      if (!page) return
+      // The new rows follow the ones shown now (they sort after them); with none shown there is no table yet.
+      focusRow.current = moveFocus ? (tbodyRef.current?.rows.length ?? 0) : null
       append(page)
       setAnnouncement(
         page.documents.length === 1 ? 'Showing 1 more document.' : `Showing ${page.documents.length} more documents.`,
@@ -53,6 +53,10 @@ export function useShowMore(
     focusRow.current = null
     row?.querySelector<HTMLElement>('a, button')?.focus()
   })
+
+  useEffect(() => {
+    if (refill && more.status === 'idle') void showMore(false)
+  }, [refill, more.status, showMore])
 
   return { more, showMore, announcement, resetMore: useCallback(() => setMore({ status: 'idle' }), []) }
 }

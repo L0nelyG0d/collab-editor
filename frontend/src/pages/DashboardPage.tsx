@@ -54,9 +54,10 @@ export function DashboardPage() {
   const fetchMore = useCallback(async (): Promise<DocumentPage | null> => {
     const current = listRef.current
     if (current.status !== 'ready' || !current.nextCursor) return null
+    // A search or reload started since this list was loaded, before or after the press: the list is on its
+    // way out, and so is its next page.
+    if (current.seq !== requestSeq.current) return null
     const page = await api.listDocuments({ ...(current.query ? { q: current.query } : {}), cursor: current.nextCursor })
-    // A search or reload started since this list was loaded, before or after the press: the page belongs to
-    // the list it replaces.
     return current.seq === requestSeq.current ? page : null
   }, [api])
   const appendMore = useCallback((page: DocumentPage) => {
@@ -64,7 +65,8 @@ export function DashboardPage() {
       s.status === 'ready' ? { ...s, docs: sortNewestFirst(appendPage(s.docs, page.documents)), nextCursor: page.nextCursor } : s,
     )
   }, [])
-  const { more, showMore, announcement: moreAnnouncement, resetMore } = useShowMore(tbodyRef, fetchMore, appendMore)
+  const refill = list.status === 'ready' && list.docs.length === 0 && list.nextCursor !== null
+  const { more, showMore, announcement: moreAnnouncement, resetMore } = useShowMore(tbodyRef, fetchMore, appendMore, refill)
 
   // Closing the new-document form returns focus to the button that opened it.
   useEffect(() => {
@@ -82,6 +84,7 @@ export function DashboardPage() {
         const page = await api.listDocuments(q ? { q } : {})
         if (seq === requestSeq.current) {
           setList({ status: 'ready', docs: sortNewestFirst(page.documents), query: q, nextCursor: page.nextCursor, seq })
+          resetMore() // a press on the old list's button may have been dropped meanwhile
         }
       } catch (err) {
         if (seq === requestSeq.current) setList({ status: 'error', message: describeError(err, 'list') })
@@ -227,7 +230,7 @@ function ReadyList({
 }) {
   return (
     <>
-      {list.docs.length === 0 && list.query && (
+      {list.docs.length === 0 && !list.nextCursor && list.query && (
         <div className="dashboard__empty">
           <p>No documents match “{list.query}”.</p>
           <button type="button" className="button" onClick={onClearSearch}>
@@ -236,7 +239,7 @@ function ReadyList({
         </div>
       )}
 
-      {list.docs.length === 0 && !list.query && !creating && (
+      {list.docs.length === 0 && !list.nextCursor && !list.query && !creating && (
         <div className="dashboard__empty">
           <p>No documents yet. Start the first one and invite people to write in it with you.</p>
           <button type="button" className="button button--primary" onClick={onCreate}>

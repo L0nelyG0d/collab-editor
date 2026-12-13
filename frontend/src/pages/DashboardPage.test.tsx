@@ -456,6 +456,34 @@ describe('dashboard paging (#179)', () => {
     expect(await screen.findByRole('link', { name: 'Doc 51' })).toHaveFocus()
   })
 
+  it('does not load more into an emptied list that a search is replacing (#209)', async () => {
+    const api = withDocs(51)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    let releaseSearch!: () => void
+    const searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve))
+    let searchSent = false
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (options?.q) {
+        searchSent = true
+        await searchHeld
+      }
+      return original(options)
+    }
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'Doc 5')
+    await waitFor(() => expect(searchSent).toBe(true))
+    await trashAllShown(user)
+    await new Promise((r) => setTimeout(r, 20))
+    const cursorCalls = () => api.calls.filter((c) => c.method === 'listDocuments' && (c.args[0] as { cursor?: string })?.cursor)
+    expect(cursorCalls()).toHaveLength(0)
+
+    releaseSearch()
+    expect(await screen.findByRole('link', { name: 'Doc 51' })).toBeInTheDocument()
+    expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 51'])
+    expect(cursorCalls()).toHaveLength(0)
+  })
+
   it('leaves the new list\'s "Show more" ready after dropping the old page (#206)', async () => {
     const api = withDocs(60)
     for (let i = 1; i <= 55; i++) api.addDoc(`Plan ${i}`, 'amara', {}, `2026-10-01T10:${String(60 - i).padStart(2, '0')}:00Z`)

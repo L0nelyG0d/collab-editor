@@ -38,7 +38,8 @@ export function TrashPage() {
   const appendMore = useCallback((page: DocumentPage) => {
     setList((s) => (s.status === 'ready' ? { ...s, docs: appendPage(s.docs, page.documents), nextCursor: page.nextCursor } : s))
   }, [])
-  const { more, showMore, announcement: moreAnnouncement, resetMore } = useShowMore(tbodyRef, fetchMore, appendMore)
+  const refill = list.status === 'ready' && list.docs.length === 0 && list.nextCursor !== null
+  const { more, showMore, announcement: moreAnnouncement, resetMore } = useShowMore(tbodyRef, fetchMore, appendMore, refill)
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -93,7 +94,7 @@ export function TrashPage() {
             </div>
           )}
 
-          {list.status === 'ready' && list.docs.length === 0 && (
+          {list.status === 'ready' && list.docs.length === 0 && !list.nextCursor && (
             <div className="dashboard__empty">
               <p>The trash is empty.</p>
             </div>
