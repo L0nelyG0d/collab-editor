@@ -266,3 +266,14 @@ test('a production run keeps its thresholds (#210)', () => {
   }
   assert.doesNotThrow(() => loadConfig({ ...prod, K6_NO_THRESHOLDS: 'false', K6_ARGS: '--verbose' }))
 })
+
+// #212: the seed volume (accounts, documents and their UPDATEs, written in
+// setup) counts toward the 1K bar too.
+test('SEED_DOCS and SEED_PARAGRAPHS above the 1K plan need CONFIRM_COST=yes (#212)', () => {
+  for (const over of [{ SEED_DOCS: '100000' }, { SEED_DOCS: '6' }, { SEED_PARAGRAPHS: '100000' }, { SEED_PARAGRAPHS: '13' }]) {
+    assert.throws(() => loadConfig({ TIER: '1k', ...over }), /CONFIRM_COST=yes/, JSON.stringify(over))
+    assert.doesNotThrow(() => loadConfig({ TIER: '1k', ...over, ...confirmed }), JSON.stringify(over))
+  }
+  assert.doesNotThrow(() => loadConfig({ TIER: '1k', SEED_DOCS: '5', SEED_PARAGRAPHS: '12' }))
+  assert.doesNotThrow(() => loadConfig({ TIER: 'smoke', SEED_DOCS: '1', SEED_PARAGRAPHS: '0' }))
+})
