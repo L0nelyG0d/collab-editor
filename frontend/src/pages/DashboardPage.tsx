@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useUser } from '../auth/AuthContext'
 import { validateTitle } from '../auth/validation'
 import { AppHeader } from '../components/AppHeader'
+import { appendPage, ShowMore, useShowMore } from '../components/ShowMore'
 import { fullTime, relativeTime } from '../lib/time'
 import { describeError } from '../services/messages'
 import { useApi } from '../services/ServicesContext'
-import type { DocumentInfo, Role } from '../services/types'
+import type { DocumentInfo, DocumentPage, Role } from '../services/types'
 import './DashboardPage.css'
 
-type ListState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; docs: DocumentInfo[]; query: string }
+type ListState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  /** `nextCursor` continues the list after the loaded pages; null when everything is shown. */
+  | { status: 'ready'; docs: DocumentInfo[]; query: string; nextCursor: string | null }
 
 /** Wait this long after the last keystroke before searching. */
 const SEARCH_DELAY_MS = 250
@@ -36,6 +41,27 @@ export function DashboardPage() {
   const [search, setSearch] = useState('')
   /** Only the newest request may fill the list (an older, slower search must not win). */
   const requestSeq = useRef(0)
+  const tbodyRef = useRef<HTMLTableSectionElement>(null)
+  /** The ready list as last rendered, for "Show more". */
+  const listRef = useRef(list)
+  useEffect(() => {
+    listRef.current = list
+  }, [list])
+
+  const fetchMore = useCallback(async (): Promise<DocumentPage | null> => {
+    const current = listRef.current
+    if (current.status !== 'ready' || !current.nextCursor) return null
+    const seq = requestSeq.current
+    const page = await api.listDocuments({ ...(current.query ? { q: current.query } : {}), cursor: current.nextCursor })
+    // A new search or reload started meanwhile: this page belongs to the old list.
+    return seq === requestSeq.current ? page : null
+  }, [api])
+  const appendMore = useCallback((page: DocumentPage) => {
+    setList((s) =>
+      s.status === 'ready' ? { ...s, docs: sortNewestFirst(appendPage(s.docs, page.documents)), nextCursor: page.nextCursor } : s,
+    )
+  }, [])
+  const { more, showMore, announcement: moreAnnouncement, resetMore } = useShowMore(tbodyRef, fetchMore, appendMore)
 
   // Closing the new-document form returns focus to the button that opened it.
   useEffect(() => {
@@ -47,15 +73,16 @@ export function DashboardPage() {
     async (query: string, quiet = false) => {
       const seq = ++requestSeq.current
       if (!quiet) setList({ status: 'loading' })
+      resetMore()
       try {
         const q = query.trim()
-        const docs = sortNewestFirst(await api.listDocuments(q ? { q } : {}))
-        if (seq === requestSeq.current) setList({ status: 'ready', docs, query: q })
+        const page = await api.listDocuments(q ? { q } : {})
+        if (seq === requestSeq.current) setList({ status: 'ready', docs: sortNewestFirst(page.documents), query: q, nextCursor: page.nextCursor })
       } catch (err) {
         if (seq === requestSeq.current) setList({ status: 'error', message: describeError(err, 'list') })
       }
     },
-    [api],
+    [api, resetMore],
   )
 
   // The first load at once; searches once typing pauses, keeping the current list meanwhile.
@@ -141,6 +168,9 @@ export function DashboardPage() {
           <p className="visually-hidden" role="status">
             {announcement}
           </p>
+          <p className="visually-hidden" role="status">
+            {moreAnnouncement}
+          </p>
 
           {list.status === 'loading' && <p className="dashboard__quiet">Loading documents…</p>}
 
@@ -156,6 +186,7 @@ export function DashboardPage() {
           {list.status === 'ready' && (
             <ReadyList
               list={list}
+              tbodyRef={tbodyRef}
               creating={creating}
               onClearSearch={clearSearch}
               onCreate={() => setCreating(true)}
@@ -163,6 +194,8 @@ export function DashboardPage() {
               onDeleted={removeDoc}
             />
           )}
+
+          {list.status === 'ready' && list.nextCursor && <ShowMore more={more} onMore={() => void showMore()} />}
         </div>
       </main>
     </div>
@@ -172,6 +205,7 @@ export function DashboardPage() {
 /** The loaded list: a table, or what to do when it is empty. */
 function ReadyList({
   list,
+  tbodyRef,
   creating,
   onClearSearch,
   onCreate,
@@ -179,6 +213,7 @@ function ReadyList({
   onDeleted,
 }: {
   list: Extract<ListState, { status: 'ready' }>
+  tbodyRef: RefObject<HTMLTableSectionElement | null>
   creating: boolean
   onClearSearch: () => void
   onCreate: () => void
@@ -221,7 +256,7 @@ function ReadyList({
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref={tbodyRef}>
             {list.docs.map((doc) => (
               <DocumentRow key={doc.id} doc={doc} onRenamed={onRenamed} onDeleted={onDeleted} />
             ))}

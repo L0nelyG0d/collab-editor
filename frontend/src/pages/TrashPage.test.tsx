@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { FakeApi } from '../test/fakeApi'
 import { renderApp } from '../test/renderApp'
@@ -84,5 +84,24 @@ describe('trash', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem.')
     await user.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByRole('button', { name: 'Restore “Old plan”' })).toBeInTheDocument()
+  })
+})
+
+describe('trash paging (#179)', () => {
+  it('shows the first 50 trashed documents and loads the rest on "Show more"', async () => {
+    const api = signedIn()
+    for (let i = 1; i <= 55; i++) api.addTrashed(`Draft ${i}`, 'amara', `2026-11-01T10:${String(59 - i).padStart(2, '0')}:00Z`)
+    const { user } = renderApp(api.services(), '/trash')
+    const rows = async () => (await screen.findAllByRole('row')).slice(1)
+    expect(await rows()).toHaveLength(50)
+
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(async () => expect(await rows()).toHaveLength(55))
+    expect(screen.getByRole('button', { name: 'Restore “Draft 51”' })).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+    const titles = (await rows()).map((r) => within(r).getAllByRole('cell')[0].textContent)
+    expect(titles).toEqual(Array.from({ length: 55 }, (_, i) => `Draft ${i + 1}`))
+    const last = api.calls.filter((c) => c.method === 'listDocuments').at(-1)!.args[0]
+    expect(last).toEqual({ trashed: true, cursor: expect.any(String) })
   })
 })

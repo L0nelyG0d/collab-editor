@@ -1,6 +1,7 @@
 import { fromBase64, toBase64 } from '../lib/base64'
 import { ApiError, createHttpClient, type HttpClientOptions } from './http'
-import type { AccessRequest, Credentials, DocumentInfo, LinkRole, Member, MemberRole, User, Version, VersionWithState } from './types'
+import type { operations } from './openapi.generated'
+import type { AccessRequest, Credentials, DocumentInfo, DocumentPage, LinkRole, Member, MemberRole, User, Version, VersionWithState } from './types'
 
 /** Every REST call the app makes goes through this interface. */
 export interface ApiService {
@@ -10,8 +11,12 @@ export interface ApiService {
   /** The signed-in user, or null when there is no valid session. */
   me(): Promise<User | null>
 
-  /** Documents the caller owns or is a member of; `q` searches titles, `trashed` lists the caller's trash instead. */
-  listDocuments(options?: ListOptions): Promise<DocumentInfo[]>
+  /**
+   * One page of the documents the caller owns or is a member of; `q` searches titles, `trashed` lists the
+   * caller's trash instead. Pass the page's `nextCursor` (with the same `q` and `trashed`) for the next page;
+   * it is null on the last page.
+   */
+  listDocuments(options?: ListOptions): Promise<DocumentPage>
   createDocument(title: string): Promise<DocumentInfo>
   getDocument(id: string): Promise<DocumentInfo>
   renameDocument(id: string, title: string): Promise<DocumentInfo>
@@ -54,7 +59,14 @@ export interface ListOptions {
   q?: string
   /** List the caller's trashed documents instead. */
   trashed?: boolean
+  /** Page size, 1 to 100 (the server's default is 50). */
+  limit?: number
+  /** The previous page's `nextCursor`: continue after that page. */
+  cursor?: string
 }
+
+/** The wire shape of one page of GET /api/documents. */
+type ListDocumentsResponse = operations['listDocuments']['responses'][200]['content']['application/json']
 
 export function createHttpApi(options: HttpClientOptions = {}): ApiService {
   const http = createHttpClient(options)
@@ -77,9 +89,11 @@ export function createHttpApi(options: HttpClientOptions = {}): ApiService {
       const params = new URLSearchParams()
       if (options.q) params.set('q', options.q)
       if (options.trashed) params.set('trashed', '1')
+      if (options.limit !== undefined) params.set('limit', String(options.limit))
+      if (options.cursor) params.set('cursor', options.cursor)
       const query = params.toString()
-      const res = await http.request<{ documents: DocumentInfo[] }>('GET', `/api/documents${query ? `?${query}` : ''}`)
-      return res.documents
+      const res = await http.request<ListDocumentsResponse>('GET', `/api/documents${query ? `?${query}` : ''}`)
+      return { documents: res.documents, nextCursor: res.next_cursor ?? null }
     },
     createDocument: (title) => http.request<DocumentInfo>('POST', '/api/documents', { title }),
     getDocument: (id) => http.request<DocumentInfo>('GET', doc(id)),
