@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import * as config from '../k6/config.js'
 import { TIERS, TIER_NAMES, estimate, isLocalURL, loadConfig, parseWeights, seconds } from '../k6/config.js'
 
 const confirmed = { CONFIRM_COST: 'yes' }
@@ -44,7 +45,7 @@ test('persona weights are configurable and normalised', () => {
 test('every parameter can be overridden', () => {
   const cfg = loadConfig({
     TIER: '1k', USERS: '600', SESSION: '5m', PEAK_WINDOW: '30m', RAMP_UP: '2m', HOLD: '3m',
-    BROWSER_VUS: '0', BASE_URL: 'http://app:8080/', P95_MS: '250', SEED_DOCS: '7',
+    BROWSER_VUS: '0', BASE_URL: 'http://app:8080/', LOCAL_HOSTS: 'app', P95_MS: '250', SEED_DOCS: '7',
   })
   assert.equal(cfg.baseURL, 'http://app:8080')
   assert.equal(cfg.wsURL, 'ws://app:8080')
@@ -81,18 +82,51 @@ test('above the 1K tier needs CONFIRM_COST=yes', () => {
 })
 
 test('a production URL needs ALLOW_PROD=yes', () => {
-  for (const url of ['http://localhost:8080', 'http://127.0.0.1:8080', 'http://app:8080', 'http://[::1]:8080',
-    'http://host.docker.internal:8080', 'http://172.18.0.2:8080', 'http://192.168.1.5', 'http://web.localhost']) {
+  for (const url of ['http://localhost:8080', 'http://127.0.0.1:8080', 'http://127.1.2.3', 'http://[::1]:8080',
+    'http://web.localhost', 'http://LOCALHOST:8080']) {
     assert.ok(isLocalURL(url), url)
     assert.doesNotThrow(() => loadConfig({ TIER: 'smoke', BASE_URL: url }))
   }
   for (const url of ['https://collab.kz', 'https://app.example.com', 'http://k8s-collab-123.eu-central-1.elb.amazonaws.com',
-    'http://10.0.1.20:8080', 'http://3.120.1.1', 'http://localhost.evil.com']) {
+    'http://10.0.1.20:8080', 'http://3.120.1.1', 'http://localhost.evil.com', 'http://0.0.0.0:8080']) {
     assert.ok(!isLocalURL(url), url)
     assert.throws(() => loadConfig({ TIER: 'smoke', BASE_URL: url }), /ALLOW_PROD=yes/)
-    assert.doesNotThrow(() => loadConfig({ TIER: 'smoke', BASE_URL: url, ALLOW_PROD: 'yes' }))
   }
   assert.throws(() => loadConfig({ TIER: 'smoke', BASE_URL: 'localhost:8080' }), /BASE_URL must look like/)
+})
+
+// #199: single-label names (the production Service is "collab-editor"),
+// decimal-integer IPv4 and private ranges are not local by themselves.
+test('only loopback and LOCAL_HOSTS count as local (#199)', () => {
+  for (const url of ['http://collab-editor', 'http://collab-editor:80', 'http://app:8080', 'http://3627733508',
+    'http://2130706433:8080', 'http://host.docker.internal:8080', 'http://172.18.0.2:8080', 'http://192.168.1.5']) {
+    assert.ok(!isLocalURL(url), url)
+    assert.throws(() => loadConfig({ TIER: 'smoke', BASE_URL: url }), /ALLOW_PROD=yes/, url)
+  }
+  // An explicit list of local names: compose services, Docker Desktop's host.
+  const env = { TIER: 'smoke', LOCAL_HOSTS: 'app, host.docker.internal' }
+  assert.doesNotThrow(() => loadConfig({ ...env, BASE_URL: 'http://app:8080' }))
+  assert.doesNotThrow(() => loadConfig({ ...env, BASE_URL: 'http://host.docker.internal:8080' }))
+  assert.throws(() => loadConfig({ ...env, BASE_URL: 'http://collab-editor' }), /ALLOW_PROD=yes/)
+  assert.throws(() => loadConfig({ ...env, LOCAL_HOSTS: 'app,10.0.0.0/8' }), /LOCAL_HOSTS/)
+})
+
+// #199: a port-forward or tunnel to production lands on localhost, so the
+// URL alone cannot tell. Before any write, setup() sends POST /api/logout
+// (no session, nothing stored) and checks the cleared session cookie: only
+// APP_ENV=development leaves out its Secure attribute.
+test('the target itself must say development, or ALLOW_PROD=yes (#199)', () => {
+  assert.equal(typeof config.checkTarget, 'function', 'config.checkTarget')
+  const dev = ['session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax']
+  const prod = ['session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax']
+  assert.equal(config.checkTarget({}, dev), 'development')
+  assert.throws(() => config.checkTarget({}, prod), /ALLOW_PROD=yes/)
+  assert.throws(() => config.checkTarget({}, ['session=; Path=/; secure']), /ALLOW_PROD=yes/)
+  assert.equal(config.checkTarget({ ALLOW_PROD: 'yes' }, prod), 'production')
+  // Not the collab-editor (no session cookie at all): refused unless allowed.
+  assert.throws(() => config.checkTarget({}, []), /cannot confirm/)
+  assert.throws(() => config.checkTarget({}, ['other=1; Path=/']), /cannot confirm/)
+  assert.equal(config.checkTarget({ ALLOW_PROD: 'yes' }, []), 'production')
 })
 
 test('traffic estimate grows with the tier', () => {
