@@ -51,7 +51,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | POST /api/login `{username,password}` | 200 `{id,username}` + cookie | 400, 401, 429 |
 | POST /api/logout | 204 | 403 |
 | GET /api/me | 200 `{id,username}` | 401 |
-| GET /api/documents `?q=` (title search, at most 100 characters) `?trashed=1` (own trash) `?limit=` (1 to 100, default 50) `?cursor=` | 200 `{documents:[Document],next_cursor?}` one page, newest `updatedAt` first (trash: most recently trashed first); `next_cursor` is absent on the last page | 400, 401 |
+| GET /api/documents `?q=` (title search, at most 100 characters, valid UTF-8 without NUL) `?trashed=1` (own trash) `?limit=` (1 to 100, default 50) `?cursor=` | 200 `{documents:[Document],next_cursor?}` one page, newest `updatedAt` first (trash: most recently trashed first); `next_cursor` is absent on the last page | 400, 401 |
 | POST /api/documents `{title}` | 201 Document | 400, 401, 422 |
 | GET /api/documents/{id} | 200 Document | 401, 404 |
 | PATCH /api/documents/{id} `{title}` | 200 Document | 400, 401, 403, 404 |

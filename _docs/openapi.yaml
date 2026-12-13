@@ -163,7 +163,7 @@
           "name": "q"
           "in": "query"
           "required": false
-          "description": "Title search: trimmed, case-insensitive, at most 100 characters; % and _ match literally"
+          "description": "Title search: trimmed, case-insensitive, at most 100 characters of UTF-8 text without NUL; % and _ match literally"
           "schema":
             "type": "string"
             "maxLength": 100

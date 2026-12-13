@@ -642,7 +642,7 @@ export interface operations {
     listDocuments: {
         parameters: {
             query?: {
-                /** @description Title search: trimmed, case-insensitive, at most 100 characters; % and _ match literally */
+                /** @description Title search: trimmed, case-insensitive, at most 100 characters of UTF-8 text without NUL; % and _ match literally */
                 q?: string;
                 /** @description 1 lists the caller's own trashed documents, most recently trashed first */
                 trashed?: "0" | "1";
