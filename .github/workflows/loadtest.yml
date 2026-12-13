@@ -1,0 +1,204 @@
+name: Load test (manual, in-runner stack)
+
+# Free load-test runs (#202): a chosen tier against the app started inside
+# the runner itself (Go backend, built frontend, PostgreSQL service). Started
+# by hand only; it never runs on push or pull request, has no cloud
+# credentials and only ever targets http://localhost:8080 on the runner.
+# docs/load-testing/README.md, "Free runs", explains what each tier measures
+# here and what is extrapolated.
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Tier (users in the peak window)
+        type: choice
+        options: [smoke, 1k, 5k, 10k, 25k, 50k, 75k, 100k]
+        default: smoke
+      shards:
+        description: >-
+          Runners, each with its own app and database (one pod-equivalent), each
+          running 1/N of the tier (k6 execution segments)
+        type: choice
+        options: ['1', '2', '4', '8', '16']
+        default: '1'
+      compressed:
+        description: >-
+          Time-compressed tier (3-min sessions in an 18-min window, 2-min ramp,
+          4-min hold): same concurrency L, shorter run
+        type: boolean
+        default: true
+      browser_vus:
+        description: Chromium users per shard (empty = the tier's default split over the shards)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loadtest
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.shards.outputs.list }}
+    steps:
+      - id: shards
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          case "$SHARDS" in 1 | 2 | 4 | 8 | 16) ;; *) echo "shards must be 1, 2, 4, 8 or 16" >&2; exit 1 ;; esac
+          echo "list=[$(seq -s, 1 "$SHARDS")]" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_DB: collab
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d collab"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      # The only target: the app on this runner.
+      BASE_URL: http://localhost:8080
+      TIER: ${{ inputs.tier }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ inputs.shards }}
+      RESULTS: ${{ github.workspace }}/lt-results/shard-${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Refuse anything but the in-runner stack
+        run: |
+          [ "$BASE_URL" = "http://localhost:8080" ] || { echo "BASE_URL must be the runner's own app" >&2; exit 1; }
+          if env | grep -qE '^(AWS_|ALLOW_PROD=|KUBECONFIG=)'; then echo "cloud settings in the environment" >&2; exit 1; fi
+      - name: Build the backend
+        working-directory: backend
+        run: go build -o "$RUNNER_TEMP/backend" .
+      - name: Build the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Start the app (development mode, mocked external APIs)
+        env:
+          DATABASE_URL: postgres://test@localhost:5432/collab?sslmode=disable
+          JWT_SECRET: load-test-in-runner-secret-0123456789abcdef
+          APP_ENV: development
+          EXTERNAL_APIS: mock
+          STATIC_DIR: ${{ github.workspace }}/frontend/dist
+          TRUSTED_PROXIES: 127.0.0.1/32,::1/128
+        run: |
+          mkdir -p "$RESULTS"
+          nohup "$RUNNER_TEMP/backend" > "$RUNNER_TEMP/backend.log" 2>&1 &
+          for _ in $(seq 60); do
+            curl -fsS -o /dev/null http://localhost:8080/ && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/backend.log" >&2
+          exit 1
+      - name: Pull k6 (pinned)
+        run: docker pull grafana/k6:2.4.0-with-browser@sha256:3bf4f075f693201c0b884058fc3fb8a8b37ab574f4f3d54d1073feea69596a4e
+      - name: Run the tier
+        env:
+          COMPRESSED: ${{ inputs.compressed }}
+          BROWSER_INPUT: ${{ inputs.browser_vus }}
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          # Free: the target is this runner, so no paid generator and no cloud
+          # scale-up. The safety switch still checks the URL and APP_ENV.
+          CONFIRM_COST: 'yes'
+          K6_ADDRESS: 127.0.0.1:6565
+          K6_OUT: csv=/results/metrics.csv.gz
+        run: |
+          if [ "$COMPRESSED" = true ]; then
+            export SESSION=3m PEAK_WINDOW=18m RAMP_UP=2m HOLD=4m
+          fi
+          if [ "$SHARDS" != 1 ]; then
+            # Shard i of n runs segment (i-1)/n:i/n of every scenario.
+            K6_EXECUTION_SEGMENT="$((SHARD - 1))/$SHARDS:$SHARD/$SHARDS"
+            K6_EXECUTION_SEGMENT_SEQUENCE=0
+            for i in $(seq 1 "$SHARDS"); do K6_EXECUTION_SEGMENT_SEQUENCE="$K6_EXECUTION_SEGMENT_SEQUENCE,$i/$SHARDS"; done
+            export K6_EXECUTION_SEGMENT K6_EXECUTION_SEGMENT_SEQUENCE
+          fi
+          if [ -n "$BROWSER_INPUT" ]; then
+            case "$BROWSER_INPUT" in *[!0-9]*) echo "browser_vus must be a whole number" >&2; exit 1 ;; esac
+            export BROWSER_VUS="$BROWSER_INPUT"
+          fi
+          node docs/load-testing/tools/sample.mjs "$RESULTS/samples.csv" --pg-container "$PG_CONTAINER" --pg-user test &
+          sampler=$!
+          status=0
+          RESULTS_DIR="$RESULTS" docs/load-testing/run.sh "$TIER" "$BASE_URL" > "$RESULTS/k6.log" 2>&1 || status=$?
+          grep -v -e '^running (' -e '\[ *[0-9]*% \]' "$RESULTS/k6.log" | tail -n 200
+          sleep 6
+          kill "$sampler" || true
+          echo "$status" > "$RESULTS/exit-code"
+      - name: Graphs and the REPORT row
+        if: always()
+        run: |
+          if [ -f "$RESULTS/summary.json" ]; then
+            node docs/load-testing/tools/report.mjs timeline "$RESULTS" "$RESULTS/timeline.svg"
+            node docs/load-testing/tools/report.mjs row "$RESULTS" | tee "$RESULTS/row.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          grep -E '"status":(429|5[0-9][0-9])' "$RUNNER_TEMP/backend.log" | tail -n 200 > "$RESULTS/backend-errors.log" || true
+          sed -n '/^Tier /,$p' "$RESULTS/k6.log" > "$RESULTS/summary.txt" || true
+          rm -f "$RESULTS/k6.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: loadtest-${{ inputs.tier }}-shard-${{ matrix.shard }}
+          path: lt-results/shard-${{ matrix.shard }}
+          retention-days: 14
+      - name: Fail when a threshold failed
+        run: exit "$(cat "$RESULTS/exit-code")"
+
+  report:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: loadtest-*
+          path: lt-results
+      - name: One REPORT row for all shards
+        env:
+          TIER: ${{ inputs.tier }}
+        run: |
+          shopt -s nullglob
+          dirs=(lt-results/*/)
+          runs=()
+          for d in "${dirs[@]}"; do [ -f "$d/summary.json" ] && runs+=("$d"); done
+          [ "${#runs[@]}" -gt 0 ] || { echo "no summaries" >&2; exit 1; }
+          {
+            echo "### Tier $TIER, ${#runs[@]} shard(s)"
+            node docs/load-testing/tools/report.mjs row "${runs[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
