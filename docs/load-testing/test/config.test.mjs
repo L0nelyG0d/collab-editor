@@ -1,7 +1,12 @@
 // Unit tests of k6/config.js: Little's Law, parameters and the safety switch.
 //   node --test docs/load-testing/test/
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import * as config from '../k6/config.js'
 import { TIERS, TIER_NAMES, estimate, isLocalURL, loadConfig, parseWeights, seconds } from '../k6/config.js'
@@ -165,4 +170,37 @@ test('a production run stops itself when errors cross the threshold (#200)', () 
   const local = config.thresholdsFor(loadConfig({ TIER: 'smoke' }))
   assert.deepEqual(local.http_req_failed, ['rate<0.01'])
   assert.deepEqual(local['http_req_duration{kind:api}'], ['p(95)<500', 'p(99)<1500'])
+})
+
+// #197: production accounts must not use the password in this repository,
+// and every production run needs a RUN_ID that cleanup.sql can delete.
+const prodEnv = { TIER: 'smoke', BASE_URL: 'https://collab.example.com', ALLOW_PROD: 'yes' }
+const strong = 'k3J9-vQ2x-Lm8r-Zt4w-Hy6p'
+
+test('a production run needs its own password and RUN_ID (#197)', () => {
+  assert.throws(() => loadConfig({ ...prodEnv, RUN_ID: 'r1' }), /LOADTEST_PASSWORD/)
+  assert.throws(() => loadConfig({ ...prodEnv, RUN_ID: 'r1', LOADTEST_PASSWORD: 'load-test-password-1' }), /LOADTEST_PASSWORD/)
+  assert.throws(() => loadConfig({ ...prodEnv, RUN_ID: 'r1', LOADTEST_PASSWORD: 'short-pass' }), /LOADTEST_PASSWORD/)
+  assert.throws(() => loadConfig({ ...prodEnv, LOADTEST_PASSWORD: strong }), /RUN_ID/)
+  // ALLOW_PROD=yes on a local URL (a port-forward) is a production run too.
+  assert.throws(() => loadConfig({ TIER: 'smoke', ALLOW_PROD: 'yes', RUN_ID: 'r1' }), /LOADTEST_PASSWORD/)
+  const cfg = loadConfig({ ...prodEnv, RUN_ID: 'r1', LOADTEST_PASSWORD: strong })
+  assert.equal(cfg.password, strong)
+  // Local runs keep the documented default.
+  assert.equal(loadConfig({ TIER: 'smoke' }).password, 'load-test-password-1')
+})
+
+test('run.sh passes the password to docker by name, not by value (#197)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lt-run-'))
+  const argsFile = join(dir, 'args')
+  writeFileSync(join(dir, 'docker'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nprintf 'env=%s\\n' "$LOADTEST_PASSWORD" >> "${argsFile}"\n`, { mode: 0o755 })
+  const run = spawnSync('bash', [fileURLToPath(new URL('../run.sh', import.meta.url)), 'smoke', 'http://localhost:8080'], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, K6_RUNNER: 'docker', RESULTS_DIR: join(dir, 'results'), LOADTEST_PASSWORD: strong },
+    encoding: 'utf8',
+  })
+  assert.equal(run.status, 0, run.stderr)
+  const args = readFileSync(argsFile, 'utf8').split('\n')
+  assert.ok(args.includes('LOADTEST_PASSWORD'), args.join(' '))
+  assert.ok(!args.some((a) => a !== `env=${strong}` && a.includes(strong)), 'password on the docker command line')
+  assert.ok(args.includes(`env=${strong}`), 'docker gets it from its environment')
 })
