@@ -45,8 +45,11 @@ network differs: install k6 locally, or use
 `BASE_URL=http://host.docker.internal:8080` for protocol-only runs
 (`BROWSER_VUS=0`); Chromium treats that name as an insecure origin.
 
-The exit code is 0 when every threshold passed, 99 when one failed, and 107
-when the script refused to start (bad parameter or the safety switch). The
+The exit code is 0 when every threshold passed, 99 when one failed (or a
+production run stopped itself on errors), 107 when the run was refused
+before it started (a bad parameter or the safety switch; run.sh and a direct
+`k6 run` both exit 107), and 108 when setup stopped it (the target is not a
+development server, see "Safety switch", or a seed step failed). The
 end-of-run summary lists every metric with ✓/✗ and prints a ready row for
 REPORT.md; the full summary is in `results/<tier>-<time>/summary.json`
 (git-ignored).

@@ -3,8 +3,9 @@
 //
 //   node docs/load-testing/plan.mjs          Little's Law table for all tiers (README.md)
 //   node docs/load-testing/plan.mjs --run    the plan of the run that TIER, BASE_URL and
-//                                            the other variables describe; exits 1 when the
-//                                            safety switch refuses it (run.sh calls this)
+//                                            the other variables describe; exits 107, as k6
+//                                            does, when a value is bad or the safety switch
+//                                            refuses it (run.sh calls this)
 import { PERSONAS, TIER_NAMES, estimate, loadConfig } from './k6/config.js'
 
 const n = (v, d = 0) => Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
@@ -28,7 +29,9 @@ if (process.argv.includes('--run')) {
     console.log(describe(loadConfig(process.env)))
   } catch (e) {
     console.error(`plan: ${e.message}`)
-    process.exit(1)
+    // The exit code of k6 when its init stage throws: run.sh exits with the
+    // same code whether Node or k6 refused the run.
+    process.exit(107)
   }
 } else {
   console.log('| Tier | Active users | Sessions/min (λ) | Concurrent VUs (L = λW): protocol + browser | Target HTTP req/s | Target sync UPDATE/s |')

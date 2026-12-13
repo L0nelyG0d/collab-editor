@@ -215,3 +215,13 @@ test('a production run sends no X-Forwarded-For (#198)', () => {
   assert.equal(loadConfig({ TIER: 'smoke' }).spoofClientIP, true)
   assert.equal(loadConfig({ TIER: 'smoke', CLIENT_IP_SPOOF: '0' }).spoofClientIP, false)
 })
+
+test('a refused run exits 107 through run.sh and plan.mjs, as k6 does', () => {
+  const plan = fileURLToPath(new URL('../plan.mjs', import.meta.url))
+  const refused = spawnSync(process.execPath, [plan, '--run'], { env: { ...process.env, TIER: '5k', CONFIRM_COST: '' }, encoding: 'utf8' })
+  assert.equal(refused.status, 107, refused.stderr)
+  assert.match(refused.stderr, /CONFIRM_COST=yes/)
+  const bad = spawnSync('bash', [fileURLToPath(new URL('../run.sh', import.meta.url)), 'smoke', 'https://collab.example.com'],
+    { env: { ...process.env, ALLOW_PROD: '', RESULTS_DIR: mkdtempSync(join(tmpdir(), 'lt-run-')) }, encoding: 'utf8' })
+  assert.equal(bad.status, 107, bad.stderr)
+})
