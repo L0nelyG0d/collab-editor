@@ -26,6 +26,20 @@ test('a REPORT row from a run', () => {
   assert.equal(two[1], '5k (2 shards)')
 })
 
+// #202 (QA): shards split the browsers too, so the shards of one tier add up
+// to the tier's browsers, not to one full set per shard.
+test('a sharded row counts the tier\'s browsers once (#202)', () => {
+  const run = loadRun(dir)
+  const vusMax = run.summary.metrics.vus.values.max
+  const shard = (seg) => ({ ...run, plan: { ...run.plan, executionSegment: seg } })
+  const cells = row([shard('0:1/2'), shard('1/2:1')]).split('|').map((c) => c.trim())
+  assert.equal(cells[1], '5k (2 shards)')
+  assert.equal(cells[3], `5 + ${(2 * vusMax - 5).toLocaleString('en-US')} (plan 833)`)
+  // One shard alone: its share of the browsers.
+  const half = row([shard('0:1/2')]).split('|').map((c) => c.trim())
+  assert.match(half[3], /^3 \+ /)
+})
+
 test('SVG graphs', () => {
   const run = loadRun(dir)
   for (const svg of [timeline(run), tiers([run, run], 'x')]) {
