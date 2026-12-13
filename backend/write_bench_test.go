@@ -136,6 +136,5 @@ func BenchmarkStoreUpdate(b *testing.B) {
 
 // benchStore writes data to rm's document as user (the owner).
 func benchStore(rm *room, user int64, data []byte) (int64, int64, error) {
-	_ = user
-	return rm.storeUpdate(context.Background(), data)
+	return rm.storeUpdate(context.Background(), user, data)
 }

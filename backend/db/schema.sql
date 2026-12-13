@@ -114,3 +114,136 @@ UPDATE documents d SET log_bytes = (SELECT COALESCE(sum(octet_length(data)), 0) 
 WHERE d.log_bytes IS NULL;
 ALTER TABLE documents ALTER COLUMN log_bytes SET DEFAULT 0;
 ALTER TABLE documents ALTER COLUMN log_bytes SET NOT NULL;
+
+-- Per-owner usage counters (#180): every live write checks the owner's
+-- storage limit, under the owner's lock, by reading one row instead of
+-- summing all of the owner's documents and versions.
+--
+-- documents.version_bytes is the bytes of the document's saved versions,
+-- kept like log_bytes by statement triggers on doc_versions.
+-- user_usage holds, per user, the documents they own and the bytes stored
+-- for them (snapshot + log_bytes + version_bytes of each, the trash
+-- included), kept by a row trigger on documents for every insert, delete,
+-- transfer and size change. It is a table of its own, not columns of users,
+-- because users rows are the owners' locks (lockUsage): a transfer or a
+-- delete that changes an owner's counter while holding a document row must
+-- never wait for a writer that holds the owner's lock and waits for that
+-- document. Locks are always taken in this order: users (ascending id),
+-- documents, user_usage (ascending id).
+-- Both counters are backfilled once, while missing, then kept exact.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS version_bytes bigint;
+
+CREATE OR REPLACE FUNCTION doc_versions_bytes_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE documents d SET version_bytes = d.version_bytes + n.bytes
+    FROM (SELECT doc_id, sum(octet_length(state)) AS bytes FROM ver_new GROUP BY doc_id) n
+    WHERE d.id = n.doc_id;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION doc_versions_bytes_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE documents d SET version_bytes = d.version_bytes - o.bytes
+    FROM (SELECT doc_id, sum(octet_length(state)) AS bytes FROM ver_old GROUP BY doc_id) o
+    WHERE d.id = o.doc_id;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION doc_versions_bytes_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- A rename changes no size and must not touch the document's row.
+    UPDATE documents d SET version_bytes = d.version_bytes + c.bytes
+    FROM (SELECT doc_id, sum(bytes) AS bytes FROM (
+            SELECT doc_id, -octet_length(state) AS bytes FROM ver_old
+            UNION ALL SELECT doc_id, octet_length(state) FROM ver_new) x
+          GROUP BY doc_id HAVING sum(bytes) <> 0) c
+    WHERE d.id = c.doc_id;
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS doc_versions_bytes_insert ON doc_versions;
+CREATE TRIGGER doc_versions_bytes_insert AFTER INSERT ON doc_versions
+    REFERENCING NEW TABLE AS ver_new FOR EACH STATEMENT EXECUTE FUNCTION doc_versions_bytes_insert();
+DROP TRIGGER IF EXISTS doc_versions_bytes_delete ON doc_versions;
+CREATE TRIGGER doc_versions_bytes_delete AFTER DELETE ON doc_versions
+    REFERENCING OLD TABLE AS ver_old FOR EACH STATEMENT EXECUTE FUNCTION doc_versions_bytes_delete();
+DROP TRIGGER IF EXISTS doc_versions_bytes_update ON doc_versions;
+CREATE TRIGGER doc_versions_bytes_update AFTER UPDATE ON doc_versions
+    REFERENCING OLD TABLE AS ver_old NEW TABLE AS ver_new FOR EACH STATEMENT EXECUTE FUNCTION doc_versions_bytes_update();
+
+UPDATE documents d SET version_bytes = (SELECT COALESCE(sum(octet_length(state)), 0) FROM doc_versions WHERE doc_id = d.id)
+WHERE d.version_bytes IS NULL;
+ALTER TABLE documents ALTER COLUMN version_bytes SET DEFAULT 0;
+ALTER TABLE documents ALTER COLUMN version_bytes SET NOT NULL;
+
+CREATE TABLE IF NOT EXISTS user_usage (
+    user_id      bigint PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    docs_count   bigint NOT NULL DEFAULT 0,
+    stored_bytes bigint NOT NULL DEFAULT 0
+) WITH (fillfactor = 50); -- updated on every live write: room for HOT updates
+
+CREATE OR REPLACE FUNCTION users_usage_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO user_usage (user_id) SELECT id FROM users_new ON CONFLICT (user_id) DO NOTHING;
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS users_usage_insert ON users;
+CREATE TRIGGER users_usage_insert AFTER INSERT ON users
+    REFERENCING NEW TABLE AS users_new FOR EACH STATEMENT EXECUTE FUNCTION users_usage_insert();
+
+-- documents_usage adds a document's row change to its owners' counters. A
+-- transfer updates both owners, the lower id first.
+CREATE OR REPLACE FUNCTION documents_usage() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    old_bytes bigint;
+    new_bytes bigint;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        old_bytes := COALESCE(octet_length(OLD.snapshot), 0) + COALESCE(OLD.log_bytes, 0) + COALESCE(OLD.version_bytes, 0);
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        new_bytes := COALESCE(octet_length(NEW.snapshot), 0) + COALESCE(NEW.log_bytes, 0) + COALESCE(NEW.version_bytes, 0);
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        UPDATE user_usage SET docs_count = docs_count + 1, stored_bytes = stored_bytes + new_bytes WHERE user_id = NEW.owner_id;
+    ELSIF TG_OP = 'DELETE' THEN
+        UPDATE user_usage SET docs_count = docs_count - 1, stored_bytes = stored_bytes - old_bytes WHERE user_id = OLD.owner_id;
+    ELSIF OLD.owner_id = NEW.owner_id THEN
+        IF new_bytes <> old_bytes THEN
+            UPDATE user_usage SET stored_bytes = stored_bytes + new_bytes - old_bytes WHERE user_id = NEW.owner_id;
+        END IF;
+    ELSIF OLD.owner_id < NEW.owner_id THEN
+        UPDATE user_usage SET docs_count = docs_count - 1, stored_bytes = stored_bytes - old_bytes WHERE user_id = OLD.owner_id;
+        UPDATE user_usage SET docs_count = docs_count + 1, stored_bytes = stored_bytes + new_bytes WHERE user_id = NEW.owner_id;
+    ELSE
+        UPDATE user_usage SET docs_count = docs_count + 1, stored_bytes = stored_bytes + new_bytes WHERE user_id = NEW.owner_id;
+        UPDATE user_usage SET docs_count = docs_count - 1, stored_bytes = stored_bytes - old_bytes WHERE user_id = OLD.owner_id;
+    END IF;
+    RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS documents_usage_insert_delete ON documents;
+CREATE TRIGGER documents_usage_insert_delete AFTER INSERT OR DELETE ON documents
+    FOR EACH ROW EXECUTE FUNCTION documents_usage();
+-- A live write's own UPDATE (last_seq, updated_at) does not fire this; the
+-- log_bytes change of its doc_updates row does.
+DROP TRIGGER IF EXISTS documents_usage_update ON documents;
+CREATE TRIGGER documents_usage_update AFTER UPDATE OF owner_id, snapshot, log_bytes, version_bytes ON documents
+    FOR EACH ROW WHEN (OLD.owner_id IS DISTINCT FROM NEW.owner_id
+        OR octet_length(OLD.snapshot) IS DISTINCT FROM octet_length(NEW.snapshot)
+        OR OLD.log_bytes IS DISTINCT FROM NEW.log_bytes
+        OR OLD.version_bytes IS DISTINCT FROM NEW.version_bytes)
+    EXECUTE FUNCTION documents_usage();
+
+INSERT INTO user_usage (user_id, docs_count, stored_bytes)
+SELECT u.id, count(d.id), COALESCE(sum(COALESCE(octet_length(d.snapshot), 0) + d.log_bytes + d.version_bytes), 0)
+FROM users u LEFT JOIN documents d ON d.owner_id = u.id
+WHERE NOT EXISTS (SELECT 1 FROM user_usage x WHERE x.user_id = u.id)
+GROUP BY u.id;
+
+-- Every live write updates its document's row (last_seq, updated_at,
+-- log_bytes); none of these columns is indexed, so with free space on the
+-- page the update is HOT and touches no index. Applies to pages written
+-- from now on.
+ALTER TABLE documents SET (fillfactor = 80);

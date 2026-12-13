@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Tests for the live write path (#180): per-owner usage counters kept by
@@ -116,9 +121,124 @@ func writeAndCompact(env *testEnv, rng *rand.Rand, c *client, id string, n int) 
 		write(uint32(i + 1))
 	}
 	if compactAt > 0 && rng.IntN(2) == 0 {
-		w.send(compactFrame(compactAt, strings.Repeat("s", rng.IntN(400))))
+		w.send(compactFrame(compactAt, strings.Repeat("s", 1+rng.IntN(400))))
 	}
 	write(uint32(n + 1))
+}
+
+// usageMix runs random operations on the documents of a few users.
+type usageMix struct {
+	env   *testEnv
+	rng   *rand.Rand
+	users []usageUser
+	ids   []int64
+}
+
+// mixDoc is a random document of the mix's users.
+type mixDoc struct {
+	id      string
+	owner   usageUser
+	trashed bool
+}
+
+// pick returns a random document of the users, false when they have none.
+func (m *usageMix) pick() (mixDoc, bool) {
+	var d mixDoc
+	var owner int64
+	err := testDB(m.env.t).QueryRow(context.Background(), `SELECT id::text, owner_id, trashed_at IS NOT NULL FROM documents
+		WHERE owner_id = ANY($1) ORDER BY id
+		OFFSET $2 % GREATEST((SELECT count(*) FROM documents WHERE owner_id = ANY($1)), 1) LIMIT 1`,
+		m.ids, m.rng.IntN(1000)).Scan(&d.id, &owner, &d.trashed)
+	if err != nil {
+		return d, false
+	}
+	for _, u := range m.users {
+		if u.u.ID == owner {
+			d.owner = u
+		}
+	}
+	return d, true
+}
+
+// share makes u an editor of d unless u owns it.
+func (m *usageMix) share(d mixDoc, u usageUser) {
+	if u.u.ID != d.owner.u.ID {
+		d.owner.c.expect("PUT", "/api/documents/"+d.id+"/members/"+u.u.Username, map[string]string{"role": roleEditor}, http.StatusOK)
+	}
+}
+
+// ops are the operations of the mix; each returns false when it does not
+// apply to d.
+func (m *usageMix) ops() map[string]func(d mixDoc, u usageUser) bool {
+	t := m.env.t
+	ctx := context.Background()
+	db := testDB(t)
+	return map[string]func(d mixDoc, u usageUser) bool{
+		"write": func(d mixDoc, u usageUser) bool { // by an editor: the bytes count for the owner
+			if d.trashed {
+				return false
+			}
+			m.share(d, u)
+			writeAndCompact(m.env, m.rng, u.c, d.id, 1+m.rng.IntN(5))
+			return true
+		},
+		"version": func(d mixDoc, _ usageUser) bool {
+			if !d.trashed {
+				d.owner.c.saveVersion(d.id, "v", strings.Repeat("v", 1+m.rng.IntN(500)))
+			}
+			return !d.trashed
+		},
+		"delete version": func(d mixDoc, _ usageUser) bool {
+			var v int64
+			if d.trashed || db.QueryRow(ctx, "SELECT id FROM doc_versions WHERE doc_id = $1::uuid LIMIT 1", d.id).Scan(&v) != nil {
+				return false
+			}
+			d.owner.c.expect("DELETE", "/api/documents/"+d.id+"/versions/"+strconv.FormatInt(v, 10), nil, http.StatusNoContent)
+			return true
+		},
+		"trash": func(d mixDoc, _ usageUser) bool {
+			if !d.trashed {
+				d.owner.c.expect("DELETE", "/api/documents/"+d.id, nil, http.StatusNoContent)
+			}
+			return !d.trashed
+		},
+		"restore": func(d mixDoc, _ usageUser) bool {
+			if d.trashed {
+				d.owner.c.expect("POST", "/api/documents/"+d.id+"/restore", nil, http.StatusOK)
+			}
+			return d.trashed
+		},
+		"delete": func(d mixDoc, _ usageUser) bool {
+			d.owner.c.expect("DELETE", "/api/documents/"+d.id+"?permanent=1", nil, http.StatusNoContent)
+			return true
+		},
+		"purge": func(d mixDoc, _ usageUser) bool {
+			if !d.trashed {
+				d.owner.c.expect("DELETE", "/api/documents/"+d.id, nil, http.StatusNoContent)
+			}
+			if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", d.id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := purgeTrash(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			return true
+		},
+		"transfer": func(d mixDoc, u usageUser) bool {
+			if d.trashed || u.u.ID == d.owner.u.ID {
+				return false
+			}
+			m.share(d, u)
+			d.owner.c.expect("POST", "/api/documents/"+d.id+"/transfer", map[string]string{"username": u.u.Username}, http.StatusOK)
+			return true
+		},
+		"duplicate": func(d mixDoc, _ usageUser) bool {
+			if !d.trashed {
+				d.owner.c.expect("POST", "/api/documents/"+d.id+"/duplicate", nil, http.StatusCreated)
+			}
+			return !d.trashed
+		},
+	}
 }
 
 // After a random mix of everything that changes what an owner stores, every
@@ -129,82 +249,182 @@ func TestUsageCountersMatchARecount(t *testing.T) {
 	env.srv.hub.compactAfter = 3
 	seed := uint64(time.Now().UnixNano())
 	t.Logf("seed %d", seed)
-	rng := rand.New(rand.NewPCG(seed, 180))
-	db := testDB(t)
-	ctx := context.Background()
-	var users []usageUser
-	var ids []int64
+	m := &usageMix{env: env, rng: rand.New(rand.NewPCG(seed, 180))}
 	for range 3 {
 		c, u := env.registered()
-		users = append(users, usageUser{c, u})
-		ids = append(ids, u.ID)
+		m.users = append(m.users, usageUser{c, u})
+		m.ids = append(m.ids, u.ID)
 		c.createDoc("First")
 	}
-	byID := func(id int64) usageUser {
-		for _, u := range users {
-			if u.u.ID == id {
-				return u
-			}
-		}
-		t.Fatalf("no user %d", id)
-		return usageUser{}
-	}
-	// pick returns a random document of the users: id, owner, trashed.
-	pick := func() (string, usageUser, bool, bool) {
-		var id string
-		var owner int64
-		var trashed bool
-		err := db.QueryRow(ctx, `SELECT id::text, owner_id, trashed_at IS NOT NULL FROM documents
-			WHERE owner_id = ANY($1) ORDER BY id OFFSET $2 LIMIT 1`, ids, rng.IntN(8)).Scan(&id, &owner, &trashed)
-		if err != nil {
-			return "", usageUser{}, false, false // fewer documents than the offset
-		}
-		return id, byID(owner), trashed, true
-	}
-	ops := []string{"create", "write", "write", "version", "delete version", "trash", "restore", "delete", "purge", "transfer", "duplicate"}
-	for step := range 60 {
-		op := ops[rng.IntN(len(ops))]
-		u := users[rng.IntN(len(users))]
-		id, owner, trashed, found := pick()
-		switch {
-		case op == "create":
+	ops := m.ops()
+	names := []string{"create", "write", "write", "version", "delete version", "trash", "restore", "delete", "purge", "transfer", "duplicate"}
+	done := map[string]int{}
+	for step := range 100 {
+		op := names[m.rng.IntN(len(names))]
+		u := m.users[m.rng.IntN(len(m.users))]
+		if op == "create" {
 			u.c.createDoc("Doc")
-		case !found:
-			continue
-		case op == "write" && !trashed:
-			// An editor writes, so the bytes count for the owner.
-			if u.u.ID != owner.u.ID {
-				owner.c.expect("PUT", "/api/documents/"+id+"/members/"+u.u.Username, map[string]string{"role": roleEditor}, http.StatusOK)
-			}
-			writeAndCompact(env, rng, u.c, id, 1+rng.IntN(5))
-		case op == "version" && !trashed:
-			owner.c.saveVersion(id, "v", strings.Repeat("v", rng.IntN(500)))
-		case op == "delete version":
-			var v int64
-			if db.QueryRow(ctx, "SELECT id FROM doc_versions WHERE doc_id = $1::uuid LIMIT 1", id).Scan(&v) == nil && !trashed {
-				owner.c.expect("DELETE", "/api/documents/"+id+"/versions/"+strconv.FormatInt(v, 10), nil, http.StatusNoContent)
-			}
-		case op == "trash" && !trashed:
-			owner.c.expect("DELETE", "/api/documents/"+id, nil, http.StatusNoContent)
-		case op == "restore" && trashed:
-			owner.c.expect("POST", "/api/documents/"+id+"/restore", nil, http.StatusOK)
-		case op == "delete":
-			owner.c.expect("DELETE", "/api/documents/"+id+"?permanent=1", nil, http.StatusNoContent)
-		case op == "purge" && trashed:
-			if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", id); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := purgeTrash(ctx, db); err != nil {
-				t.Fatal(err)
-			}
-		case op == "transfer" && !trashed && u.u.ID != owner.u.ID:
-			owner.c.expect("PUT", "/api/documents/"+id+"/members/"+u.u.Username, map[string]string{"role": roleEditor}, http.StatusOK)
-			owner.c.expect("POST", "/api/documents/"+id+"/transfer", map[string]string{"username": u.u.Username}, http.StatusOK)
-		case op == "duplicate" && !trashed:
-			owner.c.expect("POST", "/api/documents/"+id+"/duplicate", nil, http.StatusCreated)
-		default:
+		} else if d, ok := m.pick(); !ok || !ops[op](d, u) {
 			continue
 		}
-		checkUsageCounters(t, "step "+strconv.Itoa(step)+" "+op, users)
+		checkUsageCounters(t, "step "+strconv.Itoa(step)+" "+op, m.users)
+		done[op]++
 	}
+	t.Logf("operations checked: %v", done)
+}
+
+// The schema backfills missing counters once: a user without a user_usage
+// row and documents whose version_bytes is still NULL, as before #180.
+// Not parallel: it drops NOT NULL for a moment, which the schema contract
+// test would see.
+func TestUsageCountersBackfill(t *testing.T) {
+	env := newTestEnv(t)
+	c, u := env.registered()
+	id := c.createDoc("Backfilled")["id"].(string)
+	c.saveVersion(id, "v", "seven b")
+	w, _, _ := env.join(c, id)
+	w.write(1, "four")
+	db := testDB(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		"ALTER TABLE documents ALTER COLUMN version_bytes DROP NOT NULL",
+		"UPDATE documents SET version_bytes = NULL WHERE id = '" + id + "'",
+		"DELETE FROM user_usage WHERE user_id = " + strconv.FormatInt(u.ID, 10),
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for run := range 2 {
+		if err := applySchema(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		var versionBytes int64
+		if err := db.QueryRow(ctx, "SELECT version_bytes FROM documents WHERE id = $1::uuid", id).Scan(&versionBytes); err != nil || versionBytes != 7 {
+			t.Fatalf("run %d: version_bytes = %d (%v), want 7", run, versionBytes, err)
+		}
+		checkUsageCounters(t, "backfill run "+strconv.Itoa(run), []usageUser{{c, u}})
+	}
+}
+
+// writeN writes n updates to w and returns the first problem, if any. Safe in
+// a goroutine: it never fails the test itself.
+func writeN(w *wsClient, n int) error {
+	for i := range n {
+		msgID := uint32(i + 1)
+		ctx, cancel := context.WithTimeout(context.Background(), wsTimeout)
+		err := w.conn.Write(ctx, websocket.MessageBinary, updateFrame(msgID, strings.Repeat("w", 1+i%50)))
+		if err == nil {
+			var f []byte
+			_, f, err = w.conn.Read(ctx)
+			if err == nil && (f[0] != msgAck || binary.BigEndian.Uint32(f[1:5]) != msgID) {
+				err = fmt.Errorf("frame %x instead of ACK %d", f, msgID)
+			}
+		}
+		cancel()
+		if err != nil {
+			return fmt.Errorf("write %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// moveBackAndForth transfers document x n times between a and b, starting
+// with a as the owner.
+func moveBackAndForth(a, b *client, au, bu userJSON, x string, n int) error {
+	from, to := a, bu.Username
+	for i := range n {
+		if r := from.do("POST", "/api/documents/"+x+"/transfer", map[string]string{"username": to}); r.Code != http.StatusOK {
+			return fmt.Errorf("transfer %d: %d %s", i, r.Code, r.Raw)
+		}
+		if from == a {
+			from, to = b, au.Username
+		} else {
+			from, to = a, bu.Username
+		}
+	}
+	return nil
+}
+
+// versionsComeAndGo saves and deletes a version of document id n times.
+func versionsComeAndGo(c *client, id string, n int) error {
+	for i := range n {
+		r := c.do("POST", "/api/documents/"+id+"/versions", map[string]string{"name": "v", "state": b64(strings.Repeat("v", 100))})
+		if r.Code != http.StatusCreated {
+			return fmt.Errorf("save version %d: %d %s", i, r.Code, r.Raw)
+		}
+		if r := c.do("DELETE", fmt.Sprintf("/api/documents/%s/versions/%v", id, r.Body["id"]), nil); r.Code != http.StatusNoContent {
+			return fmt.Errorf("delete version %d: %d %s", i, r.Code, r.Raw)
+		}
+	}
+	return nil
+}
+
+// purgeRepeatedly n times gives each client a document trashed long ago and
+// purges the trash.
+func purgeRepeatedly(db *pgxpool.Pool, clients []*client, n int) error {
+	ctx := context.Background()
+	for i := range n {
+		for _, c := range clients {
+			r := c.do("POST", "/api/documents", map[string]string{"title": "Purged"})
+			if r.Code != http.StatusCreated {
+				return fmt.Errorf("create %d: %d %s", i, r.Code, r.Raw)
+			}
+			if _, err := db.Exec(ctx, "UPDATE documents SET trashed_at = now() - interval '31 days' WHERE id = $1::uuid", r.Body["id"]); err != nil {
+				return err
+			}
+		}
+		if _, err := purgeTrash(ctx, db); err != nil {
+			return fmt.Errorf("purge %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// Live writes to several documents of two owners, while one document moves
+// between them, versions come and go and the trash is purged, all succeed
+// (no deadlock between a write that holds the owner's lock and a change that
+// holds a document's row) and leave counters equal to a recount.
+func TestUsageCountersUnderConcurrentChanges(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	a, au := env.registered()
+	b, bu := env.registered()
+	a1 := a.createDoc("A1")["id"].(string)
+	a2 := a.createDoc("A2")["id"].(string)
+	b1 := b.createDoc("B1")["id"].(string)
+	x := a.createDoc("Moves")["id"].(string)
+	a.expect("PUT", "/api/documents/"+x+"/members/"+bu.Username, map[string]string{"role": roleEditor}, http.StatusOK)
+	writers := []*wsClient{}
+	for _, j := range []struct {
+		c  *client
+		id string
+	}{{a, a1}, {a, a2}, {b, b1}} {
+		w, _, _ := env.join(j.c, j.id)
+		writers = append(writers, w)
+	}
+	db := testDB(t)
+	errs := make(chan error, 16)
+	var wg sync.WaitGroup
+	run := func(f func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := f(); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	for _, w := range writers {
+		run(func() error { return writeN(w, 150) })
+	}
+	run(func() error { return moveBackAndForth(a, b, au, bu, x, 20) })
+	run(func() error { return versionsComeAndGo(a, a1, 20) })
+	run(func() error { return purgeRepeatedly(db, []*client{a, b}, 10) })
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	checkUsageCounters(t, "after the concurrent changes", []usageUser{{a, au}, {b, bu}})
 }
