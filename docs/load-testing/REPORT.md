@@ -30,7 +30,7 @@ errors (`ws_errors`) go in the notes when they are not 0.
 
 | Tier | Target users | Concurrent VUs (browser + protocol) | Achieved RPS | API p50 / p95 / p99 | Sync ACK p95 | LCP / FCP p95 | Error rate | DB CPU / connections (peak) | Pod replicas (HPA min–max, peak) | Cost of the run |
 |---|---:|---:|---:|---|---:|---|---:|---|---|---:|
-| smoke (local) | 100 | 1 + 24 | 1.3 | 1 / 2 / 5 | 3 | 537 / 129 | 0.00 % | not measured (local) | 1 process | $0 |
+| smoke (local) | 100 | 1 + 23 | 1.3 | 1 / 3 / 5 | 3 | 531 / 120 | 0.00 % | not measured (local) | 1 process | $0 |
 | 1k | 1,000 | 2 + 167 planned | | | | | | | | |
 | 5k | 5,000 | 5 + 833 planned | | | | | | | | |
 | 10k | 10,000 | 10 + 1,667 planned | | | | | | | | |

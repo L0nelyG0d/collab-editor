@@ -335,11 +335,11 @@ On 2026-12-13, locally, no cloud resource involved:
   `docker compose config` accepts `compose.local.yml`.
 - `run.sh smoke http://localhost:18175` with the default smoke parameters
   (100 users, 20 concurrent protocol VUs, 1 browser VU, 5 minutes) through
-  `grafana/k6:2.4.0-with-browser`: every threshold passed, 0 failed requests,
-  0 socket errors, 48 sessions, 2,231 acknowledged UPDATEs, API p95 2.5 ms,
-  `ws_ack_ms` p95 3 ms, LCP p95 537 ms, FCP p95 129 ms,
-  `collab_visible_ms` p95 56 ms, 0 UI errors, and no 429 or 5xx in the
-  server log.
+  `grafana/k6:2.4.0-with-browser`: exit code 0, every threshold passed,
+  0 failed requests, 0 of 61 sockets with errors, 44 protocol sessions and 5
+  browser iterations, 1,994 acknowledged UPDATEs, API p95 2.6 ms, `ws_ack_ms`
+  p95 3 ms, LCP p95 531 ms, FCP p95 120 ms, `collab_visible_ms` p95 58 ms,
+  0 UI errors, and no 429 or 5xx in the server log over all local runs.
 - A 50-VU protocol run (`ARRIVAL_RATE=50 SESSION=60s BROWSER_VUS=0`) passed
   too; it gave the per-VU sizing in "Load generators".
 - The safety switch: `TIER=5k` without `CONFIRM_COST=yes` and
