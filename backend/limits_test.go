@@ -23,8 +23,9 @@ func TestLimitsFromEnv(t *testing.T) {
 		want    limits
 		wantErr bool
 	}{
-		{"defaults", nil, limits{100, 50, 200 << 20}, false},
-		{"all set", map[string]string{"MAX_DOCUMENTS_PER_USER": "7", "MAX_VERSIONS_PER_DOCUMENT": "8", "MAX_STORAGE_MB_PER_USER": "9"}, limits{7, 8, 9 << 20}, false},
+		{"defaults", nil, limits{100, 50, 200 << 20, 1000}, false},
+		{"all set", map[string]string{"MAX_DOCUMENTS_PER_USER": "7", "MAX_VERSIONS_PER_DOCUMENT": "8", "MAX_STORAGE_MB_PER_USER": "9", "MAX_MEMBERSHIPS_PER_USER": "10"}, limits{7, 8, 9 << 20, 10}, false},
+		{"memberships zero", map[string]string{"MAX_MEMBERSHIPS_PER_USER": "0"}, limits{}, true},
 		{"zero", map[string]string{"MAX_DOCUMENTS_PER_USER": "0"}, limits{}, true},
 		{"negative", map[string]string{"MAX_STORAGE_MB_PER_USER": "-1"}, limits{}, true},
 		{"not a number", map[string]string{"MAX_VERSIONS_PER_DOCUMENT": "many"}, limits{}, true},
@@ -683,4 +684,52 @@ func TestStorageLimitCompactionAfterNewRows(t *testing.T) {
 	if d := loadStored(t, s.id); d.snapshotSeq != 0 {
 		t.Fatalf("a snapshot that passes the limit was stored: snapshot_seq %d, %d bytes", d.snapshotSeq, len(d.snapshot))
 	}
+}
+
+// #207: a user is a member of at most MembershipsPerUser documents, however
+// they would become one (share, approved request, transfer); a role change
+// at the limit still passes, and leaving a document makes room.
+func TestMembershipLimit(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.Limits.MembershipsPerUser = 2
+	owner, ou := env.registered()
+	member, mu := env.registered()
+	var ids []string
+	for _, title := range []string{"A", "B", "C"} {
+		ids = append(ids, owner.createDoc(title)["id"].(string))
+	}
+	share := func(id, role string) response {
+		return owner.do("PUT", "/api/documents/"+id+"/members/"+mu.Username, map[string]string{"role": role})
+	}
+	for _, id := range ids[:2] {
+		if r := share(id, "viewer"); r.Code != 200 {
+			t.Fatalf("share = %d %s", r.Code, r.Raw)
+		}
+	}
+	expectLimit(t, share(ids[2], "viewer"), "already a member of 2 documents")
+	if r := share(ids[0], "editor"); r.Code != 200 || r.Body["role"] != "editor" {
+		t.Fatalf("role change at the limit = %d %s", r.Code, r.Raw)
+	}
+
+	// An approval past the limit fails and leaves the request pending.
+	requests := "/api/documents/" + ids[2] + "/access-requests"
+	member.expect("POST", requests, nil, 202)
+	expectLimit(t, owner.do("POST", requests+"/"+mu.Username+"/approve", map[string]string{"role": "viewer"}), "already a member of 2 documents")
+	if r := owner.do("GET", requests, nil); len(r.Body["requests"].([]any)) != 1 {
+		t.Fatalf("request after a refused approval: %s", r.Raw)
+	}
+	member.expect("DELETE", "/api/documents/"+ids[1]+"/members/"+mu.Username, nil, 204)
+	owner.expect("POST", requests+"/"+mu.Username+"/approve", map[string]string{"role": "viewer"}, 200)
+
+	// A transfer keeps the old owner as an editor, so it must fit their limit.
+	own := member.createDoc("Mine")["id"].(string)
+	member.expect("PUT", "/api/documents/"+own+"/members/"+ou.Username, map[string]string{"role": "editor"}, 200)
+	transfer := map[string]string{"username": ou.Username}
+	expectLimit(t, member.do("POST", "/api/documents/"+own+"/transfer", transfer), "you are already a member of 2 documents")
+	if r := member.do("GET", "/api/documents/"+own, nil); r.Body["role"] != "owner" {
+		t.Fatalf("refused transfer changed the owner: %s", r.Raw)
+	}
+	member.expect("DELETE", "/api/documents/"+ids[0]+"/members/"+mu.Username, nil, 204)
+	member.expectBody("POST", "/api/documents/"+own+"/transfer", transfer, 200, map[string]any{"owner": ou.Username})
 }

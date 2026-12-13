@@ -139,11 +139,24 @@ func (s *Server) decodeListCursor(raw string, lq listQuery) (listCursor, error) 
 // index-friendly tie-break in the same order as before paging.
 var listSelect = `SELECT ` + docColumns + `, d.id`
 
-// listSQL builds the page query. The documents view is a UNION ALL of the
+// pageColumns are the columns of a documents page before the owner's name is
+// joined: id, title, owner_id, role, link_role, via_link, member role,
+// created_at, updated_at, trashed_at (role and via link as in docColumns).
+// Columns 9, 8 and 1 are the sort key.
+const pageColumns = `id, title, owner_id, role, link_role, via_link, member_role, created_at, updated_at, trashed_at`
+
+// listSQL builds the page query. The trash is the owner's own documents
+// (documents_owner_id_idx). The documents view is a UNION ALL of the
 // caller's own documents (documents_owner_id_idx) and their memberships
-// (doc_members_user_id_idx), so neither branch scans documents; an OR across
-// a LEFT JOIN could use neither index. The trash is the owner's branch only.
-// Columns 9, 8, 10 and 11 are updated_at, created_at, trashed_at and the id.
+// (doc_members_user_id_idx); an OR across a LEFT JOIN could use neither
+// index. The members branch looks each document up by its primary key in a
+// LATERAL subquery that OFFSET 0 keeps from being flattened, so its plan is
+// that index walk whatever the statistics say; joined normally, it turned
+// into a sequential scan of documents from about 2,000 memberships (#207).
+// It reads every membership of the caller on every page, because the sort
+// key lives on documents (plan.md: no index on updated_at), so its cost
+// grows with the caller's memberships, which limits.go bounds. The owner's
+// name is joined after LIMIT, for the rows of the page only.
 func listSQL(lq listQuery) (string, []any) {
 	args := []any{lq.userID, lq.userID}
 	var filter string
@@ -173,14 +186,26 @@ func listSQL(lq listQuery) (string, []any) {
 			WHERE d.owner_id = $1 AND d.trashed_at IS NOT NULL` + filter + `
 			ORDER BY d.trashed_at DESC, d.id` + limit, args
 	}
-	return listSelect + ` ` + docFrom + `
+	return `SELECT p.id::text, p.title, u.username, p.role, p.link_role, p.via_link, p.member_role,
+			p.created_at, p.updated_at, p.trashed_at, p.id
+		FROM (
+			SELECT d.id, d.title, d.owner_id, 'owner' AS role, d.link_role, false AS via_link, '' AS member_role,
+				d.created_at, d.updated_at, d.trashed_at
+			FROM documents d
 			WHERE d.owner_id = $1 AND d.trashed_at IS NULL` + filter + `
-		UNION ALL
-		` + listSelect + ` FROM doc_members m
-			JOIN documents d ON d.id = m.doc_id
-			JOIN users u ON u.id = d.owner_id
-			WHERE m.user_id = $1 AND d.owner_id <> $1 AND d.trashed_at IS NULL` + filter + `
-		ORDER BY 9 DESC, 8 DESC, 11` + limit, args
+			UNION ALL
+			SELECT d.id, d.title, d.owner_id, ` + roleSQL("$2") + `, d.link_role, ` + viaLinkSQL("$2") + `, m.role,
+				d.created_at, d.updated_at, d.trashed_at
+			FROM doc_members m CROSS JOIN LATERAL (
+				SELECT d.id, d.title, d.owner_id, d.link_role, d.created_at, d.updated_at, d.trashed_at
+				FROM documents d
+				WHERE d.id = m.doc_id AND d.owner_id <> $1 AND d.trashed_at IS NULL` + filter + `
+				OFFSET 0) d
+			WHERE m.user_id = $1
+			ORDER BY 9 DESC, 8 DESC, 1` + limit + `
+		) p (` + pageColumns + `)
+		JOIN users u ON u.id = p.owner_id
+		ORDER BY p.updated_at DESC, p.created_at DESC, p.id`, args
 }
 
 // listDocuments handles GET /api/documents: one page of the documents the

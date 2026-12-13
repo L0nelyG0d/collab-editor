@@ -8,7 +8,8 @@
 //	APP_ENV       "development" drops the Secure attribute of the session
 //	              cookie (plain-HTTP localhost); any other value keeps it
 //	MAX_DOCUMENTS_PER_USER, MAX_VERSIONS_PER_DOCUMENT,
-//	MAX_STORAGE_MB_PER_USER  storage limits (defaults in limits.go)
+//	MAX_STORAGE_MB_PER_USER, MAX_MEMBERSHIPS_PER_USER  storage and
+//	              membership limits (defaults in limits.go)
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
 //	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front

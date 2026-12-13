@@ -456,6 +456,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "The user is already a member of the most documents allowed; the message says so"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
       "requestBody":
         "required": true
         "content":
@@ -732,6 +738,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "The user is already a member of the most documents allowed; the message says so"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
       "requestBody":
         "required": true
         "content":
@@ -827,7 +839,7 @@
               "schema":
                 "$ref": "#/components/schemas/Error"
         "422":
-          "description": "A storage limit is reached; the message says which"
+          "description": "A storage limit of the new owner, or the membership limit of the old owner (who stays as an editor), is reached; the message says which"
           "content":
             "application/json":
               "schema":

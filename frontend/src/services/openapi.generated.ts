@@ -1003,6 +1003,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description The user is already a member of the most documents allowed; the message says so */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     removeMember: {
@@ -1369,6 +1378,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description The user is already a member of the most documents allowed; the message says so */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     denyAccessRequest: {
@@ -1481,7 +1499,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description A storage limit is reached; the message says which */
+            /** @description A storage limit of the new owner, or the membership limit of the old owner (who stays as an editor), is reached; the message says which */
             422: {
                 headers: {
                     [name: string]: unknown;
