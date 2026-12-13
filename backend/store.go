@@ -24,8 +24,8 @@ var schemaSQL string
 // pods starting together, or the migrate job and a pod).
 const schemaLockID = 7_243_001
 
-// schemaLockTimeout bounds each wait of a schema apply for a table lock
-// (#205). An ALTER TABLE that waits for ACCESS EXCLUSIVE holds every later
+// schemaLockTimeout bounds all the waits of one schema apply attempt for
+// table locks together (#205, #215; see lockSchemaTables). An ALTER TABLE that waits for ACCESS EXCLUSIVE holds every later
 // read and write of that table in a queue behind it, so the apply gives up
 // after this long, rolls back and tries again after schemaRetryBackoff
 // (doubling up to schemaRetryMaxBackoff) until its context ends: 30 s for a
@@ -150,13 +150,13 @@ func ensureSchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string) (bool, e
 }
 
 // applySchemaSQL runs applySchemaOnce until it does not fail on a busy table
-// (55P03, lock_not_available) or ctx ends, so a schema change never keeps the
+// (55P03, lock_not_available) or a deadlock (40P01, #215) or ctx ends, so a schema change never keeps the
 // readers of a table waiting longer than schemaLockTimeout at a time.
 func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force bool) (bool, error) {
 	backoff := schemaRetryBackoff
 	for attempt := 1; ; attempt++ {
 		applied, err := applySchemaOnce(ctx, db, sql, force)
-		if !hasSQLState(err, "55P03") {
+		if !isLockConflict(err) {
 			return applied, err
 		}
 		slog.Warn("schema: a table is busy; retrying",
@@ -214,6 +214,9 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 			return false, tx.Commit(ctx)
 		}
 	}
+	if err := lockSchemaTables(ctx, tx); err != nil {
+		return false, err
+	}
 	// Without arguments pgx uses the simple protocol, which accepts several
 	// statements in one string.
 	if _, err := tx.Exec(ctx, sql); err != nil {
@@ -228,6 +231,54 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 		return false, fmt.Errorf("apply schema: %w", err)
 	}
 	return true, nil
+}
+
+// lockSchemaTables takes ACCESS EXCLUSIVE on every existing table of the
+// schema, except schema_version, in name order before schema.sql runs, so the
+// file's statements wait for no lock (#215). All the waits together are
+// bounded by schemaLockTimeout: before each table the lock_timeout is set to
+// what is left of it, and NOWAIT is used once nothing is left. A failed
+// attempt rolls back and releases everything, so reads and writes of a table
+// never queue behind the apply for longer than schemaLockTimeout in total
+// (plus the run time of the DDL itself). The fixed order avoids deadlocks
+// between appliers; one with a request is retried (40P01).
+func lockSchemaTables(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT quote_ident(relname) FROM pg_class
+		WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND relkind IN ('r', 'p')
+		AND relname <> 'schema_version' ORDER BY relname`)
+	if err != nil {
+		return fmt.Errorf("apply schema: list tables: %w", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("apply schema: list tables: %w", err)
+	}
+	deadline := time.Now().Add(schemaLockTimeout)
+	for _, table := range tables {
+		stmt := "LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE"
+		if left := time.Until(deadline); left >= time.Millisecond {
+			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", left.Milliseconds())); err != nil {
+				return fmt.Errorf("apply schema: lock_timeout: %w", err)
+			}
+		} else {
+			stmt += " NOWAIT"
+		}
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("apply schema: lock %s: %w", table, err)
+		}
+	}
+	// Tables the file creates are new and locked by nobody else; keep a
+	// bound on anything else it touches.
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", schemaLockTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("apply schema: lock_timeout: %w", err)
+	}
+	return nil
+}
+
+// isLockConflict reports a busy table (55P03) or a deadlock (40P01): both end
+// the attempt with nothing applied and are worth another try.
+func isLockConflict(err error) bool {
+	return hasSQLState(err, "55P03") || hasSQLState(err, "40P01")
 }
 
 func isUniqueViolation(err error) bool { return hasSQLState(err, "23505") }

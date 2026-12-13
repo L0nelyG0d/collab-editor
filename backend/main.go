@@ -120,7 +120,7 @@ func healthcheck(url string) error {
 
 // migrateTimeout bounds the migrate command, which may wait for the advisory
 // lock and retries a schema change while its tables are busy; each wait for a
-// table lock is at most schemaLockTimeout, so readers are never queued longer
+// table locks are at most schemaLockTimeout together (#215), so readers are never queued longer
 // (#205). It exits non-zero if the tables stay busy for the whole budget.
 const migrateTimeout = 5 * time.Minute
 
