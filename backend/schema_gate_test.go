@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -523,5 +524,140 @@ func TestSchemaApplyGivesUpWhileTablesStayBusy(t *testing.T) {
 	var version int
 	if err := pool.QueryRow(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != 1 {
 		t.Fatalf("recorded version %d (%v), want 1 after the failed apply", version, err)
+	}
+}
+
+// The schema apply must not keep the reads and writes of documents queued for
+// longer than schemaLockTimeout in total (#215). Before the fix it kept every
+// lock it had taken while it waited for the next table, so with open
+// transactions on several tables, each ending just under the lock timeout,
+// the waits added up within one attempt.
+func TestSchemaApplyBoundsTheTotalWaitOfDocuments(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=20") // holders, probes and the apply
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+
+	// Open transactions on several tables, as under load; each ends 1.7 s
+	// after a session starts waiting for its table.
+	holders := []struct{ table, mode string }{
+		{"documents", "ACCESS SHARE"},
+		{"doc_members", "ROW EXCLUSIVE"},
+		{"doc_versions", "ROW EXCLUSIVE"},
+		{"doc_updates", "ACCESS SHARE"},
+	}
+	var released sync.WaitGroup
+	defer released.Wait()
+	for _, h := range holders {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+h.table+" IN "+h.mode+" MODE"); err != nil {
+			tx.Rollback(ctx) //nolint:errcheck // failing anyway
+			t.Fatal(err)
+		}
+		released.Add(1)
+		go func(table string) {
+			defer released.Done()
+			for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+				var waiting bool
+				if pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+					WHERE locktype = 'relation' AND relation = $1::regclass AND NOT granted)`, table).Scan(&waiting) != nil || waiting {
+					break
+				}
+			}
+			time.Sleep(1700 * time.Millisecond)
+			tx.Rollback(ctx) //nolint:errcheck // ends the open transaction
+		}(h.table)
+	}
+
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+		if err == nil && !applied {
+			err = fmt.Errorf("not applied")
+		}
+		done <- err
+	}()
+
+	// A reader and a writer of documents, as every request makes, keep
+	// probing until the apply ends.
+	probe := func(sql string) <-chan time.Duration {
+		out := make(chan time.Duration, 1)
+		go func() {
+			var worst time.Duration
+			for applyCtx.Err() == nil {
+				start := time.Now()
+				pctx, stop := context.WithTimeout(ctx, 20*time.Second)
+				_, err := pool.Exec(pctx, sql)
+				stop()
+				worst = max(worst, time.Since(start))
+				if err != nil {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			out <- worst
+		}()
+		return out
+	}
+	reads := probe("SELECT count(*) FROM documents")
+	writes := probe("UPDATE documents SET title = title")
+
+	if err := <-done; err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	cancel()
+	limit := schemaLockTimeout + 500*time.Millisecond
+	if w := <-reads; w > limit {
+		t.Errorf("a read of documents waited %.1f s behind the schema apply, want at most %s", w.Seconds(), limit)
+	}
+	if w := <-writes; w > limit {
+		t.Errorf("a write of documents waited %.1f s behind the schema apply, want at most %s", w.Seconds(), limit)
+	}
+}
+
+// A deadlock between the schema apply and a request is retried like a busy
+// table, so a start or "server migrate" does not fail at once (#215).
+func TestSchemaApplyRetriesAfterADeadlock(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t))
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // ended below
+	if _, err := tx.Exec(ctx, "SELECT count(*) FROM doc_members"); err != nil {
+		t.Fatal(err)
+	}
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	type result struct {
+		applied bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+		done <- result{applied, err}
+	}()
+	waitForLockRequest(t, pool, "doc_members")
+	// The request now reads documents, and ends whatever happened to it.
+	rctx, stop := context.WithTimeout(ctx, 5*time.Second)
+	tx.Exec(rctx, "SELECT count(*) FROM documents") //nolint:errcheck // may be the deadlock victim
+	stop()
+	tx.Rollback(ctx) //nolint:errcheck // ends the request
+	r := <-done
+	if r.err != nil || !r.applied {
+		t.Fatalf("apply after a deadlock with a request: applied %t, %v; want applied", r.applied, r.err)
 	}
 }
