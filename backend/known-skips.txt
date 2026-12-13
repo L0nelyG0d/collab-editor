@@ -28,6 +28,7 @@ TestListDocumentsPaging
 TestListDocumentsPagingSearchAndTrash
 TestListDocumentsPagingRejects
 TestListDocumentsPagingEditBetweenPages
+TestListDocumentsPlanStaysIndexed
 TestGetDocumentPermissions
 TestRenameDocument
 TestDeleteDocument

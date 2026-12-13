@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -295,4 +296,70 @@ func TestListDocumentsPagingEditBetweenPages(t *testing.T) {
 	if top[0] != ahead || top[1] != shown {
 		t.Errorf("fresh first page = %v, want the edited %s, %s", top, ahead, shown)
 	}
+}
+
+// #207: the members branch of the list query stays an index walk (the
+// caller's memberships, then each document by its primary key) for a caller
+// with thousands of memberships, on every kind of page. The query used to
+// join all memberships to documents and switch to a sequential scan of
+// documents from about 2,000 memberships on.
+func TestListDocumentsPlanStaysIndexed(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	_, owner := env.registered()
+	me, u := env.registered()
+	ctx := context.Background()
+	db := testDB(t)
+	// Inserted directly, past the membership limit: users who had more before
+	// the limit keep them.
+	if _, err := db.Exec(ctx, `WITH d AS (
+			INSERT INTO documents (owner_id, title, updated_at)
+			SELECT $1, 'Shared ' || g, now() - g * interval '1 second' FROM generate_series(1, 3000) g
+			RETURNING id)
+		INSERT INTO doc_members (doc_id, user_id, role) SELECT id, $2, 'viewer' FROM d`, owner.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	seedDocs(t, u.ID, "Mine", 3, time.Now())
+	if _, err := db.Exec(ctx, "ANALYZE documents, doc_members, users"); err != nil {
+		t.Fatal(err)
+	}
+	ids, raw := pageIDs(t, me.do("GET", "/api/documents", nil))
+	if len(ids) != defaultListLimit || raw == "" {
+		t.Fatalf("first page has %d documents, next_cursor %q", len(ids), raw)
+	}
+	first := listQuery{userID: u.ID, limit: defaultListLimit}
+	after, err := env.srv.decodeListCursor(raw, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	search := listQuery{userID: u.ID, limit: defaultListLimit, q: "Shared 2"}
+	next := first
+	next.after = &after
+	for name, lq := range map[string]listQuery{"first page": first, "cursor page": next, "search": search} {
+		sql, args := listSQL(lq)
+		var plan []byte
+		if err := db.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+sql, args...).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		var nodes []map[string]any
+		if err := json.Unmarshal(plan, &nodes); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range planNodes(nodes[0]["Plan"].(map[string]any)) {
+			if n["Node Type"] == "Seq Scan" && n["Relation Name"] == "documents" {
+				t.Errorf("%s: the plan scans documents sequentially:\n%s", name, plan)
+				break
+			}
+		}
+	}
+}
+
+// planNodes flattens an EXPLAIN (FORMAT JSON) plan node and its children.
+func planNodes(n map[string]any) []map[string]any {
+	out := []map[string]any{n}
+	children, _ := n["Plans"].([]any)
+	for _, c := range children {
+		out = append(out, planNodes(c.(map[string]any))...)
+	}
+	return out
 }
