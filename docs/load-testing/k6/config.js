@@ -1,0 +1,274 @@
+// Tiers, parameters, Little's Law and the safety switch of the load test.
+// No k6 import: k6 loads it with __ENV, and Node (plan.mjs, the unit tests)
+// with process.env, so the plan printed before a run is the plan k6 runs.
+
+/** Persona order, also the order of the user-index interleaving in main.js. */
+export const PERSONAS = ['reader', 'editor', 'power', 'heavy']
+
+export const DEFAULT_WEIGHTS = { reader: 60, editor: 25, power: 10, heavy: 5 }
+
+// Tiers: `users` active users in the peak window. A real tier assumes each
+// user opens one session of SESSION in a peak window of PEAK_WINDOW, so
+// concurrent sessions = users * SESSION / PEAK_WINDOW (Little's Law: L = λW).
+const REAL = { session: '10m', peakWindow: '60m', rampUp: '10m', hold: '20m' }
+export const TIERS = {
+  // 20 concurrent users on a laptop: 100 users, 2-minute sessions, 10-minute window.
+  smoke: { users: 100, session: '2m', peakWindow: '10m', rampUp: '1m', hold: '4m', browserVUs: 1 },
+  '1k': { ...REAL, users: 1_000, browserVUs: 2 },
+  '5k': { ...REAL, users: 5_000, browserVUs: 5 },
+  '10k': { ...REAL, users: 10_000, browserVUs: 10 },
+  '25k': { ...REAL, users: 25_000, browserVUs: 20 },
+  '50k': { ...REAL, users: 50_000, browserVUs: 30 },
+  '75k': { ...REAL, users: 75_000, browserVUs: 40 },
+  '100k': { ...REAL, users: 100_000, browserVUs: 50 },
+}
+export const TIER_NAMES = Object.keys(TIERS)
+
+/** The largest tier that runs without CONFIRM_COST=yes. */
+export const FREE_TIER = '1k'
+
+// Behaviour of the personas (seconds unless noted). main.js runs exactly
+// these; estimate() turns the same numbers into requests per minute.
+export const BEHAVIOUR = {
+  think: [3, 10], // between page actions
+  readDwell: [60, 180], // a reader stays in one document
+  burstChars: [20, 60], // an editor types this many keystrokes in a row
+  editPause: [10, 40], // then pauses
+  newParagraph: 0.3, // chance a burst starts a new paragraph
+  sharedDocShare: 0.5, // chance an editor works in a shared seed document
+  powerThink: [2, 6], // between searches
+  powerOpen: 1 / 3, // chance a search opens a result (document, members, versions)
+  powerTrash: 1 / 6, // chance a search also looks at the trash
+  awarenessEvery: 15, // presence heartbeat, as y-protocols renews it
+}
+
+const DEFAULT_THRESHOLDS = {
+  ERROR_RATE_MAX: 0.01, // http_req_failed and ws_errors
+  P95_MS: 500, // API requests, password hashing excluded
+  P99_MS: 1500,
+  AUTH_P95_MS: 2000, // register and login (bcrypt)
+  WS_JOIN_P95_MS: 1000, // socket open to SYNC_DONE
+  WS_ACK_P95_MS: 300, // UPDATE to ACK (one committed transaction)
+  LCP_P95_MS: 2500, // Core Web Vitals "good"
+  FCP_P95_MS: 1800,
+  UI_ERROR_RATE_MAX: 0.01, // browser iterations with a failed step or console error
+  COLLAB_P95_MS: 2000, // a collaborator's edit visible in the browser
+  CHECKS_MIN: 0.99,
+}
+
+/** Seconds of a k6-style duration: "90s", "10m", "1h30m", or a bare number of seconds. */
+export function seconds(value) {
+  const s = String(value).trim()
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s)
+  const re = /(\d+(?:\.\d+)?)(h|ms|m|s)/gy
+  let total = 0
+  let end = 0
+  for (let m = re.exec(s); m; m = re.exec(s)) {
+    total += Number(m[1]) * { h: 3600, m: 60, s: 1, ms: 0.001 }[m[2]]
+    end = re.lastIndex
+  }
+  if (end === 0 || end !== s.length) throw new Error(`not a duration: "${value}" (use 90s, 10m or 1h30m)`)
+  return total
+}
+
+/** "reader=60,editor=25,power=10,heavy=5" -> fractions that sum to 1. */
+export function parseWeights(value) {
+  const w = { reader: 0, editor: 0, power: 0, heavy: 0 }
+  if (!value) Object.assign(w, DEFAULT_WEIGHTS)
+  else {
+    for (const part of value.split(',')) {
+      const [name, num] = part.split('=').map((x) => x.trim())
+      if (!PERSONAS.includes(name)) throw new Error(`PERSONAS: unknown persona "${name}" (use ${PERSONAS.join(', ')})`)
+      const n = Number(num)
+      if (!Number.isFinite(n) || n < 0) throw new Error(`PERSONAS: weight of ${name} must be a number >= 0`)
+      w[name] = n
+    }
+  }
+  const sum = PERSONAS.reduce((a, p) => a + w[p], 0)
+  if (sum <= 0) throw new Error('PERSONAS: at least one weight must be above 0')
+  for (const p of PERSONAS) w[p] /= sum
+  return w
+}
+
+const LOCAL_NAMES = /^(localhost|host\.docker\.internal|\[::1\]|::1|[a-z0-9-]+)$/i
+
+/**
+ * True for a URL that cannot be the production site: localhost, loopback, a
+ * single-label name (a compose service such as "app") or a Docker/home
+ * private range (172.16.0.0/12, 192.168.0.0/16). Everything else counts as
+ * production: the project has one cloud environment, and it is production.
+ */
+export function isLocalURL(url) {
+  const m = /^(https?|wss?):\/\/([^/:?#]+|\[[^\]]+\])(:\d+)?(\/|$|\?)/i.exec(url)
+  if (!m) throw new Error(`BASE_URL must look like http://host[:port]: "${url}"`)
+  const host = m[2].toLowerCase()
+  if (host.endsWith('.localhost') || LOCAL_NAMES.test(host)) return true
+  const ip = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)
+  if (!ip) return false
+  const [a, b] = [Number(ip[1]), Number(ip[2])]
+  return a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
+function num(env, name, fallback, { min = 0, integer = false } = {}) {
+  const v = env[name]
+  if (v === undefined || v === '') return fallback
+  const n = Number(v)
+  if (!Number.isFinite(n) || n < min || (integer && !Number.isInteger(n))) {
+    throw new Error(`${name} must be ${integer ? 'a whole number' : 'a number'} >= ${min}, got "${v}"`)
+  }
+  return n
+}
+
+/**
+ * The plan of a run: tier defaults, then env overrides, then Little's Law.
+ * Throws on a bad value or when the safety switch refuses the run.
+ */
+export function loadConfig(env) {
+  const tierName = String(env.TIER || 'smoke').toLowerCase()
+  const tier = TIERS[tierName]
+  if (!tier) throw new Error(`TIER must be one of ${TIER_NAMES.join(', ')}, got "${env.TIER}"`)
+
+  const baseURL = String(env.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '')
+  const users = num(env, 'USERS', tier.users, { min: 1, integer: true })
+  const sessionS = seconds(env.SESSION || tier.session)
+  const windowS = seconds(env.PEAK_WINDOW || tier.peakWindow)
+  const rampUpS = seconds(env.RAMP_UP || tier.rampUp)
+  const holdS = seconds(env.HOLD || tier.hold)
+  if (sessionS <= 0 || windowS <= 0 || holdS <= 0) throw new Error('SESSION, PEAK_WINDOW and HOLD must be above 0')
+  // Arrival rate λ in sessions per minute: users / window unless set.
+  const arrivalPerMin = num(env, 'ARRIVAL_RATE', (users / windowS) * 60, { min: 0 })
+  const concurrent = (arrivalPerMin / 60) * sessionS // L = λW
+  // SCENARIOS splits a run over several load generators: protocol VUs on
+  // some, browsers on others (README.md, "Running on AWS").
+  const scenarios = String(env.SCENARIOS || 'all').toLowerCase()
+  if (!['all', 'protocol', 'browser'].includes(scenarios)) throw new Error(`SCENARIOS must be all, protocol or browser, got "${env.SCENARIOS}"`)
+  const browserVUs = scenarios === 'protocol' ? 0 : num(env, 'BROWSER_VUS', tier.browserVUs, { min: 0, integer: true })
+  const weights = parseWeights(env.PERSONAS)
+
+  const personas = {}
+  for (const p of PERSONAS) {
+    const vus = scenarios === 'browser' ? 0 : concurrent * weights[p]
+    personas[p] = {
+      weight: weights[p],
+      // k6 arrival rates are whole numbers: sessions per hour keeps the
+      // precision of small tiers (smoke heavy users: 3 an hour).
+      perHour: vus === 0 ? 0 : Math.round(arrivalPerMin * 60 * weights[p]),
+      vus,
+      preAllocatedVUs: Math.ceil(vus * 1.1) + 1,
+      maxVUs: Math.ceil(vus * 1.5) + 5,
+    }
+  }
+
+  const seedDocs = num(env, 'SEED_DOCS', Math.min(2000, Math.max(5, Math.ceil(concurrent / 50))), { min: 1, integer: true })
+  const thresholds = {}
+  for (const [k, v] of Object.entries(DEFAULT_THRESHOLDS)) thresholds[k] = num(env, k, v)
+
+  const cfg = {
+    tier: tierName,
+    baseURL,
+    wsURL: baseURL.replace(/^http/i, 'ws'),
+    users,
+    sessionS,
+    windowS,
+    rampUpS,
+    holdS,
+    arrivalPerMin,
+    concurrent,
+    browserVUs,
+    scenarios,
+    personas,
+    seedDocs,
+    seedParagraphs: num(env, 'SEED_PARAGRAPHS', 12, { min: 0, integer: true }),
+    typingCPM: num(env, 'TYPING_CPM', 200, { min: 1 }),
+    thinkScale: num(env, 'THINK_SCALE', 1, { min: 0 }),
+    runID: env.RUN_ID ? String(env.RUN_ID) : '',
+    spoofClientIP: env.CLIENT_IP_SPOOF !== '0',
+    password: env.LOADTEST_PASSWORD || 'load-test-password-1',
+    thresholds,
+  }
+  if (cfg.runID && !/^[a-z0-9]{1,12}$/.test(cfg.runID)) throw new Error('RUN_ID must be 1 to 12 characters a-z, 0-9')
+  checkSafety(env, cfg)
+  return cfg
+}
+
+/** The plan of the free tier with the same overrides, the bar for CONFIRM_COST. */
+function freeTierLimit() {
+  const t = TIERS[FREE_TIER]
+  return { users: t.users, concurrent: (t.users * seconds(t.session)) / seconds(t.peakWindow), browserVUs: t.browserVUs }
+}
+
+/**
+ * The safety switch. Above the 1K tier (more users, concurrent sessions or
+ * browsers than tier 1k) a run needs CONFIRM_COST=yes; a URL that is not
+ * local (isLocalURL) needs ALLOW_PROD=yes.
+ */
+export function checkSafety(env, cfg) {
+  const free = freeTierLimit()
+  const over = []
+  if (cfg.users > free.users) over.push(`${cfg.users} users`)
+  if (cfg.concurrent > free.concurrent + 1e-9) over.push(`${Math.ceil(cfg.concurrent)} concurrent sessions`)
+  if (cfg.browserVUs > free.browserVUs) over.push(`${cfg.browserVUs} browsers`)
+  if (over.length > 0 && env.CONFIRM_COST !== 'yes') {
+    throw new Error(
+      `refusing to run above the ${FREE_TIER} tier (${over.join(', ')}) without CONFIRM_COST=yes: ` +
+        'such a run needs a paid load generator and scales the target; see docs/load-testing/README.md, "Cost"',
+    )
+  }
+  if (!isLocalURL(cfg.baseURL) && env.ALLOW_PROD !== 'yes') {
+    throw new Error(
+      `refusing to load ${cfg.baseURL} without ALLOW_PROD=yes: only localhost, loopback, compose service names ` +
+        'and Docker private ranges count as local, and the only cloud environment is production',
+    )
+  }
+}
+
+const avg = ([a, b]) => (a + b) / 2
+
+/**
+ * Expected traffic per concurrent VU of each persona, from BEHAVIOUR and the
+ * session length: HTTP requests per minute and sync UPDATE frames per minute.
+ * An estimate for sizing (README tables); the run measures the real values.
+ */
+export function estimate(cfg) {
+  const B = BEHAVIOUR
+  const s = cfg.thinkScale
+  const think = avg(B.think) * s
+  const sessionMin = cfg.sessionS / 60
+  const sign = 4 // register or login, me, list, logout
+  const keystroke = 60 / cfg.typingCPM
+  const burst = avg(B.burstChars)
+  const burstS = burst * keystroke
+
+  // reader: per visit GET document + socket, dwell, back to the list.
+  const visitS = avg(B.readDwell) * s + think
+  const visits = cfg.sessionS / visitS
+  const reader = { http: (sign + visits * 2) / sessionMin, updates: 0, joins: visits / sessionMin }
+
+  // editor: one document per session, typing bursts and pauses.
+  const editCycleS = burstS + avg(B.editPause) * s
+  const editor = { http: (sign + 1.5) / sessionMin, updates: (60 / editCycleS) * burst, joins: 1 / sessionMin }
+
+  // power: a search, sometimes a result (3 requests) or the trash.
+  const pThink = avg(B.powerThink) * s
+  const powerCycleS = pThink * (1 + B.powerOpen)
+  const powerReqs = 1 + B.powerOpen * 3 + B.powerTrash
+  const power = { http: (60 / powerCycleS) * powerReqs, updates: 0, joins: 0 }
+
+  // heavy: a typing burst, then version save/list/get/restore, link and
+  // member sharing (5 requests), duplicate and delete the copy (3), with a
+  // think between the four groups. The restore is one UPDATE.
+  const heavyCycleS = burstS + 4 * think
+  const heavy = { http: (60 / heavyCycleS) * 11, updates: (60 / heavyCycleS) * (burst + 1), joins: 1 / sessionMin }
+
+  const per = { reader, editor, power, heavy }
+  let httpPerS = 0
+  let updatesPerS = 0
+  let joinsPerS = 0
+  for (const p of PERSONAS) {
+    const vus = cfg.personas[p].vus
+    httpPerS += (vus * per[p].http) / 60
+    updatesPerS += (vus * per[p].updates) / 60
+    joinsPerS += (vus * per[p].joins) / 60
+  }
+  return { per, httpPerS, updatesPerS, joinsPerS }
+}
