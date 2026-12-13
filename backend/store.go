@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,6 +23,18 @@ var schemaSQL string
 // schemaLockID serialises concurrent schema application (for example several
 // pods starting together, or the migrate job and a pod).
 const schemaLockID = 7_243_001
+
+// schemaLockTimeout bounds each wait of a schema apply for a table lock
+// (#205). An ALTER TABLE that waits for ACCESS EXCLUSIVE holds every later
+// read and write of that table in a queue behind it, so the apply gives up
+// after this long, rolls back and tries again after schemaRetryBackoff
+// (doubling up to schemaRetryMaxBackoff) until its context ends: 30 s for a
+// server start, migrateTimeout for "server migrate".
+const (
+	schemaLockTimeout     = 2 * time.Second
+	schemaRetryBackoff    = time.Second
+	schemaRetryMaxBackoff = 8 * time.Second
+)
 
 // schemaVersionDDL creates the table that records the version and hash of the
 // schema.sql last applied. It holds one row: every write uses id = true.
@@ -136,6 +149,28 @@ func ensureSchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string) (bool, e
 	return applySchemaSQL(ctx, db, sql, false)
 }
 
+// applySchemaSQL runs applySchemaOnce until it does not fail on a busy table
+// (55P03, lock_not_available) or ctx ends, so a schema change never keeps the
+// readers of a table waiting longer than schemaLockTimeout at a time.
+func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force bool) (bool, error) {
+	backoff := schemaRetryBackoff
+	for attempt := 1; ; attempt++ {
+		applied, err := applySchemaOnce(ctx, db, sql, force)
+		if !hasSQLState(err, "55P03") {
+			return applied, err
+		}
+		slog.Warn("schema: a table is busy; retrying",
+			slog.Int("attempt", attempt), slog.Duration("backoff", backoff), slog.Any("error", err))
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("apply schema: gave up after %d tries, tables stayed locked by other transactions (lock_timeout %s): %w",
+				attempt, schemaLockTimeout, err)
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, schemaRetryMaxBackoff)
+	}
+}
+
 // applySchema runs db/schema.sql in one transaction under an advisory lock,
 // whatever schema_version says, and records its version and hash. Server
 // starts use ensureSchema.
@@ -144,11 +179,12 @@ func applySchema(ctx context.Context, db *pgxpool.Pool) error {
 	return err
 }
 
-// applySchemaSQL takes the advisory lock, re-checks the recorded schema unless
+// applySchemaOnce takes the advisory lock, re-checks the recorded schema unless
 // force is set (another server may have applied the same or a newer file while
 // this one waited), runs sql and records its version and hash, all in one
-// transaction.
-func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force bool) (bool, error) {
+// transaction. Only the advisory lock waits without a limit: that wait queues
+// no reader. Every table lock waits at most schemaLockTimeout.
+func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bool) (bool, error) {
 	version, err := schemaFileVersion(sql)
 	if err != nil {
 		return false, err
@@ -161,6 +197,9 @@ func applySchemaSQL(ctx context.Context, db *pgxpool.Pool, sql string, force boo
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", schemaLockID); err != nil {
 		return false, fmt.Errorf("apply schema: lock: %w", err)
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", schemaLockTimeout.Milliseconds())); err != nil {
+		return false, fmt.Errorf("apply schema: lock_timeout: %w", err)
 	}
 	if _, err := tx.Exec(ctx, schemaVersionDDL); err != nil {
 		return false, fmt.Errorf("apply schema: version table: %w", err)

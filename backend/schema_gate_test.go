@@ -488,3 +488,40 @@ func waitForLockRequest(t *testing.T, pool *pgxpool.Pool, table string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// When the tables stay busy for the whole start, the apply fails when its
+// context ends, with nothing applied, and does not wait beyond it (#205).
+func TestSchemaApplyGivesUpWhileTablesStayBusy(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t))
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck // ends the open transaction
+	if _, err := holder.Exec(ctx, "SELECT count(*) FROM documents"); err != nil {
+		t.Fatal(err)
+	}
+	const budget = 3 * time.Second
+	applyCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	start := time.Now()
+	applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+	if took := time.Since(start); took > budget+time.Second {
+		t.Fatalf("the apply returned after %.1f s, want within its %s context", took.Seconds(), budget)
+	}
+	if err == nil || applied {
+		t.Fatalf("apply with documents busy: applied %t, %v; want an error", applied, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := pool.QueryRow(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != 1 {
+		t.Fatalf("recorded version %d (%v), want 1 after the failed apply", version, err)
+	}
+}
