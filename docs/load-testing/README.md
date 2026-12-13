@@ -89,7 +89,7 @@ prints it before it starts).
 | `SEED_DOCS` | L / 50, 5 to 2,000 | Shared documents readers open and editors co-edit |
 | `SEED_PARAGRAPHS` | `12` | Generated paragraphs written into each new seed document |
 | `TYPING_CPM` | `200` | Keystrokes per minute; one UPDATE per keystroke, as the editor sends |
-| `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause (0.3 for quick checks) |
+| `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause; at least 0.05 (0.3 for quick smoke checks; above smoke it raises the rate, so `CONFIRM_COST` applies) |
 | `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents |
 | `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session (see "Rate limits") |
 | `LOADTEST_PASSWORD` | `load-test-password-1` | Password of the generated accounts |
@@ -207,8 +207,20 @@ A crossed threshold fails the run (exit code 99). All are parameters.
 `k6/config.js` runs in k6's init stage, so a refused run sends no request,
 whether it was started by run.sh or by `k6 run` directly:
 
-- Above the 1K tier (more users, concurrent sessions or browsers than tier
-  `1k`, whatever the tier name) it needs `CONFIRM_COST=yes`.
+- Above the 1K tier it needs `CONFIRM_COST=yes`, whatever the tier name:
+  more users, concurrent sessions or browsers than tier `1k`, or a planned
+  rate above tier `1k`'s defaults (`estimate()` in `k6/config.js`: HTTP
+  requests, sync UPDATEs and socket joins per second, so a lower
+  `THINK_SCALE`, a higher `TYPING_CPM` or a heavier `PERSONAS` mix counts),
+  or a longer `RAMP_UP` plus `HOLD` than tier `1k`'s 30 minutes.
+  `THINK_SCALE` below 0.05 is refused outright (0 would loop without a
+  pause).
+- On a production run (`ALLOW_PROD=yes`, or a URL that is not local) the
+  error thresholds `http_req_failed`, `ws_errors` and `session_failed`
+  have `abortOnFail` with a one-minute `delayAbortEval`: once one of them
+  fails, k6 stops the run (exit code 99) instead of keeping the load on
+  real users for the rest of `HOLD`. Local runs keep going, so a saturated
+  stack is recorded to the end.
 - A base URL that is not local needs `ALLOW_PROD=yes`. Local means
   `localhost`, `*.localhost`, `127.0.0.0/8` and `::1` in dotted form, plus
   the exact host names in `LOCAL_HOSTS` (for example `LOCAL_HOSTS=app` for

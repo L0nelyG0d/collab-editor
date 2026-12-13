@@ -37,7 +37,9 @@ test('persona weights are configurable and normalised', () => {
   assert.deepEqual(parseWeights('reader=1,editor=1'), { reader: 0.5, editor: 0.5, power: 0, heavy: 0 })
   assert.throws(() => parseWeights('lurker=5'), /unknown persona/)
   assert.throws(() => parseWeights('reader=0'), /at least one/)
-  const cfg = loadConfig({ TIER: '1k', PERSONAS: 'reader=50,editor=50' })
+  // Twice the editors: more sync UPDATEs than the 1K plan (#200).
+  assert.throws(() => loadConfig({ TIER: '1k', PERSONAS: 'reader=50,editor=50' }), /sync UPDATE/)
+  const cfg = loadConfig({ TIER: '1k', PERSONAS: 'reader=50,editor=50', ...confirmed })
   assert.equal(cfg.personas.power.perHour, 0)
   assert.equal(cfg.personas.reader.perHour, 500)
 })

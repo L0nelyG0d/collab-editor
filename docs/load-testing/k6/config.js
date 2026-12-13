@@ -159,11 +159,20 @@ function num(env, name, fallback, { min = 0, integer = false } = {}) {
   return n
 }
 
+/** The lowest THINK_SCALE: 0 would make readers and power users loop without a pause. */
+export const THINK_SCALE_MIN = 0.05
+
 /**
  * The plan of a run: tier defaults, then env overrides, then Little's Law.
  * Throws on a bad value or when the safety switch refuses the run.
  */
 export function loadConfig(env) {
+  const cfg = buildConfig(env)
+  checkSafety(env, cfg)
+  return cfg
+}
+
+function buildConfig(env) {
   const tierName = String(env.TIER || 'smoke').toLowerCase()
   const tier = TIERS[tierName]
   if (!tier) throw new Error(`TIER must be one of ${TIER_NAMES.join(', ')}, got "${env.TIER}"`)
@@ -222,26 +231,31 @@ export function loadConfig(env) {
     seedDocs,
     seedParagraphs: num(env, 'SEED_PARAGRAPHS', 12, { min: 0, integer: true }),
     typingCPM: num(env, 'TYPING_CPM', 200, { min: 1 }),
-    thinkScale: num(env, 'THINK_SCALE', 1, { min: 0 }),
+    thinkScale: num(env, 'THINK_SCALE', 1, { min: THINK_SCALE_MIN }),
     runID: env.RUN_ID ? String(env.RUN_ID) : '',
+    allowProd: env.ALLOW_PROD === 'yes',
     spoofClientIP: env.CLIENT_IP_SPOOF !== '0',
     password: env.LOADTEST_PASSWORD || 'load-test-password-1',
     thresholds,
   }
   if (cfg.runID && !/^[a-z0-9]{1,12}$/.test(cfg.runID)) throw new Error('RUN_ID must be 1 to 12 characters a-z, 0-9')
-  checkSafety(env, cfg)
   return cfg
 }
 
-/** The plan of the free tier with the same overrides, the bar for CONFIRM_COST. */
+/** The plan of the free tier with its defaults, the bar for CONFIRM_COST. */
 function freeTierLimit() {
-  const t = TIERS[FREE_TIER]
-  return { users: t.users, concurrent: (t.users * seconds(t.session)) / seconds(t.peakWindow), browserVUs: t.browserVUs }
+  const cfg = buildConfig({ TIER: FREE_TIER })
+  const est = estimate(cfg)
+  return { ...cfg, durationS: cfg.rampUpS + cfg.holdS, httpPerS: est.httpPerS, updatesPerS: est.updatesPerS, joinsPerS: est.joinsPerS }
 }
 
+const fmt1 = (v) => (Math.round(v * 10) / 10).toString()
+
 /**
- * The safety switch. Above the 1K tier (more users, concurrent sessions or
- * browsers than tier 1k) a run needs CONFIRM_COST=yes; a URL that is not
+ * The safety switch. Above the 1K tier (more users, concurrent sessions,
+ * browsers, planned HTTP requests, sync UPDATEs or socket joins per second,
+ * or a longer ramp-up plus hold than tier 1k's defaults) a run needs
+ * CONFIRM_COST=yes; a URL that is not
  * local (isLocalURL) needs ALLOW_PROD=yes. setup() then asks the target
  * itself (checkTarget) before it writes anything.
  */
@@ -251,6 +265,13 @@ export function checkSafety(env, cfg) {
   if (cfg.users > free.users) over.push(`${cfg.users} users`)
   if (cfg.concurrent > free.concurrent + 1e-9) over.push(`${Math.ceil(cfg.concurrent)} concurrent sessions`)
   if (cfg.browserVUs > free.browserVUs) over.push(`${cfg.browserVUs} browsers`)
+  // THINK_SCALE and TYPING_CPM change the rate per user, RAMP_UP and HOLD the length.
+  const est = estimate(cfg)
+  const above = (v, bar) => v > bar * (1 + 1e-9)
+  if (above(est.httpPerS, free.httpPerS)) over.push(`~${fmt1(est.httpPerS)} HTTP req/s (1k: ~${fmt1(free.httpPerS)})`)
+  if (above(est.updatesPerS, free.updatesPerS)) over.push(`~${fmt1(est.updatesPerS)} sync UPDATE/s (1k: ~${fmt1(free.updatesPerS)})`)
+  if (above(est.joinsPerS, free.joinsPerS)) over.push(`~${fmt1(est.joinsPerS)} socket joins/s (1k: ~${fmt1(free.joinsPerS)})`)
+  if (cfg.rampUpS + cfg.holdS > free.durationS) over.push(`${(cfg.rampUpS + cfg.holdS) / 60} min of load (1k: ${free.durationS / 60})`)
   if (over.length > 0 && env.CONFIRM_COST !== 'yes') {
     throw new Error(
       `refusing to run above the ${FREE_TIER} tier (${over.join(', ')}) without CONFIRM_COST=yes: ` +
@@ -263,6 +284,45 @@ export function checkSafety(env, cfg) {
         'count as local, and the only cloud environment is production',
     )
   }
+}
+
+/** True when the run must be treated as a production run (ALLOW_PROD=yes or a URL that is not local). */
+export function isProductionRun(cfg) {
+  return cfg.allowProd || !isLocalURL(cfg.baseURL, cfg.localHosts)
+}
+
+/** How long a production run may fail its error thresholds before it stops itself. */
+export const ABORT_DELAY = '1m'
+
+/**
+ * k6 thresholds of a run (README.md, "Thresholds"). A crossed threshold
+ * fails the run (exit code 99). On a production run the error-rate
+ * thresholds also stop it (abortOnFail, after ABORT_DELAY), so a failing
+ * run does not keep the load on real users for the rest of HOLD.
+ */
+export function thresholdsFor(cfg) {
+  const T = cfg.thresholds
+  const stop = isProductionRun(cfg)
+  const errors = (expr) => (stop ? [{ threshold: expr, abortOnFail: true, delayAbortEval: ABORT_DELAY }] : [expr])
+  const th = {
+    http_req_failed: errors(`rate<${T.ERROR_RATE_MAX}`),
+    'http_req_duration{kind:api}': [`p(95)<${T.P95_MS}`, `p(99)<${T.P99_MS}`],
+    'http_req_duration{kind:auth}': [`p(95)<${T.AUTH_P95_MS}`],
+    ws_errors: errors(`rate<${T.ERROR_RATE_MAX}`),
+    ws_join_ms: [`p(95)<${T.WS_JOIN_P95_MS}`],
+    ws_ack_ms: [`p(95)<${T.WS_ACK_P95_MS}`],
+    session_failed: errors(`rate<${T.ERROR_RATE_MAX}`),
+    checks: [`rate>${T.CHECKS_MIN}`],
+  }
+  if (cfg.browserVUs > 0) {
+    Object.assign(th, {
+      browser_web_vital_lcp: [`p(95)<${T.LCP_P95_MS}`],
+      browser_web_vital_fcp: [`p(95)<${T.FCP_P95_MS}`],
+      browser_ui_errors: [`rate<${T.UI_ERROR_RATE_MAX}`],
+      collab_visible_ms: [`p(95)<${T.COLLAB_P95_MS}`],
+    })
+  }
+  return th
 }
 
 const avg = ([a, b]) => (a + b) / 2

@@ -5,7 +5,7 @@ import { browser } from 'k6/browser'
 import exec from 'k6/execution'
 import { Rate, Trend } from 'k6/metrics'
 
-import { PERSONAS, estimate } from './config.js'
+import { PERSONAS, estimate, thresholdsFor } from './config.js'
 import {
   Api,
   BEHAVIOUR,
@@ -27,7 +27,6 @@ import {
 } from './lib.js'
 import { standaloneParagraph } from './yjs.js'
 
-const T = cfg.thresholds
 const durationS = cfg.rampUpS + cfg.holdS
 
 // ---- scenarios ---------------------------------------------------------
@@ -67,25 +66,9 @@ if (cfg.browserVUs > 0) {
   }
 }
 
-// Thresholds fail the run (exit code 99); values and reasons in README.md.
-const thresholds = {
-  http_req_failed: [`rate<${T.ERROR_RATE_MAX}`],
-  'http_req_duration{kind:api}': [`p(95)<${T.P95_MS}`, `p(99)<${T.P99_MS}`],
-  'http_req_duration{kind:auth}': [`p(95)<${T.AUTH_P95_MS}`],
-  ws_errors: [`rate<${T.ERROR_RATE_MAX}`],
-  ws_join_ms: [`p(95)<${T.WS_JOIN_P95_MS}`],
-  ws_ack_ms: [`p(95)<${T.WS_ACK_P95_MS}`],
-  session_failed: [`rate<${T.ERROR_RATE_MAX}`],
-  checks: [`rate>${T.CHECKS_MIN}`],
-}
-if (cfg.browserVUs > 0) {
-  Object.assign(thresholds, {
-    browser_web_vital_lcp: [`p(95)<${T.LCP_P95_MS}`],
-    browser_web_vital_fcp: [`p(95)<${T.FCP_P95_MS}`],
-    browser_ui_errors: [`rate<${T.UI_ERROR_RATE_MAX}`],
-    collab_visible_ms: [`p(95)<${T.COLLAB_P95_MS}`],
-  })
-}
+// Thresholds fail the run (exit code 99), and stop a production run on
+// errors; values and reasons in README.md.
+const thresholds = thresholdsFor(cfg)
 
 export const options = {
   scenarios,
