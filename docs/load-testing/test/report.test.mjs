@@ -1,6 +1,10 @@
 // Unit tests of tools/report.mjs against the committed 5k run.
 //   node --test docs/load-testing/test/
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -56,4 +60,25 @@ test('SEED_DOCS_PER_OWNER stays within the documents limit', () => {
   assert.equal(loadConfig({ TIER: 'smoke' }).seedDocsPerOwner, 50)
   assert.equal(loadConfig({ TIER: 'smoke', SEED_DOCS_PER_OWNER: '1' }).seedDocsPerOwner, 1)
   assert.throws(() => loadConfig({ TIER: 'smoke', SEED_DOCS_PER_OWNER: '101' }), /at most 100/)
+})
+
+// #202: the workflow's PostgreSQL service has user "test" and database
+// "collab", so psql's default database (the user's name) does not exist and
+// the sampler recorded no connections. pg_stat_activity is the same from any
+// database, so the sampler asks the "postgres" one, which always exists.
+test('the sampler reads PostgreSQL connections with any POSTGRES_USER (#202)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lt-sample-'))
+  // A stub docker: psql succeeds only when it names a database that exists.
+  writeFileSync(join(dir, 'docker'), '#!/bin/sh\ncase " $* " in *" -d postgres "*) echo "5|2" ;; *) echo "FATAL: database \\"test\\" does not exist" >&2; exit 2 ;; esac\n', { mode: 0o755 })
+  const csv = join(dir, 'samples.csv')
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../tools/sample.mjs', import.meta.url)), csv, '--pg-container', 'pg', '--pg-user', 'test'], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, INTERVAL: '1', K6_API: 'http://127.0.0.1:9' },
+  })
+  await new Promise((r) => setTimeout(r, 2500))
+  child.kill('SIGTERM')
+  await new Promise((r) => child.on('exit', r))
+  const rows = parseCSV(readFileSync(csv, 'utf8'))
+  assert.ok(rows.length > 0, 'no samples')
+  assert.equal(rows[0].pg_conns, 4)
+  assert.equal(rows[0].pg_active, 1)
 })
