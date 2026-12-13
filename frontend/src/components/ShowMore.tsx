@@ -30,7 +30,11 @@ export function useShowMore(
     setMore({ status: 'loading' })
     try {
       const page = await fetchMore()
-      if (!page) return
+      if (!page) {
+        // Dropped: the list was replaced meanwhile, and its own button starts afresh.
+        setMore({ status: 'idle' })
+        return
+      }
       // The new rows follow the ones shown now (they sort after them).
       focusRow.current = tbodyRef.current?.rows.length ?? null
       append(page)

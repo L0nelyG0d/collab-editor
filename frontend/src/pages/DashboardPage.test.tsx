@@ -417,4 +417,43 @@ describe('dashboard paging (#179)', () => {
     expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 7'])
     expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
   })
+
+  it('leaves the new list\'s "Show more" ready after dropping the old page (#206)', async () => {
+    const api = withDocs(60)
+    for (let i = 1; i <= 55; i++) api.addDoc(`Plan ${i}`, 'amara', {}, `2026-10-01T10:${String(60 - i).padStart(2, '0')}:00Z`)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    let releaseSearch!: () => void
+    let releaseMore!: () => void
+    const searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve))
+    const moreHeld = new Promise<void>((resolve) => (releaseMore = resolve))
+    let held = true
+    let searchSent = false
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (held && options?.cursor) await moreHeld
+      else if (held && options?.q) {
+        searchSent = true
+        await searchHeld
+      }
+      return original(options)
+    }
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'plan')
+    await waitFor(() => expect(searchSent).toBe(true))
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    releaseSearch()
+    await screen.findByRole('link', { name: 'Plan 1' })
+    releaseMore()
+    await new Promise((r) => setTimeout(r, 20))
+    held = false
+
+    expect(rows()).toHaveLength(50)
+    expect(rows().every((r) => within(r).getByRole('link').textContent!.startsWith('Plan'))).toBe(true)
+    const button = screen.getByRole('button', { name: 'Show more' })
+    expect(button).toBeEnabled()
+    await user.click(button)
+    await waitFor(() => expect(rows()).toHaveLength(55))
+    expect(rows().every((r) => within(r).getByRole('link').textContent!.startsWith('Plan'))).toBe(true)
+  })
 })

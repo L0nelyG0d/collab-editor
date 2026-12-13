@@ -13,8 +13,11 @@ import './DashboardPage.css'
 type ListState =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  /** `nextCursor` continues the list after the loaded pages; null when everything is shown. */
-  | { status: 'ready'; docs: DocumentInfo[]; query: string; nextCursor: string | null }
+  /**
+   * `nextCursor` continues the list after the loaded pages; null when everything is shown. `seq` is the
+   * load that filled the list: a newer load replaces it, so its next page is dropped (#206).
+   */
+  | { status: 'ready'; docs: DocumentInfo[]; query: string; nextCursor: string | null; seq: number }
 
 /** Wait this long after the last keystroke before searching. */
 const SEARCH_DELAY_MS = 250
@@ -51,10 +54,10 @@ export function DashboardPage() {
   const fetchMore = useCallback(async (): Promise<DocumentPage | null> => {
     const current = listRef.current
     if (current.status !== 'ready' || !current.nextCursor) return null
-    const seq = requestSeq.current
     const page = await api.listDocuments({ ...(current.query ? { q: current.query } : {}), cursor: current.nextCursor })
-    // A new search or reload started meanwhile: this page belongs to the old list.
-    return seq === requestSeq.current ? page : null
+    // A search or reload started since this list was loaded, before or after the press: the page belongs to
+    // the list it replaces.
+    return current.seq === requestSeq.current ? page : null
   }, [api])
   const appendMore = useCallback((page: DocumentPage) => {
     setList((s) =>
@@ -77,7 +80,9 @@ export function DashboardPage() {
       try {
         const q = query.trim()
         const page = await api.listDocuments(q ? { q } : {})
-        if (seq === requestSeq.current) setList({ status: 'ready', docs: sortNewestFirst(page.documents), query: q, nextCursor: page.nextCursor })
+        if (seq === requestSeq.current) {
+          setList({ status: 'ready', docs: sortNewestFirst(page.documents), query: q, nextCursor: page.nextCursor, seq })
+        }
       } catch (err) {
         if (seq === requestSeq.current) setList({ status: 'error', message: describeError(err, 'list') })
       }
