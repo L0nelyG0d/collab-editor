@@ -15,7 +15,7 @@ rows hold the plan and the extrapolation, not measurements.
 | App | backend of this branch built with Go 1.26 (`go build`), one process, `APP_ENV=development`, `TRUSTED_PROXIES=127.0.0.1/32,::1/128`, frontend built with Vite and served through `STATIC_DIR`; database pool at its default (pgxpool: 4 connections on 4 CPUs) unless noted |
 | Database | `postgres:16` (16.16) in Docker, default settings (`max_connections` 100, `shared_buffers` 128 MB), a fresh database for every run |
 | Generator | `run.sh` with `grafana/k6:2.4.0-with-browser` (pinned digest), protocol VUs and headless Chromium in one container on the host network |
-| Suite | branch `issue-175-load-tests` from `43d1208` (this PR); `SEED_DOCS_PER_OWNER` and the plan in `summary.json` were added for these runs and change no request |
+| Suite | branch `issue-175-load-tests` from `43d1208` (this PR); `SEED_DOCS_PER_OWNER` and the plan in `summary.json` were added for these runs and change no request. The smoke row was re-run at `17a2f38` with the tier's defaults (not compressed), so that it has an export too |
 | Time compression | `SESSION=3m PEAK_WINDOW=18m RAMP_UP=2m HOLD=4m` (README.md, "Free runs"): the tier's concurrency L and per-VU behaviour, about 10 minutes per run |
 | Sampling | `tools/sample.mjs` every 5 s: CPU and memory of app, PostgreSQL, k6 and Chromium from `/proc`, PostgreSQL connections, k6's live counters |
 | Cost | $0; no AWS, no external API (`MOCK_EXTERNAL=1`, the app calls none) |
@@ -37,7 +37,7 @@ count is 1 for every local run.
 
 | Tier | Target users | Concurrent VUs: browser + protocol (peak; plan) | HTTP req/s (plan) | Sync UPDATE/s (plan) | API p50 / p95 / p99 | Auth p95 | Join / ACK p95 | LCP / FCP / INP p95 | HTTP / socket errors | DB CPU / connections (peak) | Pod replicas | Cost | Thresholds |
 |---|---:|---|---:|---:|---|---:|---|---|---|---|---|---:|---|
-| smoke (local, uncompressed, #175) | 100 | 1 + 23 | 1.3 (whole run) | | 1 / 3 / 5 | | – / 3 | 531 / 120 / – | 0.00 % / 0 % | not sampled | 1 process | $0 | pass |
+| smoke (local, uncompressed) | 100 | 1 + 23 (20) | 1.7 (1.9) | 6 (6) | 1.4 / 3.5 / 5.9 | 112 | 6 / 4 | 558 / 134 / 40 | 0.00 % / 0.00 % | 0.02 cores / 4 | 1 process | $0 | **pass** |
 | 1k (local, compressed) | 1,000 | 2 + 175 (167) | 12.9 (14.3) | 49 (54) | 1.2 / 2.8 / 6.0 | 85 | 24 / 5 | 556 / 180 / 41 | 0.00 % / 0.00 % | 0.09 cores / 4 | 1 process | $0 | **pass** |
 | 5k (local, compressed) | 5,000 | 5 + 859 (833) | 65.0 (71.3) | 246 (270) | 1.4 / 11.4 / 37.4 | 139 | 90 / 18 | 1,294 / 482 / 152 | 0.00 % / 0.00 % | 0.37 cores / 4 | 1 process | $0 | **pass** |
 | 10k (local, compressed, 10 browsers) | 10,000 | 10 + 1,748 (1,667) | 117.1 (142.6) | 396 (540) | 54.7 / 388.9 / 648.0 | 608 | 13,270 / 2,129 | 3,230 / 1,358 / 381 | 0.00 % / 1.89 % | 0.53 cores / 4 | 1 process | $0 | fail: LCP, INP, join, ACK, socket errors |
