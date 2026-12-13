@@ -385,4 +385,36 @@ describe('dashboard paging (#179)', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 7'])
   })
+
+  it('drops a page asked for while a search is on its way (#206)', async () => {
+    const api = withDocs(60)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    // Hold the search and the "Show more" page; the old list and its button stay on screen meanwhile.
+    let releaseSearch!: () => void
+    let releaseMore!: () => void
+    const searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve))
+    const moreHeld = new Promise<void>((resolve) => (releaseMore = resolve))
+    let searchSent = false
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (options?.cursor) await moreHeld
+      else if (options?.q) {
+        searchSent = true
+        await searchHeld
+      }
+      return original(options)
+    }
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'Doc 7')
+    await waitFor(() => expect(searchSent).toBe(true))
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    releaseSearch()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    releaseMore()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 7'])
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+  })
 })
