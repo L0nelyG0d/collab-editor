@@ -243,6 +243,9 @@ function buildConfig(env) {
     thresholds,
   }
   if (cfg.runID && !/^[a-z0-9]{1,12}$/.test(cfg.runID)) throw new Error('RUN_ID must be 1 to 12 characters a-z, 0-9')
+  // Production is never loaded around its rate limits by trusting generator
+  // addresses (#198): no X-Forwarded-For there, whatever CLIENT_IP_SPOOF says.
+  if (isProductionRun(cfg)) cfg.spoofClientIP = false
   return cfg
 }
 

@@ -91,7 +91,7 @@ prints it before it starts).
 | `TYPING_CPM` | `200` | Keystrokes per minute; one UPDATE per keystroke, as the editor sends |
 | `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause; at least 0.05 (0.3 for quick smoke checks; above smoke it raises the rate, so `CONFIRM_COST` applies) |
 | `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents |
-| `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session (see "Rate limits") |
+| `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session on local runs (see "Rate limits"); always off on a production run |
 | `LOADTEST_PASSWORD` | `load-test-password-1` (local runs only) | Password of the generated accounts; a production run requires a random value of 20 or more characters |
 | `CONFIRM_COST` | unset | `yes` to run above the 1K tier |
 | `ALLOW_PROD` | unset | `yes` to load a URL that is not local, or a target without `APP_ENV=development` |
@@ -243,22 +243,29 @@ whether it was started by run.sh or by `k6 run` directly:
 ## Rate limits
 
 The server limits register to 10 per client address and login to 30 per
-address per 15 minutes (`backend/ratelimit.go`). One load generator is one
-address, so the suite sends one `X-Forwarded-For` address per session
-(10.x.y.z, from a hash). The server reads that header only from peers in
-`TRUSTED_PROXIES`, so:
+address per 15 minutes (`backend/ratelimit.go`), and the ingress to 50
+requests per second per address (`ingress.rateLimit`). One load generator is
+one address, so:
 
-- **Locally**, trust the generator: `compose.local.yml` trusts Docker's
-  networks and loopback; a bare backend needs `TRUSTED_PROXIES=127.0.0.1/32,::1/128`.
-  Without it every session after the tenth gets 429 (counted in
-  `rate_limited`) and `session_failed` fails the run.
-- **On AWS**, the load balancer appends the generator's real address, which
-  is not trusted, so the header is ignored. For a load-test run the owner
-  must add the generators' private addresses (their subnet; the server
-  refuses ranges wider than /8 for IPv4) to `TRUSTED_PROXIES` for the duration of the run and
-  remove it afterwards: while it is set, any host in that range can choose
-  its own rate-limit key. The alternative is one generator address per 10
-  new users per 15 minutes, which no tier above smoke can meet.
+- **Locally** (and in the GitHub Actions workflow) the suite sends one
+  `X-Forwarded-For` address per session (10.x.y.z, from a hash), and the
+  local stack trusts the generator: `compose.local.yml` trusts Docker's
+  networks and loopback; a bare backend needs
+  `TRUSTED_PROXIES=127.0.0.1/32,::1/128`. Without it every session after
+  the tenth gets 429 (counted in `rate_limited`) and `session_failed` fails
+  the run. `CLIENT_IP_SPOOF=0` turns the header off.
+- **On production** the suite never sends the header (a production run
+  forces `CLIENT_IP_SPOOF` off), and generator addresses must not be added
+  to production's `TRUSTED_PROXIES`. The load balancer is internet-facing,
+  so a generator reaches it from its public or NAT address, not from its
+  subnet: trusting a private range changes nothing, and trusting public AWS
+  addresses, which are reassigned once an instance stops, would let whoever
+  gets one next choose their own login rate-limit key if the entry were
+  left behind. Production runs above smoke therefore wait for the raised,
+  time-boxed load-test limits of #183 (app, shared and configurable limits)
+  and #187 (ingress overlay); a 1K run already starts about 17 sessions a
+  minute from one address. Until both are merged and deployed for the
+  test window, the paid tiers cannot run.
 
 ## Load generators
 
@@ -358,17 +365,19 @@ owner's approval.
 
 Not started by #175. Each needs the owner's approval and the steps above:
 
-1. Run `1k` from one c7i.xlarge in ap-southeast-2 against production
-   (`ALLOW_PROD=yes`), with the generator's subnet temporarily in
-   `TRUSTED_PROXIES`; record the row in REPORT.md and check the generator
-   sizing assumptions.
-2. Run `5k` and `10k`, scaling the node group and RDS class as the 1K run
+1. Deploy the load-test limits of #183 and #187 for the test window (both
+   must be merged first; see "Rate limits"). Never add generator addresses
+   to `TRUSTED_PROXIES`.
+2. Run `1k` from one c7i.xlarge in ap-southeast-2 against production
+   (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
+   row in REPORT.md and check the generator sizing assumptions.
+3. Run `5k` and `10k`, scaling the node group and RDS class as the 1K run
    suggests.
-3. Run `25k`, `50k`, `75k` and `100k` with the generator fleets above, with
+4. Run `25k`, `50k`, `75k` and `100k` with the generator fleets above, with
    HPA and replicas enabled first (`_docs/updates.md`, section A).
-4. Fill in REPORT.md, the bottleneck log and the before/after graphs, then
-   take the trusted generator range out of `TRUSTED_PROXIES` and scale down.
-5. Delete every run's accounts and documents with `cleanup.sql` and its
+5. Fill in REPORT.md, the bottleneck log and the before/after graphs, then
+   restore the normal rate limits and scale down.
+6. Delete every run's accounts and documents with `cleanup.sql` and its
    `RUN_ID` ("Cleaning up a run"), and check that its dry run then counts 0.
 
 ## How this suite was validated
