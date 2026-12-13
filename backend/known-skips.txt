@@ -24,6 +24,10 @@ TestDocumentsRequireAuth
 TestCreateDocument
 TestCreateDocumentValidation
 TestListDocuments
+TestListDocumentsPaging
+TestListDocumentsPagingSearchAndTrash
+TestListDocumentsPagingRejects
+TestListDocumentsPagingEditBetweenPages
 TestGetDocumentPermissions
 TestRenameDocument
 TestDeleteDocument
