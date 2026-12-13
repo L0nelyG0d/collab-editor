@@ -42,6 +42,10 @@ export const BEHAVIOUR = {
   awarenessEvery: 15, // presence heartbeat, as y-protocols renews it
 }
 
+/** Password of the generated accounts on local runs only; it is in this repository. */
+export const DEFAULT_PASSWORD = 'load-test-password-1'
+const MIN_PROD_PASSWORD = 20
+
 const DEFAULT_THRESHOLDS = {
   ERROR_RATE_MAX: 0.01, // http_req_failed and ws_errors
   P95_MS: 500, // API requests, password hashing excluded
@@ -235,7 +239,7 @@ function buildConfig(env) {
     runID: env.RUN_ID ? String(env.RUN_ID) : '',
     allowProd: env.ALLOW_PROD === 'yes',
     spoofClientIP: env.CLIENT_IP_SPOOF !== '0',
-    password: env.LOADTEST_PASSWORD || 'load-test-password-1',
+    password: env.LOADTEST_PASSWORD || DEFAULT_PASSWORD,
     thresholds,
   }
   if (cfg.runID && !/^[a-z0-9]{1,12}$/.test(cfg.runID)) throw new Error('RUN_ID must be 1 to 12 characters a-z, 0-9')
@@ -283,6 +287,20 @@ export function checkSafety(env, cfg) {
       `refusing to load ${cfg.baseURL} without ALLOW_PROD=yes: only localhost, loopback and LOCAL_HOSTS ` +
         'count as local, and the only cloud environment is production',
     )
+  }
+  if (isProductionRun(cfg)) {
+    // The accounts outlive the run until cleanup.sql: they must not open
+    // with a password anyone can read here, and must carry a known RUN_ID.
+    const pw = env.LOADTEST_PASSWORD || ''
+    if (pw === DEFAULT_PASSWORD || pw.length < MIN_PROD_PASSWORD) {
+      throw new Error(
+        `a production run needs LOADTEST_PASSWORD: a random value of at least ${MIN_PROD_PASSWORD} characters for this run ` +
+          '(for example `openssl rand -base64 24`), not the default in this repository',
+      )
+    }
+    if (!cfg.runID) {
+      throw new Error('a production run needs RUN_ID (for example `openssl rand -hex 6`), so cleanup.sql can delete its accounts afterwards')
+    }
   }
 }
 

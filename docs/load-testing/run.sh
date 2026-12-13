@@ -60,30 +60,43 @@ if [ -n "${K6_ARGS:-}" ]; then
 fi
 
 echo "run.sh: tier $TIER against $BASE_URL with $runner k6; results in $RESULTS_DIR"
+status=0
 case "$runner" in
 local)
 	export SUMMARY_FILE="$RESULTS_DIR/summary.json"
-	cd "$HERE"
-	exec k6 "${args[@]}" k6/main.js
+	(cd "$HERE" && k6 "${args[@]}" k6/main.js) || status=$?
 	;;
 docker)
 	# The browser image also runs the protocol scenarios. Pinned by digest:
 	# grafana/k6:2.4.0-with-browser.
 	image="${K6_IMAGE:-grafana/k6:2.4.0-with-browser@sha256:3bf4f075f693201c0b884058fc3fb8a8b37ab574f4f3d54d1073feea69596a4e}"
 	envs=(-e "SUMMARY_FILE=/results/summary.json")
+	# By name only: docker copies the value from this environment, so no
+	# value (LOADTEST_PASSWORD) shows in the host's process list.
 	for v in "${VARS[@]}"; do
-		if [ -n "${!v:-}" ]; then envs+=(-e "$v=${!v}"); fi
+		if [ -n "${!v:-}" ]; then
+			export "${v?}"
+			envs+=(-e "$v")
+		fi
 	done
 	# k6's own settings (K6_PROMETHEUS_RW_SERVER_URL and the like).
 	while IFS= read -r v; do
 		case "$v" in K6_RUNNER | K6_IMAGE | K6_ARGS | K6_OUT | K6_BROWSER_HEADLESS) ;; *) envs+=(-e "$v") ;; esac
 	done < <(compgen -e | grep '^K6_' || true)
-	exec docker run --rm --network host --user "$(id -u):$(id -g)" \
+	docker run --rm --network host --user "$(id -u):$(id -g)" \
 		-v "$HERE:/suite:ro" -v "$RESULTS_DIR:/results" -w /suite \
-		"${envs[@]}" "$image" "${args[@]}" k6/main.js
+		"${envs[@]}" "$image" "${args[@]}" k6/main.js || status=$?
 	;;
 *)
 	echo "run.sh: K6_RUNNER must be local or docker" >&2
 	exit 2
 	;;
 esac
+
+# A production run leaves its accounts until they are deleted (#197).
+if [ "${ALLOW_PROD:-}" = yes ]; then
+	echo "run.sh: delete this run's accounts and documents when every generator is done:" >&2
+	echo "  psql \"\$DATABASE_URL\" -v run_id=${RUN_ID:-<RUN_ID>} -v commit=yes -f docs/load-testing/cleanup.sql" >&2
+fi
+exit "$status"
+

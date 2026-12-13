@@ -92,7 +92,7 @@ prints it before it starts).
 | `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause; at least 0.05 (0.3 for quick smoke checks; above smoke it raises the rate, so `CONFIRM_COST` applies) |
 | `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents |
 | `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session (see "Rate limits") |
-| `LOADTEST_PASSWORD` | `load-test-password-1` | Password of the generated accounts |
+| `LOADTEST_PASSWORD` | `load-test-password-1` (local runs only) | Password of the generated accounts; a production run requires a random value of 20 or more characters |
 | `CONFIRM_COST` | unset | `yes` to run above the 1K tier |
 | `ALLOW_PROD` | unset | `yes` to load a URL that is not local, or a target without `APP_ENV=development` |
 | `LOCAL_HOSTS` | unset | Comma-separated host names that count as local (compose services) |
@@ -146,7 +146,8 @@ asks the next writer after another 200 rows, and browser users answer as
 usual. Seed documents written only by protocol VUs therefore keep a longer
 update log than real ones, which makes joins somewhat heavier: a
 conservative error. Presence carries a user but no cursor. The accounts and
-documents stay in the database after the run.
+documents stay in the database after the run: on a shared database delete
+them with `cleanup.sql` ("Cleaning up a run").
 
 ## Little's Law: users, VUs and requests per second
 
@@ -283,16 +284,21 @@ internet's.
 
 ### Running on AWS
 
-On every generator, with the same fixed `RUN_ID` so they share accounts and
-seed documents:
+Pick a fresh `RUN_ID` and password once per run, outside the repository,
+and give the same two values to every generator so they share accounts and
+seed documents. A production run refuses the repository's default password
+and a missing `RUN_ID`; `run.sh` passes both to Docker by name, so the
+password does not show in the host's process list.
 
 ```sh
+# once per run (keep both until cleanup.sql has run):
+export RUN_ID="$(openssl rand -hex 6)" LOADTEST_PASSWORD="$(openssl rand -base64 24)"
 # protocol generator i of n (k6 splits the arrival rate exactly):
-SCENARIOS=protocol RUN_ID=t100k1 CONFIRM_COST=yes ALLOW_PROD=yes \
+SCENARIOS=protocol CONFIRM_COST=yes ALLOW_PROD=yes \
 K6_ARGS="--execution-segment $((i-1))/$n:$i/$n" \
   docs/load-testing/run.sh 100k https://<target>
 # browser generator j of m:
-SCENARIOS=browser RUN_ID=t100k1 CONFIRM_COST=yes ALLOW_PROD=yes \
+SCENARIOS=browser CONFIRM_COST=yes ALLOW_PROD=yes \
 K6_ARGS="--execution-segment $((j-1))/$m:$j/$m" \
   docs/load-testing/run.sh 100k https://<target>
 ```
@@ -301,6 +307,25 @@ Start one generator first and the rest after its `setup:` log line, so the
 seed documents are created once (setup is idempotent with a fixed `RUN_ID`).
 `K6_OUT=experimental-prometheus-rw` with `K6_PROMETHEUS_RW_SERVER_URL` sends
 the k6 metrics to the same Grafana as the app's, which REPORT.md needs.
+
+### Cleaning up a run
+
+Every run leaves accounts `lt<RUN_ID>u<n>`, `s<n>`, `b<n>` and `c<n>`, their
+documents (seed documents with general access "editor" or "viewer",
+"Browser N" documents shared with a second account) and their versions.
+`cleanup.sql` deletes exactly those names (`lt`, the run, one kind letter,
+digits) and everything they own, in one transaction. Without `commit=yes`
+it only prints the counts:
+
+```sh
+psql "$DATABASE_URL" -v run_id="$RUN_ID" -f docs/load-testing/cleanup.sql                # dry run
+psql "$DATABASE_URL" -v run_id="$RUN_ID" -v commit=yes -f docs/load-testing/cleanup.sql  # delete
+```
+
+On production the database is only reachable from the cluster, for example
+`kubectl run lt-cleanup --rm -i --image postgres:16 --env DATABASE_URL=...`
+with the app's connection string. `run.sh` prints this command at the end of
+every `ALLOW_PROD=yes` run. It is the last step of every paid run (below).
 
 ## Cost per tier (AWS)
 
@@ -343,6 +368,8 @@ Not started by #175. Each needs the owner's approval and the steps above:
    HPA and replicas enabled first (`_docs/updates.md`, section A).
 4. Fill in REPORT.md, the bottleneck log and the before/after graphs, then
    take the trusted generator range out of `TRUSTED_PROXIES` and scale down.
+5. Delete every run's accounts and documents with `cleanup.sql` and its
+   `RUN_ID` ("Cleaning up a run"), and check that its dry run then counts 0.
 
 ## How this suite was validated
 
