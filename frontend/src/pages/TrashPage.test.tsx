@@ -104,4 +104,46 @@ describe('trash paging (#179)', () => {
     const last = api.calls.filter((c) => c.method === 'listDocuments').at(-1)!.args[0]
     expect(last).toEqual({ trashed: true, cursor: expect.any(String) })
   })
+
+  /** 51 trashed documents, "Draft 1" the most recently trashed. */
+  function withTrashed() {
+    const api = signedIn()
+    for (let i = 1; i <= 51; i++) api.addTrashed(`Draft ${i}`, 'amara', `2026-11-01T10:${String(59 - i).padStart(2, '0')}:00Z`)
+    return api
+  }
+
+  /** Restores each shown document through the page. */
+  async function restoreAllShown(user: ReturnType<typeof renderApp>['user']) {
+    const shown = (await screen.findAllByRole('row')).slice(1).map((r) => within(r).getAllByRole('cell')[0].textContent!)
+    for (const title of shown) {
+      await user.click(screen.getByRole('button', { name: `Restore “${title}”` }))
+      await screen.findByText(`Restored “${title}”. It is back in your documents.`)
+    }
+  }
+
+  it('never says the trash is empty while more documents remain (#209)', async () => {
+    const api = withTrashed()
+    const { user } = renderApp(api.services(), '/trash')
+    await restoreAllShown(user)
+
+    expect(screen.queryByText('The trash is empty.')).not.toBeInTheDocument()
+    // The next page takes the place of the removed rows; focus stays where the last removal put it.
+    expect(await screen.findByRole('button', { name: 'Restore “Draft 51”' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Trash' })).toHaveFocus()
+    expect(screen.getByText('Showing 1 more document.')).toBeInTheDocument()
+    expect(screen.queryByText('The trash is empty.')).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the first new row when more is loaded into an emptied trash (#209)', async () => {
+    const api = withTrashed()
+    const { user } = renderApp(api.services(), '/trash')
+    await screen.findByRole('button', { name: 'Restore “Draft 1”' })
+    api.failNext('listDocuments', 500)
+    await restoreAllShown(user)
+
+    expect(screen.queryByText('The trash is empty.')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem.')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('button', { name: 'Restore “Draft 51”' })).toHaveFocus()
+  })
 })

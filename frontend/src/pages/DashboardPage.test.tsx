@@ -418,6 +418,44 @@ describe('dashboard paging (#179)', () => {
     expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
   })
 
+  /** Moves each shown document to the trash through the page. */
+  async function trashAllShown(user: ReturnType<typeof renderApp>['user']) {
+    for (const row of rows()) {
+      const title = within(row).getByRole('link').textContent!
+      await user.click(screen.getByRole('button', { name: `Move “${title}” to the trash` }))
+      await user.click(screen.getByRole('button', { name: 'Move to trash' }))
+      await screen.findByText(`Moved “${title}” to the trash.`)
+    }
+  }
+
+  it('never says the list is empty while more documents remain (#209)', async () => {
+    const api = withDocs(51)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    await trashAllShown(user)
+
+    expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+    // The next page takes the place of the removed rows; focus stays where the last removal put it.
+    expect(await screen.findByRole('link', { name: 'Doc 51' })).toBeInTheDocument()
+    expect(rows()).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'Documents' })).toHaveFocus()
+    expect(screen.getByText('Showing 1 more document.')).toBeInTheDocument()
+    expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the first new row when more is loaded into an emptied list (#209)', async () => {
+    const api = withDocs(51)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    api.failNext('listDocuments', 500)
+    await trashAllShown(user)
+
+    expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem.')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('link', { name: 'Doc 51' })).toHaveFocus()
+  })
+
   it('leaves the new list\'s "Show more" ready after dropping the old page (#206)', async () => {
     const api = withDocs(60)
     for (let i = 1; i <= 55; i++) api.addDoc(`Plan ${i}`, 'amara', {}, `2026-10-01T10:${String(60 - i).padStart(2, '0')}:00Z`)
