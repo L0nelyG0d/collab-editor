@@ -241,3 +241,15 @@ test('INP threshold and the MOCK_EXTERNAL switch (#202)', () => {
   assert.equal(config.thresholdsFor(live).browser_external_requests, undefined)
   assert.throws(() => loadConfig({ TIER: 'smoke', MOCK_EXTERNAL: 'yes' }), /MOCK_EXTERNAL/)
 })
+
+// #211: cleanup.sql picks a run's accounts by name, so a production run's
+// RUN_ID must be long and random: exactly 12 hex characters (openssl rand -hex 6).
+test('a production run needs a RUN_ID of 12 hex characters (#211)', () => {
+  const prod = { ...prodEnv, LOADTEST_PASSWORD: strong }
+  for (const id of ['a', 'r1', 'abc123', 'ltt1', '0a1b2c3d4e5', '0a1b2c3d4e5g', 'zzzzzzzzzzzz']) {
+    assert.throws(() => loadConfig({ ...prod, RUN_ID: id }), /RUN_ID/, id)
+  }
+  assert.equal(loadConfig({ ...prod, RUN_ID: '0a1b2c3d4e5f' }).runID, '0a1b2c3d4e5f')
+  // Local runs keep short readable ids.
+  assert.equal(loadConfig({ TIER: 'smoke', RUN_ID: 'qa1' }).runID, 'qa1')
+})
