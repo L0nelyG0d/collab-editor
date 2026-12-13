@@ -400,3 +400,91 @@ func TestSchemaFileVersion(t *testing.T) {
 		t.Fatal("a file without a version line was accepted")
 	}
 }
+
+// A schema change must not hold the reads and writes of documents behind it
+// (#205). Its ALTER TABLE requests ACCESS EXCLUSIVE and waits behind any open
+// transaction that has touched documents; every later read queues behind
+// that request. Before the fix the apply had no lock_timeout, so the queue
+// lasted until the open transaction ended or the start gave up (30 s, 5 min
+// for "server migrate"). With a short lock_timeout and retries, a read waits
+// at most about one lock timeout, and the apply still succeeds once the open
+// transaction ends.
+func TestSchemaApplyDoesNotHoldReadersBehindABusyTable(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t))
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1) +
+		"\nCREATE TABLE IF NOT EXISTS schema_runs (n int);\n"
+
+	// A long transaction that has read documents, such as the join of a large
+	// document, is still open.
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck // released below; a no-op then
+	if _, err := holder.Exec(ctx, "SELECT count(*) FROM documents"); err != nil {
+		t.Fatal(err)
+	}
+
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	type result struct {
+		applied bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+		done <- result{applied, err}
+	}()
+	waitForLockRequest(t, pool, "documents")
+
+	// Reads of documents, as every request makes, keep being answered.
+	const maxWait = 4 * time.Second
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		readCtx, stop := context.WithTimeout(ctx, maxWait)
+		start := time.Now()
+		var n int
+		err := pool.QueryRow(readCtx, "SELECT count(*) FROM documents").Scan(&n)
+		stop()
+		if err != nil {
+			t.Fatalf("a read of documents waited %.1f s behind the schema apply and failed: %v", time.Since(start).Seconds(), err)
+		}
+	}
+
+	// The open transaction ends; the apply then goes through.
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || !r.applied {
+			t.Fatalf("apply after the transaction ended: applied %t, %v; want applied", r.applied, r.err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the apply did not finish within 15 s after the open transaction ended")
+	}
+}
+
+// waitForLockRequest waits until a session waits for a lock on table.
+func waitForLockRequest(t *testing.T, pool *pgxpool.Pool, table string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting bool
+		if err := pool.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype = 'relation' AND relation = $1::regclass AND NOT granted)`, table).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no session waits for a lock on %s", table)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
