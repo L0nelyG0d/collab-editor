@@ -204,3 +204,14 @@ test('run.sh passes the password to docker by name, not by value (#197)', () => 
   assert.ok(!args.some((a) => a !== `env=${strong}` && a.includes(strong)), 'password on the docker command line')
   assert.ok(args.includes(`env=${strong}`), 'docker gets it from its environment')
 })
+
+// #198: production must not be loaded around its rate limits by trusting
+// generator addresses, so a production run never sends X-Forwarded-For.
+test('a production run sends no X-Forwarded-For (#198)', () => {
+  const prod = { ...prodEnv, RUN_ID: 'r1', LOADTEST_PASSWORD: strong }
+  assert.equal(loadConfig(prod).spoofClientIP, false)
+  assert.equal(loadConfig({ ...prod, CLIENT_IP_SPOOF: '1' }).spoofClientIP, false)
+  assert.equal(loadConfig({ TIER: 'smoke', ALLOW_PROD: 'yes', RUN_ID: 'r1', LOADTEST_PASSWORD: strong }).spoofClientIP, false)
+  assert.equal(loadConfig({ TIER: 'smoke' }).spoofClientIP, true)
+  assert.equal(loadConfig({ TIER: 'smoke', CLIENT_IP_SPOOF: '0' }).spoofClientIP, false)
+})
