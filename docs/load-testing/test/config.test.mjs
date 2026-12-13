@@ -135,3 +135,32 @@ test('traffic estimate grows with the tier', () => {
   assert.ok(small.httpPerS > 0 && small.updatesPerS > 0)
   assert.ok(Math.abs(big.httpPerS / small.httpPerS - 100) < 1e-6)
 })
+
+// #200: the knobs that set the request rate and the duration count too.
+test('THINK_SCALE, TYPING_CPM and HOLD above the 1K plan need CONFIRM_COST=yes (#200)', () => {
+  assert.throws(() => loadConfig({ TIER: '1k', THINK_SCALE: '0' }), /THINK_SCALE/)
+  assert.throws(() => loadConfig({ TIER: 'smoke', THINK_SCALE: '0.01', CONFIRM_COST: 'yes' }), /THINK_SCALE/)
+  for (const over of [{ THINK_SCALE: '0.3' }, { TYPING_CPM: '600000' }, { HOLD: '48h' }, { RAMP_UP: '2h' }]) {
+    assert.throws(() => loadConfig({ TIER: '1k', ...over }), /CONFIRM_COST=yes/, JSON.stringify(over))
+    assert.doesNotThrow(() => loadConfig({ TIER: '1k', ...over, ...confirmed }), JSON.stringify(over))
+  }
+  // The README's quick check stays free on the smoke tier.
+  assert.doesNotThrow(() => loadConfig({ TIER: 'smoke', THINK_SCALE: '0.3' }))
+  assert.doesNotThrow(() => loadConfig({ TIER: '1k', THINK_SCALE: '2', HOLD: '5m' }))
+})
+
+test('a production run stops itself when errors cross the threshold (#200)', () => {
+  assert.equal(typeof config.thresholdsFor, 'function', 'config.thresholdsFor')
+  const prod = config.thresholdsFor(loadConfig({ TIER: 'smoke', BASE_URL: 'https://collab.example.com', ALLOW_PROD: 'yes',
+    RUN_ID: 'abc123', LOADTEST_PASSWORD: 'a-long-random-password-for-this-run' }))
+  for (const name of ['http_req_failed', 'ws_errors', 'session_failed']) {
+    const [t] = prod[name]
+    assert.equal(t.abortOnFail, true, name)
+    assert.match(t.delayAbortEval, /^\d+[sm]$/, name)
+    assert.match(t.threshold, /^rate</, name)
+  }
+  // A local run keeps going, so the whole picture of a saturated stack is recorded.
+  const local = config.thresholdsFor(loadConfig({ TIER: 'smoke' }))
+  assert.deepEqual(local.http_req_failed, ['rate<0.01'])
+  assert.deepEqual(local['http_req_duration{kind:api}'], ['p(95)<500', 'p(99)<1500'])
+})
