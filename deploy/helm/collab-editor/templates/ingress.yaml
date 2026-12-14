@@ -1,4 +1,13 @@
 {{- if .Values.ingress.enabled }}
+{{- if not .Values.ingress.hosts }}
+{{- include "collab.checkHost" (dict "ns" .Release.Namespace "host" "") }}
+{{- end }}
+{{- range .Values.ingress.hosts }}
+{{- include "collab.checkHost" (dict "ns" $.Release.Namespace "host" .) }}
+{{- end }}
+{{- if and .Values.ingress.healthCheckRoute (ne .Release.Namespace "collab-prod") }}
+{{- fail (printf "route check (#250) in %s: ingress.healthCheckRoute (the host-less /healthz rule for the ALB health check) is for collab-prod only" .Release.Namespace) }}
+{{- end }}
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -41,16 +50,31 @@ metadata:
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:
-    - {{- with .Values.ingress.host }}
-      host: {{ . | quote }}
-      {{- end }}
+    {{- range .Values.ingress.hosts }}
+    - host: {{ . | toString | lower | trimSuffix "." | quote }}
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
+                name: {{ include "collab.name" $ }}
+                port:
+                  name: http
+    {{- end }}
+    {{- if .Values.ingress.healthCheckRoute }}
+    # The ALB health check sends the node's IP as Host, which matches none of
+    # the hosts above. Exact path only: every other path of an unknown Host
+    # gets Traefik's 404, and a release with a host still outranks this rule
+    # for its own /healthz.
+    - http:
+        paths:
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
                 name: {{ include "collab.name" . }}
                 port:
                   name: http
+    {{- end }}
 {{- end }}

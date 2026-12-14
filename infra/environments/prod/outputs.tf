@@ -6,6 +6,7 @@ output "runtime_secret_arn" { value = aws_secretsmanager_secret.app.arn }
 output "temporary_http_url" { value = "http://${aws_lb.main.dns_name}" }
 output "name_servers" { value = var.hosted_zone_name == null ? null : aws_route53_zone.main[0].name_servers }
 output "production_url" { value = var.domain_name == null ? null : "https://${var.domain_name}" }
+output "subdomain_urls" { value = var.domain_name == null ? [] : [for s in local.subdomains : "https://${s}.${var.domain_name}"] }
 
 output "rds_endpoint" {
   value     = aws_db_instance.main.endpoint

@@ -7,8 +7,10 @@ resources:
     memory: 96Mi
   limits:
     memory: 192Mi
-# No public route until the domain exists: with an empty host this Ingress
-# would compete with prod for every request on the shared ALB. CI smoke-tests
-# dev through the in-cluster Service instead. Enable with host dev.<domain>.
+# Public on https://dev.collabeditor.com (#289), through the shared ALB and
+# its wildcard certificate. Only this host: the chart refuses production's
+# hosts here (#250). CI still smoke-tests dev through the in-cluster Service.
 ingress:
-  enabled: false
+  enabled: true
+  hosts:
+    - dev.collabeditor.com

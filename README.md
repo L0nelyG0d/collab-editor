@@ -4,6 +4,12 @@ A real-time collaborative document editor. People sign up, create documents, sha
 
 Live: https://collabeditor.com
 
+- API: https://api.collabeditor.com (the same production app)
+- Dev: https://dev.collabeditor.com (the `collab-dev` release, its own database)
+- Observability: https://obs.collabeditor.com (redirects to the CloudWatch RED dashboard; AWS console login)
+
+The three subdomains answer once the #289 Terraform change is applied and deployed (`_docs/deploy.md`, "Hostnames").
+
 The stack:
 - **Frontend:** React, Vite, TypeScript, TipTap and Yjs.
 - **Backend:** Go (`net/http`, `pgx`, `coder/websocket`).

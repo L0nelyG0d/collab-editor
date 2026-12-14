@@ -15,7 +15,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 |---|---|---|---|---|---|
 | P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | HTTPS on collabeditor.com: live, HSTS live, SSL Labs A+; subdomains left | #11 | in progress | #289 |
+| P-03 | P1 | HTTPS on collabeditor.com: live, HSTS live, SSL Labs A+; subdomains in review | #11 | in review, then the owner's import, plan approval and apply | #289, `issue-289-subdomains` |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
@@ -57,7 +57,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Done (2026-12-15):** merged (`edfe00f`) and deployed (`41510e3`, run 49375005627): prod runs `APP_ENV=production`, the session cookie is `Secure`, the smoke test uses `https://collabeditor.com`. Before it, a stale run from 2026-12-12 was approved and prod ran `c2d3e87` for about 10 minutes (#281).
 - **In review (2026-12-15):** HSTS through a Traefik `headers` Middleware in the chart, branch `issue-277-hsts`; verify with `curl -sI https://collabeditor.com` after the deploy.
 - **Done (2026-12-15):** HSTS live (#277, `035353b`, run 49379980342): `max-age=31536000` on every path. CI runs the prod Terraform tests (#278, `74bb3f7`); `dns.auto.tfvars` is now tracked. A stale waiting deploy run can no longer roll prod back (#281, `83c4808`). The owner created a certificate for `collabeditor.com` + `*.collabeditor.com` in the console and set it on the HTTPS listener; Terraform still holds the old one until #289 imports it, so do not apply before #289. SSL Labs: **A+** on both ALB addresses, TLS 1.2/1.3 only (`docs/infra/tls-proof.png`, `docs/infra/tls-proof-endpoints.png`).
-- **Left:** the `api.`, `dev.` and `obs.` hostnames and the explicit prod Ingress hosts (#289, #250), then HSTS `includeSubDomains`; a live login and `wss://` check with a real account.
+- **In review (2026-12-15):** #289 and the route side of #250 on `issue-289-subdomains`: Terraform has the wildcard SAN, one deduplicated validation record and alias records for `api.`, `dev.`, `obs.`; the chart serves `collabeditor.com` + `api.` from prod (plus a host-less `/healthz` for the ALB health check), `dev.` from `collab-dev`, a 302 from `obs.` to the RED dashboard, HSTS `includeSubDomains`, and refuses production's hosts, the ALB name and wildcards outside `collab-prod`. The certificate import and the targeted apply are owner steps (`_docs/deploy.md`, "Import the wildcard certificate"); until the import, a plan would replace the certificate.
+- **Left:** QA and review; the owner's import, plan approval and apply; after the deploy, `curl` checks of the four hosts; a live login and `wss://` check with a real account.
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch

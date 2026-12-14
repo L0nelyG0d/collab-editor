@@ -2,7 +2,7 @@
 
 How the app reaches AWS, how to roll back, and what to check when it fails. Rules and approvals are in `rules.md`. Anything here that changes AWS resources needs the user's approval first.
 
-Production is served on https://collabeditor.com (#11); plain HTTP redirects to it. The deploy smoke test uses `PROD_URL` in `.github/workflows/deploy.yml`.
+Production is served on https://collabeditor.com and https://api.collabeditor.com, dev on https://dev.collabeditor.com, and https://obs.collabeditor.com redirects to the RED dashboard (#11, #289; see "Hostnames"); plain HTTP redirects to HTTPS. The deploy smoke test uses `PROD_URL` in `.github/workflows/deploy.yml`.
 
 ## Normal deploy
 
@@ -31,7 +31,42 @@ Needs the AWS profile `collab`, Terraform, Helm 4, kubectl, jq and Docker.
 
 The certificate and the HTTPS listener were created in the console and imported (`terraform import`), because ACM `RequestCertificate` and ELB `CreateListener` with a certificate fail with the CLI credentials of `aws login`. Never apply the HTTP redirect before the HTTPS listener answers: the redirect alone takes prod down.
 
-HSTS (#277): Traefik sends `Strict-Transport-Security: max-age=31536000` through a `headers` Middleware in the chart (`ingress.hsts` in `values.yaml`; `forceSTSHeader`, because TLS ends at the ALB). `includeSubDomains` and `preload` are off until `api.`, `dev.` and `obs.` serve HTTPS. Check after a deploy with `curl -sI https://collabeditor.com | grep -i strict`. `make test-chart` renders the chart and checks it. SSL Labs (2026-12-15): A+ on both ALB addresses, see `docs/infra/tls-proof.png`. To roll HSTS back, serve `max-age=0` over HTTPS (set `ingress.hsts.maxAge: 0`) rather than removing the header, so browsers forget the pin.
+HSTS (#277): Traefik sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` through a `headers` Middleware in the chart (`ingress.hsts` in `values.yaml`; `forceSTSHeader`, because TLS ends at the ALB). `includeSubDomains` is on since #289 (every subdomain is HTTPS only); `preload` stays off. A new subdomain must serve HTTPS from its first day. Check after a deploy with `curl -sI https://collabeditor.com | grep -i strict`. `make test-chart` renders the chart and checks it. SSL Labs (2026-12-15): A+ on both ALB addresses, see `docs/infra/tls-proof.png`. To roll HSTS back, serve `max-age=0` over HTTPS (set `ingress.hsts.maxAge: 0`) rather than removing the header, so browsers forget the pin.
+
+### Hostnames (#289, #250)
+
+All four names are Route 53 alias A records to the one ALB, which ends TLS with one certificate for `collabeditor.com` and `*.collabeditor.com`; Traefik routes by Host.
+
+| Host | Served by | Set in |
+|---|---|---|
+| `collabeditor.com`, `api.collabeditor.com` | the `collab-prod` release (same app, same API) | `ingress.hosts` in `values-prod.yaml` |
+| `dev.collabeditor.com` | the `collab-dev` release | `ingress.hosts` in `values-dev.yaml` |
+| `obs.collabeditor.com` | a 302 from Traefik to the CloudWatch RED dashboard (AWS console login protects it) | `obs.redirectURL` in `values-prod.yaml` = `terraform output red_dashboard_url`; empty renders nothing |
+| any other Host | Traefik 404, except the exact path `/healthz` | `ingress.healthCheckRoute` in `values-prod.yaml`: the ALB health check sends the node IP as Host |
+
+Route check (#250): every release needs `ingress.hosts`. Outside `collab-prod` the chart refuses production's hosts (`collab.productionHosts` in `templates/_helpers.tpl`), any `*.elb.amazonaws.com` name, wildcards and `healthCheckRoute`, so no other release can outrank production for its traffic. A new production host goes into `collab.productionHosts`, `values-prod.yaml` and `local.subdomains` in `infra/environments/prod/main.tf`. The ALB DNS name is no longer served (Traefik 404).
+
+### Import the wildcard certificate (#289, owner step)
+
+The owner created the certificate `collabeditor.com` + `*.collabeditor.com` (`aafbb1a9-7058-4207-be1b-53625f0402dd`) in the console and made it the HTTPS listener's default; the old one (`a2868601-21ab-4add-8739-33e81c764546`, apex only) is still in Terraform state. **Until this import, a plan replaces the certificate** (`RequestCertificate`, which fails from the CLI) and points the listener back at the old one: do not apply before it. The import only changes state; nothing in AWS changes, and the old certificate stays in ACM and on the listener as an extra certificate.
+
+```sh
+cd infra/environments/prod
+terraform state pull > "$HOME/prod-before-289.tfstate"     # backup; holds secrets, delete afterwards
+terraform state rm 'aws_acm_certificate.app[0]'             # forget the old certificate (AWS untouched)
+terraform import 'aws_acm_certificate.app[0]' \
+  arn:aws:acm:ap-southeast-2:107651266282:certificate/aafbb1a9-7058-4207-be1b-53625f0402dd
+terraform plan
+```
+
+Expected plan for #289 (checked against a copy of the state, 2026-12-15): the certificate is updated in place (tags only; domain, SANs and validation records match), `aws_acm_certificate_validation.app[0]` is replaced (it points at the new ARN; Terraform-only, it just waits for `ISSUED`), the three `aws_route53_record.subdomain` records are created, the validation record and both listeners show no change. The same plan also holds changes of other issues that are not applied yet: `aws_cloudwatch_dashboard.red` (#115; the `obs.` redirect goes to it), the RDS log export (#141) and the on-call Lambda and its policy. To apply only #289 and the dashboard:
+
+```sh
+terraform apply -target=aws_acm_certificate.app -target=aws_acm_certificate_validation.app \
+  -target=aws_route53_record.subdomain -target=aws_cloudwatch_dashboard.red
+```
+
+If the import fails, put the old certificate back with `terraform import 'aws_acm_certificate.app[0]' <old arn>` (or `terraform state push` the backup). Check afterwards: `dig +short api.collabeditor.com dev.collabeditor.com obs.collabeditor.com` gives the ALB addresses; `curl -sI https://api.collabeditor.com/healthz` is 200; `curl -sI https://dev.collabeditor.com/healthz` is 200 after the dev deploy; `curl -sI https://obs.collabeditor.com` is 302 to the dashboard.
 
 The zone has `prevent_destroy`: a new zone gets new name servers, so the registrar would have to be changed again.
 
@@ -120,6 +155,8 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 | `prepared statement ... does not exist` or `... already in use` | The pooled `DATABASE_URL` lost `default_query_exec_mode=cache_describe` (written by `scripts/runtime-secret.sh`) |
 | Pod restarts | `kubectl -n collab-prod describe pod`: `OOMKilled` means the memory limit in `values.yaml` |
 | 502 or 503 from the address | Traefik (`kubectl -n traefik get pods`), then the ALB target health |
+| 404 from Traefik on a hostname | No Ingress rule for that Host: `kubectl get ingress -A` (hosts in `values-prod.yaml` / `values-dev.yaml`, section "Hostnames"); a render error `route check (#250)` means a release asked for a host it may not serve |
+| ALB targets unhealthy after a deploy | The host-less `/healthz` rule is gone: `ingress.healthCheckRoute: true` in `values-prod.yaml` |
 | 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml`. Login limits: `backend/ratelimit.go` |
 | Log in works but the session is lost | `APP_ENV` is `production` on plain HTTP, so the browser drops the Secure cookie |
 
