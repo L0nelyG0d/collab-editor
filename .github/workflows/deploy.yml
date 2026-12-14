@@ -31,8 +31,8 @@ env:
   CLUSTER_NAME: collab-editor-prod
   ECR_REPOSITORY: collab-editor
   RUNTIME_SECRET_ID: collab-editor-prod/runtime
-  # Temporary public endpoint until the domain and HTTPS exist.
-  PROD_URL: http://collab-editor-prod-795315448.ap-southeast-2.elb.amazonaws.com
+  # Public HTTPS endpoint (#11); HTTP redirects here.
+  PROD_URL: https://collabeditor.com
 
 jobs:
   build:

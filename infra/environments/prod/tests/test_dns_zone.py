@@ -38,9 +38,9 @@ class DnsZoneTest(unittest.TestCase):
     def test_name_servers_are_an_output(self):
         self.assertRegex(self.outputs_tf, r'output "name_servers".*aws_route53_zone\.main\[0\]\.name_servers')
 
-    def test_tracked_values_create_the_zone_before_the_certificate(self):
+    def test_tracked_values_serve_the_registered_domain(self):
         self.assertRegex(self.tfvars, r'(?m)^hosted_zone_name\s*=\s*"collabeditor\.com"\s*$')
-        self.assertRegex(self.tfvars, r"(?m)^domain_name\s*=\s*null\s*$")
+        self.assertRegex(self.tfvars, r'(?m)^domain_name\s*=\s*"collabeditor\.com"\s*$')
 
 
 if __name__ == "__main__":
