@@ -8,7 +8,8 @@
 //	APP_ENV       "development" drops the Secure attribute of the session
 //	              cookie (plain-HTTP localhost); any other value keeps it
 //	MAX_DOCUMENTS_PER_USER, MAX_VERSIONS_PER_DOCUMENT,
-//	MAX_STORAGE_MB_PER_USER  storage limits (defaults in limits.go)
+//	MAX_STORAGE_MB_PER_USER, MAX_MEMBERSHIPS_PER_USER  storage and
+//	              membership limits (defaults in limits.go)
 //	DB_MAX_CONNS, DB_MIN_CONNS, DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME
 //	              database pool of each pod (defaults 10, 1, 30m, 5m in
 //	              pool.go); a variable that is set wins over the matching

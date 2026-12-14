@@ -12,7 +12,8 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `server.go` | `Server`, **all routes** (`Handler`), CSRF guard (`guardWrites`, `sameOrigin`), JSON helpers, `/healthz` | every handler file |
 | `auth.go` | Register, log in, log out, JWT cookie, `requireAuth` | `ratelimit.go`, `store.go` |
 | `ratelimit.go` | In-memory limits, `clientIP`, known-device cookie | - |
-| `documents.go` | Document CRUD, search, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
+| `documents.go` | Document CRUD, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
+| `doclist.go` | `GET /api/documents`: paged list (keyset, signed `cursor`, `limit`), `UNION ALL` of owned documents and memberships so both indexes are used; memberships are looked up by primary key so the plan never scans `documents` (#179, #207) | `documents.go` (`docColumns`, `roleSQL`, `likeEscaper`); `limits.go` bounds memberships per user |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
 | `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction; a live write is one statement (`storeUpdateSQL`: owner lock, role re-check, O(1) storage check) | `documents.go` (`roleSQL`), `limits.go` |

@@ -30,6 +30,5 @@ Not defects, but `final-project-requirements.md` asks for them by 17 December 20
 | Session revocation ("log out everywhere") | A copied JWT stays valid for up to 7 days, and an open socket outlives log out | Medium, adds a column |
 | Split large edits into several updates | One change over 1 MiB, such as a big paste or a restored version, stops sync and can only be discarded | Medium |
 | Measure memory with large documents | The pod limit is 256 MiB, and each join queues the whole document (up to 8 MiB of snapshot plus the log) in memory | Medium, part of the load tests |
-| Page the document list | `GET /api/documents` returns everything | Small, changes the API |
 
 Suggested order: from A, observability first, because load tests and the failure drill depend on it, then the decision on replicas. From B, the four small checks on top.
