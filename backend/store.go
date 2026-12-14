@@ -25,9 +25,11 @@ var schemaSQL string
 const schemaLockID = 7_243_001
 
 // schemaLockTimeout bounds all the waits of one schema apply attempt for
-// table locks together (#205, #215; see lockSchemaTables). An ALTER TABLE that waits for ACCESS EXCLUSIVE holds every later
-// read and write of that table in a queue behind it, so the apply gives up
-// after this long, rolls back and tries again after schemaRetryBackoff
+// table locks together (#205, #215; see lockSchemaTables), and less than half
+// the server's deadlock_timeout (1 s by default, so 500 ms) where that is
+// shorter (#220). An ALTER TABLE that waits for ACCESS EXCLUSIVE holds every
+// later read and write of that table in a queue behind it, so the apply gives
+// up after this long, rolls back and tries again after schemaRetryBackoff
 // (doubling up to schemaRetryMaxBackoff) until its context ends: 30 s for a
 // server start, migrateTimeout for "server migrate".
 const (
@@ -236,12 +238,27 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 // lockSchemaTables takes ACCESS EXCLUSIVE on every existing table of the
 // schema, except schema_version, in name order before schema.sql runs, so the
 // file's statements wait for no lock (#215). All the waits together are
-// bounded by schemaLockTimeout: before each table the lock_timeout is set to
+// bounded by schemaLockBudget: before each table the lock_timeout is set to
 // what is left of it, and NOWAIT is used once nothing is left. A failed
 // attempt rolls back and releases everything, so reads and writes of a table
-// never queue behind the apply for longer than schemaLockTimeout in total
-// (plus the run time of the DDL itself). The fixed order avoids deadlocks
-// between appliers; one with a request is retried (40P01).
+// never queue behind the apply for longer than the budget in total (plus the
+// run time of the DDL itself).
+//
+// The budget is also what keeps a request from being the victim of a
+// deadlock with the apply (#220). The apply waits for one table while it
+// holds others, and no order of tables avoids every request: lockUsage takes
+// users before documents, the approval and lockDocumentOwner take documents
+// before users, among others. Those orders are harmless among requests (their
+// table locks do not conflict with each other) but any of them can close a
+// cycle with the apply. PostgreSQL breaks a cycle in the first waiter whose
+// deadlock_timeout runs out while the cycle exists, and a session checks only
+// once. A request can only wait for the apply after the apply asked for its
+// first table, so its check runs at least deadlock_timeout after that; the
+// budget is under half of it, so by then the apply has all its tables (it
+// then waits for none of the app's) or has given up (55P03) and released
+// them. Either way the cycle is gone, the request goes on, and the apply
+// retries. Its own waits are shorter than deadlock_timeout too, so the lock
+// phase ends with 55P03, never 40P01.
 func lockSchemaTables(ctx context.Context, tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, `SELECT quote_ident(relname) FROM pg_class
 		WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND relkind IN ('r', 'p')
@@ -253,7 +270,11 @@ func lockSchemaTables(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return fmt.Errorf("apply schema: list tables: %w", err)
 	}
-	deadline := time.Now().Add(schemaLockTimeout)
+	budget, err := schemaLockBudget(ctx, tx)
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(budget)
 	for _, table := range tables {
 		stmt := "LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE"
 		if left := time.Until(deadline); left >= time.Millisecond {
@@ -268,11 +289,24 @@ func lockSchemaTables(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	// Tables the file creates are new and locked by nobody else; keep a
-	// bound on anything else it touches.
+	// bound on anything else it touches (no request holds such a lock, but a
+	// deadlock there is still retried, 40P01).
 	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", schemaLockTimeout.Milliseconds())); err != nil {
 		return fmt.Errorf("apply schema: lock_timeout: %w", err)
 	}
 	return nil
+}
+
+// schemaLockBudget is how long one attempt may wait for table locks in total:
+// schemaLockTimeout, or less than half of deadlock_timeout where that is
+// shorter (see lockSchemaTables). Requests connect with the same role and
+// database, so they run with the same deadlock_timeout.
+func schemaLockBudget(ctx context.Context, tx pgx.Tx) (time.Duration, error) {
+	var ms int64
+	if err := tx.QueryRow(ctx, "SELECT setting::bigint FROM pg_settings WHERE name = 'deadlock_timeout'").Scan(&ms); err != nil {
+		return 0, fmt.Errorf("apply schema: deadlock_timeout: %w", err)
+	}
+	return min(schemaLockTimeout, time.Duration(ms)*time.Millisecond/2-time.Millisecond), nil
 }
 
 // isLockConflict reports a busy table (55P03) or a deadlock (40P01): both end
