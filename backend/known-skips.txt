@@ -153,3 +153,4 @@ TestLoginLimitSharedAcrossServers
 TestPurgeRunsOncePerClusterHour
 TestPurgeSkipsLockedRateLimitRows
 TestRegisterLimitSharedAcrossServers
+TestFailedParseRetriedOnTheSameConnection
