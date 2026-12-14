@@ -633,9 +633,9 @@ func TestSchemaApplyBoundsTheTotalWaitOfDocuments(t *testing.T) {
 
 // A deadlock between the schema apply and another transaction is retried
 // like a busy table, so a start or "server migrate" does not fail at once
-// (#215, #221). The table-lock phase cannot deadlock any more (its waits end
-// before any deadlock check, #220), so the cycle is formed while the file
-// runs: the file waits for a lock outside the app's tables (an advisory lock
+// (#215, #221). The table-lock phase cannot deadlock any more (its waits
+// with tables held end before any deadlock check, #220, and its first wait
+// holds none, #240), so the cycle is formed while the file runs: the file waits for a lock outside the app's tables (an advisory lock
 // here) that the other transaction holds, and that transaction then reads
 // documents, which the apply holds. The apply waited first, so PostgreSQL
 // aborts it with 40P01 after deadlock_timeout; it must retry and apply.
@@ -857,4 +857,146 @@ func readLongAndCommit(ctx context.Context, pool *pgxpool.Pool, hold time.Durati
 		return
 	}
 	time.Sleep(hold)
+}
+
+// A schema apply must get through steady request traffic whose transactions
+// take a users row and a document in both orders, and no request may fail
+// (#240, #220). A try that meets a request in the opposite order gives up
+// within half of deadlock_timeout; the next begins with the table it failed
+// on and comes soon after, so the apply gets through long before its last
+// resort.
+func TestSchemaApplyGetsThroughSteadyRequestTraffic(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=12") // requests, the apply and spares
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	stop := requestTraffic(t, pool, 8, 10*time.Millisecond)
+
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+	took := time.Since(start)
+	for _, rerr := range stop() {
+		t.Errorf("a request during the schema apply failed: %v", rerr)
+	}
+	if err != nil || !applied {
+		t.Fatalf("apply under steady traffic: applied %t after %.1f s, %v; want applied", applied, took.Seconds(), err)
+	}
+	if took > 30*time.Second-schemaLastResort {
+		t.Errorf("applied after %.1f s, in the last resort; want before it", took.Seconds())
+	}
+	t.Logf("applied after %.1f s", took.Seconds())
+}
+
+// When requests hold users and documents in both orders all the time, no
+// attempt gets both without waiting for one while it holds the other, so the
+// apply gets through only in its last resort, where it waits as before #220
+// and a request may be the deadlock victim (#240).
+func TestSchemaApplyGetsThroughSaturatedTrafficAsALastResort(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=12") // requests, the apply and spares
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	stop := requestTraffic(t, pool, 8, 0)
+
+	budget := schemaLastResort + 3*time.Second
+	applyCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	start := time.Now()
+	applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+	took := time.Since(start)
+	for _, rerr := range stop() {
+		if !hasSQLState(rerr, "40P01") {
+			t.Errorf("a request during the schema apply failed: %v; want only deadlock victims", rerr)
+		}
+	}
+	if err != nil || !applied {
+		t.Fatalf("apply under saturated traffic: applied %t after %.1f s, %v; want applied", applied, took.Seconds(), err)
+	}
+	t.Logf("applied after %.1f s", took.Seconds())
+}
+
+// requestTraffic runs workers that each lock their own users row and read
+// their own document, half of them in each order, with pause between
+// transactions, until the returned function is called. A worker whose
+// transaction fails starts again; the function returns the failures.
+func requestTraffic(t *testing.T, pool *pgxpool.Pool, workers int, pause time.Duration) func() []error {
+	t.Helper()
+	ctx := context.Background()
+	stopped := make(chan struct{})
+	var mu sync.Mutex
+	var failures []error
+	var wg sync.WaitGroup
+	for i := range workers {
+		user, doc := userAndDocument(t, pool, fmt.Sprintf("u%d", i))
+		wg.Add(1)
+		go func(usersFirst bool) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopped:
+					return
+				default:
+				}
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return requestLike(ctx, tx, usersFirst, user, doc)
+				}); err != nil {
+					mu.Lock()
+					failures = append(failures, err)
+					mu.Unlock()
+				}
+				time.Sleep(pause)
+			}
+		}(i%2 == 0)
+	}
+	time.Sleep(200 * time.Millisecond)
+	return func() []error {
+		close(stopped)
+		wg.Wait()
+		return failures
+	}
+}
+
+// userAndDocument adds a user and a document of theirs.
+func userAndDocument(t *testing.T, pool *pgxpool.Pool, name string) (user int64, doc string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ($1, 'x') RETURNING id", name).Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO documents (owner_id, title) VALUES ($1, 'd') RETURNING id::text", user).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	return user, doc
+}
+
+// requestLike locks a users row and reads a document in one of the two
+// orders the app's requests use (lockUsage, then the document; or the
+// document, then its owner as lockDocumentOwner does), with a little work
+// in between.
+func requestLike(ctx context.Context, tx pgx.Tx, usersFirst bool, user int64, doc string) error {
+	type step struct {
+		sql string
+		arg any
+	}
+	steps := []step{
+		{"SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", user},
+		{"SELECT 1 FROM documents WHERE id = $1::uuid FOR SHARE", doc},
+	}
+	if !usersFirst {
+		steps[0], steps[1] = steps[1], steps[0]
+	}
+	steps = append(steps, step{"SELECT docs_count FROM user_usage WHERE user_id = $1", user})
+	for _, s := range steps {
+		if _, err := tx.Exec(ctx, s.sql, s.arg); err != nil {
+			return err
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return nil
 }
