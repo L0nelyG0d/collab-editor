@@ -22,11 +22,12 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
 | access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |
 | doc_versions | id bigserial pk, doc_id fk cascade, name text, state bytea, author_id fk users, created_at |
+| schema_version | id boolean pk default true, version integer, hash text, applied_at |
 | user_usage | user_id pk fk users on delete cascade, docs_count bigint default 0, stored_bytes bigint default 0 |
 | rate_limits | key text pk, count integer, limit integer, reset_at timestamptz |
 | job_runs | job text pk, ran_at timestamptz |
 
-The owner is `documents.owner_id`; `doc_members` holds everyone else.
+The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_version` holds one row, the version (the `-- schema-version: N` line) and SHA-256 of the `schema.sql` last applied: a server start (or `server migrate`) that finds its own version and hash, or a newer version, changes nothing and locks no table (#178, #204). An older file is never applied, so old pods in a rollout or a rollback do not undo newer DDL.
 
 ## Rules
 - Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.

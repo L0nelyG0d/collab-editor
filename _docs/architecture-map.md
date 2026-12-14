@@ -19,7 +19,7 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction; a live write is one statement (`storeUpdateSQL`: owner lock, role re-check, O(1) storage check) | `documents.go` (`roleSQL`), `limits.go` |
 | `limits.go`, `db/schema.sql` | Storage limits; per-owner counters `user_usage` kept by triggers (lock order: users, documents, user_usage) | - |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
-| `store.go`, `db/schema.sql` | Schema applied at every start under an advisory lock, user queries | - |
+| `store.go`, `db/schema.sql` | Schema applied under an advisory lock when `schema_version` records an older version or another hash (start or `server migrate`, #178, #204), user queries | - |
 
 Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`, `testdb_test.go`, the WebSocket client in `sync_test.go`. List a new database test in `known-skips.txt`.
 
