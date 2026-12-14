@@ -661,3 +661,87 @@ func TestSchemaApplyRetriesAfterADeadlock(t *testing.T) {
 		t.Fatalf("apply after a deadlock with a request: applied %t, %v; want applied", r.applied, r.err)
 	}
 }
+
+// A schema apply must never make a request the victim of a deadlock (#220).
+// The create, copy and transfer requests lock their owner's users row
+// (lockUsage) and then touch documents. Before the fix the apply held
+// documents while it waited for user_usage (busy with a live write) and then
+// for users, which the request held: the request had started waiting first,
+// so PostgreSQL aborted it with 40P01 (a 500).
+func TestSchemaApplyDoesNotMakeARequestTheDeadlockVictim(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=10") // live write, request, apply and probes
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var owner, writer int64
+	var doc string
+	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('owner', 'x') RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('writer', 'x') RETURNING id").Scan(&writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO documents (owner_id, title) VALUES ($1, 'd') RETURNING id::text", owner).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+
+	// A live write of another owner is in flight: it holds user_usage.
+	live, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Rollback(ctx) //nolint:errcheck // ended below
+	if _, err := live.Exec(ctx, "UPDATE user_usage SET stored_bytes = stored_bytes WHERE user_id = $1", writer); err != nil {
+		t.Fatal(err)
+	}
+
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	type result struct {
+		applied bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+		done <- result{applied, err}
+	}()
+	waitForLockRequest(t, pool, "user_usage")
+
+	// A copy request: the owner's account first, then the source document.
+	request := make(chan error, 1)
+	go func() {
+		rctx, stop := context.WithTimeout(ctx, 20*time.Second)
+		defer stop()
+		request <- pgx.BeginFunc(rctx, pool, func(tx pgx.Tx) error {
+			if _, _, err := lockUsage(rctx, tx, owner); err != nil {
+				return err
+			}
+			_, err := tx.Exec(rctx, "SELECT 1 FROM documents WHERE id = $1::uuid FOR SHARE", doc)
+			return err
+		})
+	}()
+	// Once the request waits too (or has finished), the live write ends.
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && len(request) == 0; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+			WHERE locktype = 'relation' AND relation = 'user_usage'::regclass AND NOT granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= 2 {
+			break
+		}
+	}
+	if err := live.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-request; err != nil {
+		t.Fatalf("a copy request during a schema apply failed: %v; want it to succeed", err)
+	}
+	if r := <-done; r.err != nil || !r.applied {
+		t.Fatalf("apply: applied %t, %v; want applied", r.applied, r.err)
+	}
+}
