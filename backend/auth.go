@@ -151,7 +151,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !usernameRE.MatchString(req.Username):
+	case !validUsername(req.Username):
 		writeError(w, http.StatusBadRequest, "username must be 3 to 32 characters: a-z, 0-9, _ and -")
 		return
 	case len(req.Password) < minPassword || len(req.Password) > maxPassword:
@@ -188,7 +188,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	// No account can have such a name: answer like an unknown user without
 	// creating limiter keys for arbitrary strings.
-	if !usernameRE.MatchString(req.Username) {
+	if !validUsername(req.Username) {
 		writeError(w, http.StatusUnauthorized, "invalid username or password")
 		return
 	}

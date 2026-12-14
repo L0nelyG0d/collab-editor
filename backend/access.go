@@ -162,6 +162,11 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "role must be editor or viewer")
 		return
 	}
+	username := r.PathValue("username")
+	if !validUsername(username) {
+		writeError(w, http.StatusNotFound, "no such request")
+		return
+	}
 	var userID int64
 	var m memberJSON
 	err := pgx.BeginFunc(r.Context(), s.DB, func(tx pgx.Tx) error {
@@ -183,7 +188,7 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 			DELETE FROM access_requests q USING users u
 			WHERE q.doc_id = $1::uuid AND q.user_id = u.id AND u.username = $2
 			RETURNING q.user_id, EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = q.doc_id AND m.user_id = q.user_id)`,
-			d.ID, r.PathValue("username")).Scan(&userID, &member)
+			d.ID, username).Scan(&userID, &member)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNoRequest
 		}
@@ -232,7 +237,12 @@ func (s *Server) denyAccessRequest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.takeRequest(r, d.ID, r.PathValue("username")); errors.Is(err, errNotFound) {
+	username := r.PathValue("username")
+	if !validUsername(username) {
+		writeError(w, http.StatusNotFound, "no such request")
+		return
+	}
+	if _, err := s.takeRequest(r, d.ID, username); errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "no such request")
 		return
 	} else if err != nil {
@@ -265,6 +275,10 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		return
 	case d.Owner:
 		writeError(w, http.StatusBadRequest, "you already own this document")
+		return
+	}
+	if !validUsername(req.Username) {
+		writeError(w, http.StatusNotFound, "member not found")
 		return
 	}
 	me := userFrom(r.Context()).ID

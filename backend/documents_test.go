@@ -232,7 +232,7 @@ func TestRenameDocument(t *testing.T) {
 			if tt.want != 200 {
 				return
 			}
-			want, _ := validTitle(tt.body.(map[string]string)["title"])
+			want, _ := validTitle("title", tt.body.(map[string]string)["title"])
 			if r.Body["title"] != want || r.Body["createdAt"] != created["createdAt"] {
 				t.Fatalf("body %s, want title %q", r.Raw, want)
 			}
