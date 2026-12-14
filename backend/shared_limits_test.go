@@ -372,3 +372,57 @@ func TestPurgeRunsOncePerClusterHour(t *testing.T) {
 		exec("UPDATE job_runs SET ran_at = ran_at - interval '1 hour' WHERE job = $1", purgeJob)
 	}
 }
+
+// The purge never waits on a rate-limit row that a login or register attempt
+// holds. The attempt locks its keys in key order and the purge's DELETE would
+// lock expired rows in heap order, so two expired keys reached in opposite
+// orders deadlock, and the loser is either the attempt (a 503) or the whole
+// hour's purge. Here an attempt holds one expired row: the purge must skip it,
+// delete the other expired row and commit at once.
+//
+// Not parallel: it purges every expired document and limiter row.
+func TestPurgeSkipsLockedRateLimitRows(t *testing.T) {
+	env := newTestEnv(t)
+	db := env.srv.DB
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, "DELETE FROM job_runs WHERE job = $1", purgeJob); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(context.Background(), "DELETE FROM job_runs WHERE job = $1", purgeJob) })
+
+	prefix := env.srv.limiter.prefix
+	held, free := prefix+"expired-held", prefix+"expired-free"
+	if _, err := db.Exec(ctx, `INSERT INTO rate_limits (key, count, "limit", reset_at)
+		VALUES ($1, 5, 5, now() - interval '1 second'), ($2, 5, 5, now() - interval '1 second')`, held, free); err != nil {
+		t.Fatal(err)
+	}
+
+	// An attempt in flight: it holds the row lock until it commits.
+	attempt, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attempt.Rollback(context.Background()) //nolint:errcheck // cleanup
+	if _, err := attempt.Exec(ctx, "SELECT 1 FROM rate_limits WHERE key = $1 FOR UPDATE", held); err != nil {
+		t.Fatal(err)
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ran, _, err := purgeOnce(pctx, db)
+	if err != nil || !ran {
+		t.Fatalf("purge with a held rate-limit row: ran=%v err=%v, want it to skip the row and commit", ran, err)
+	}
+	if err := attempt.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var heldLeft, freeLeft bool
+	if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM rate_limits WHERE key = $1), EXISTS (SELECT 1 FROM rate_limits WHERE key = $2)",
+		held, free).Scan(&heldLeft, &freeLeft); err != nil {
+		t.Fatal(err)
+	}
+	if !heldLeft || freeLeft {
+		t.Fatalf("after the purge: held row kept=%v (want true), free expired row kept=%v (want false)", heldLeft, freeLeft)
+	}
+	_, _ = db.Exec(context.Background(), "DELETE FROM rate_limits WHERE key = $1", held)
+}
