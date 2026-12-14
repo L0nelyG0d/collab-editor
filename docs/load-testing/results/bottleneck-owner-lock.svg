@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="620" viewBox="0 0 820 620" role="img" aria-label="Same tier, before and after (one change per run)">
+<rect width="820" height="620" fill="#ffffff"/>
+<text x="24" y="28" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="15" font-weight="600" fill="#191919">Same tier, before and after (one change per run)</text>
+<text x="24" y="56" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#191919">p95 latency (ms)</text>
+<line x1="150" x2="150" y1="66" y2="270" stroke="#e6e6e6"/>
+<text x="150" y="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<line x1="254" x2="254" y1="66" y2="270" stroke="#e6e6e6"/>
+<text x="254" y="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">500</text>
+<line x1="358" x2="358" y1="66" y2="270" stroke="#e6e6e6"/>
+<text x="358" y="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">1,000</text>
+<line x1="462" x2="462" y1="66" y2="270" stroke="#e6e6e6"/>
+<text x="462" y="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">1,500</text>
+<line x1="566" x2="566" y1="66" y2="270" stroke="#e6e6e6"/>
+<text x="566" y="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">2,000</text>
+<line x1="670" x2="670" y1="66" y2="270" stroke="#e6e6e6"/>
+<text x="670" y="284" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">2,500</text>
+<text x="142" y="101" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#191919" text-anchor="end">local-10k-b2</text>
+<rect x="150" y="70" width="37.6" height="12" rx="2" fill="#257de0"><title>local-10k-b2 API: 180.7</title></rect>
+<text x="191.58792498239998" y="80" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">API 181</text>
+<rect x="150" y="84" width="63.6" height="12" rx="2" fill="#f47230"><title>local-10k-b2 sync ACK: 306.0</title></rect>
+<text x="217.648" y="94" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">sync ACK 306</text>
+<rect x="150" y="98" width="113.8" height="12" rx="2" fill="#00b894"><title>local-10k-b2 join: 547.0</title></rect>
+<text x="267.776" y="108" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">join 547</text>
+<rect x="150" y="112" width="50.1" height="12" rx="2" fill="#f2a600"><title>local-10k-b2 login/register: 240.9</title></rect>
+<text x="204.1058048608" y="122" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">login/register 241</text>
+<text x="142" y="171" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#191919" text-anchor="end">local-10k-b2-pool16</text>
+<rect x="150" y="140" width="25.6" height="12" rx="2" fill="#257de0"><title>local-10k-b2-pool16 API: 123.2</title></rect>
+<text x="179.635632256" y="150" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">API 123</text>
+<rect x="150" y="154" width="460.1" height="12" rx="2" fill="#f47230"><title>local-10k-b2-pool16 sync ACK: 2,211.9</title></rect>
+<text x="614.0648000000012" y="164" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">sync ACK 2,212</text>
+<rect x="150" y="168" width="194.3" height="12" rx="2" fill="#00b894"><title>local-10k-b2-pool16 join: 934.2</title></rect>
+<text x="348.3239999999997" y="178" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">join 934</text>
+<rect x="150" y="182" width="51.6" height="12" rx="2" fill="#f2a600"><title>local-10k-b2-pool16 login/register: 248.3</title></rect>
+<text x="205.647166428" y="192" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">login/register 248</text>
+<text x="142" y="241" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#191919" text-anchor="end">local-10k-b2-owners</text>
+<rect x="150" y="210" width="14.6" height="12" rx="2" fill="#257de0"><title>local-10k-b2-owners API: 70.1</title></rect>
+<text x="168.5817158656" y="220" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">API 70</text>
+<rect x="150" y="224" width="13.1" height="12" rx="2" fill="#f47230"><title>local-10k-b2-owners sync ACK: 63.0</title></rect>
+<text x="167.10399999999998" y="234" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">sync ACK 63</text>
+<rect x="150" y="238" width="35.0" height="12" rx="2" fill="#00b894"><title>local-10k-b2-owners join: 168.4</title></rect>
+<text x="189.02719999999994" y="248" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">join 168</text>
+<rect x="150" y="252" width="38.6" height="12" rx="2" fill="#f2a600"><title>local-10k-b2-owners login/register: 185.5</title></rect>
+<text x="192.5886969832" y="262" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">login/register 186</text>
+<text x="24" y="336" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="#191919">Throughput over the hold, achieved vs planned (per second)</text>
+<line x1="150" x2="150" y1="346" y2="550" stroke="#e6e6e6"/>
+<text x="150" y="564" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">0</text>
+<line x1="254" x2="254" y1="346" y2="550" stroke="#e6e6e6"/>
+<text x="254" y="564" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">200</text>
+<line x1="358" x2="358" y1="346" y2="550" stroke="#e6e6e6"/>
+<text x="358" y="564" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">400</text>
+<line x1="462" x2="462" y1="346" y2="550" stroke="#e6e6e6"/>
+<text x="462" y="564" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">600</text>
+<line x1="566" x2="566" y1="346" y2="550" stroke="#e6e6e6"/>
+<text x="566" y="564" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">800</text>
+<line x1="670" x2="670" y1="346" y2="550" stroke="#e6e6e6"/>
+<text x="670" y="564" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="11" fill="#666666" text-anchor="middle">1,000</text>
+<text x="142" y="381" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#191919" text-anchor="end">local-10k-b2</text>
+<rect x="150" y="350" width="64.8" height="12" rx="2" fill="#257de0"><title>local-10k-b2 HTTP achieved: 124.6</title></rect>
+<text x="218.77072727272727" y="360" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">HTTP achieved 125</text>
+<rect x="150" y="364" width="74.1" height="12" rx="2" fill="#f47230"><title>local-10k-b2 HTTP planned: 142.6</title></rect>
+<text x="228.14946278189987" y="374" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">HTTP planned 143</text>
+<rect x="150" y="378" width="250.3" height="12" rx="2" fill="#00b894"><title>local-10k-b2 UPDATE achieved: 481.3</title></rect>
+<text x="404.2523636363637" y="388" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">UPDATE achieved 481</text>
+<rect x="150" y="392" width="281.0" height="12" rx="2" fill="#f2a600"><title>local-10k-b2 UPDATE planned: 540.4</title></rect>
+<text x="434.98862019914657" y="402" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">UPDATE planned 540</text>
+<text x="142" y="451" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#191919" text-anchor="end">local-10k-b2-pool16</text>
+<rect x="150" y="420" width="64.5" height="12" rx="2" fill="#257de0"><title>local-10k-b2-pool16 HTTP achieved: 124.0</title></rect>
+<text x="218.50297674418607" y="430" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">HTTP achieved 124</text>
+<rect x="150" y="434" width="74.1" height="12" rx="2" fill="#f47230"><title>local-10k-b2-pool16 HTTP planned: 142.6</title></rect>
+<text x="228.14946278189987" y="444" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">HTTP planned 143</text>
+<rect x="150" y="448" width="239.8" height="12" rx="2" fill="#00b894"><title>local-10k-b2-pool16 UPDATE achieved: 461.1</title></rect>
+<text x="393.757488372093" y="458" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">UPDATE achieved 461</text>
+<rect x="150" y="462" width="281.0" height="12" rx="2" fill="#f2a600"><title>local-10k-b2-pool16 UPDATE planned: 540.4</title></rect>
+<text x="434.98862019914657" y="472" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">UPDATE planned 540</text>
+<text x="142" y="521" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12" fill="#191919" text-anchor="end">local-10k-b2-owners</text>
+<rect x="150" y="490" width="65.8" height="12" rx="2" fill="#257de0"><title>local-10k-b2-owners HTTP achieved: 126.6</title></rect>
+<text x="219.84046511627906" y="500" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">HTTP achieved 127</text>
+<rect x="150" y="504" width="74.1" height="12" rx="2" fill="#f47230"><title>local-10k-b2-owners HTTP planned: 142.6</title></rect>
+<text x="228.14946278189987" y="514" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">HTTP planned 143</text>
+<rect x="150" y="518" width="255.5" height="12" rx="2" fill="#00b894"><title>local-10k-b2-owners UPDATE achieved: 491.4</title></rect>
+<text x="409.5098604651163" y="528" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">UPDATE achieved 491</text>
+<rect x="150" y="532" width="281.0" height="12" rx="2" fill="#f2a600"><title>local-10k-b2-owners UPDATE planned: 540.4</title></rect>
+<text x="434.98862019914657" y="542" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="10" fill="#666666">UPDATE planned 540</text>
+</svg>
