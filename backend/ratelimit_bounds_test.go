@@ -38,14 +38,7 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 	if fill < 1 {
 		t.Fatalf("test database has at least %d rows in every bucket; want space for fixture keys", existing)
 	}
-	rows, err := db.Query(t.Context(), "SELECT addr FROM (SELECT '2001:db8:' || to_hex(i / 65535 + 1) || ':' || to_hex(i % 65535 + 1) || '::' AS addr FROM generate_series(1,262144) i) candidates WHERE (hashtext($1 || 'register|' || addr || '/64') & 255) = $2 LIMIT $3", prefix, bucket, fill+8)
-	if err != nil {
-		t.Fatal(err)
-	}
-	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(addresses) != fill+8 {
-		t.Fatalf("colliding addresses: got %d, err=%v", len(addresses), err)
-	}
+	addresses := registerAddressesInBucket(t, a.srv.limiter, bucket, fill+8)
 
 	attempt := func(h http.Handler, addr string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/api/register", strings.NewReader("{}"))
@@ -82,6 +75,19 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 	if rec := attempt(hb, addresses[0]); rec.Code != http.StatusBadRequest {
 		t.Errorf("an existing key in a full bucket got %d, want 400", rec.Code)
 	}
+}
+
+func registerAddressesInBucket(t *testing.T, l *limiter, bucket, size int) []string {
+	t.Helper()
+	rows, err := l.db.Query(t.Context(), "SELECT addr FROM (SELECT '2001:db8:' || to_hex(i / 65535 + 1) || ':' || to_hex(i % 65535 + 1) || '::' AS addr FROM generate_series(1,262144) i) candidates WHERE (hashtext($1 || 'register|' || addr || '/64') & 255) = $2 LIMIT $3", l.prefix, bucket, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(addresses) != size {
+		t.Fatalf("colliding addresses: got %d, err=%v", len(addresses), err)
+	}
+	return addresses
 }
 
 // A CHECK constraint makes even a transient insertion of an unneeded key
