@@ -166,6 +166,53 @@ describe('useCollabSession: the unsynced mark', () => {
     newer.unmount()
   })
 
+  it('keeps the shared mark when a different editor holds an unacked edit', async () => {
+    localStorage.removeItem(mark)
+    const store = new MemoryDocStore()
+    const server = new FakeSyncServer()
+    const open = () => {
+      const socket = new FakeWebSocket('ws://test/api/documents/doc-1/ws')
+      const createSocket = () => socket
+      const hook = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+      server.accept(socket)
+      act(() => server.flush())
+      return hook
+    }
+    const older = open()
+    const newer = open()
+    await waitFor(() => {
+      expect(older.result.current.local.ready).toBe(true)
+      expect(newer.result.current.local.ready).toBe(true)
+    })
+
+    // Both editors loaded the local copy before either edit. LocalStorage
+    // events are not delivered here, and the older edit never leaves its buffer.
+    act(() => older.result.current.session!.doc.getText('older').insert(0, 'still pending'))
+    act(() => newer.result.current.session!.doc.getText('newer').insert(0, 'already acked'))
+    newer.unmount()
+    await act(async () => server.flush())
+
+    const stored = server.storedDoc()
+    expect(stored.getText('newer').toString()).toBe('already acked')
+    expect(stored.getText('older').toString()).toBe('')
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    stored.destroy()
+    older.unmount()
+    await act(async () => server.flush())
+  })
+
+  it('ends an earlier drain before discarding this document’s local copy', async () => {
+    const { socket, store, unmount } = await editInsideWindow()
+    unmount()
+    expect(socket.closedByClient).toBeNull()
+
+    const createSocket = (url: string) => new FakeWebSocket(url)
+    const reopened = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+    await act(async () => reopened.result.current.discardLocal())
+    expect(socket.closedByClient).toEqual({ code: 1000 })
+    reopened.unmount()
+  })
+
   it('keeps the mark of offline edits loaded while read-only until a sync sends them, also when the role becomes editor without a reconnect (#95)', async () => {
     localStorage.clear()
     // The device holds an offline edit the server lacks, and remembers that.
