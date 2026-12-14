@@ -65,8 +65,15 @@ type hub struct {
 	// logger returns the logger for room-wide events (nil: slog.Default).
 	logger func() *slog.Logger
 	// onWrite, if set, runs in a connection's writer before each frame is
-	// written (tests use it to hold a frame).
+	// written, with the first fragment of a STATE message written in pieces
+	// (tests use it to hold a frame).
 	onWrite func(frame []byte)
+
+	// joinGrace and joinMinRate (bytes per second) set the deadline of a
+	// join's opening state: joinGrace plus its size at joinMinRate
+	// (syncjoin.go; tests shorten them).
+	joinGrace   time.Duration
+	joinMinRate int64
 
 	// Memory limits (synclimits.go), set before the first connection.
 	joins       *joinGate
@@ -79,7 +86,8 @@ type hub struct {
 
 func newHub(db *pgxpool.Pool) *hub {
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{}}
+	h := &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{},
+		joinGrace: joinGrace, joinMinRate: joinMinRate}
 	h.setLimits(defaultSyncLimits)
 	return h
 }
@@ -288,10 +296,12 @@ func (rm *room) closeAll(code websocket.StatusCode, reason string) {
 	}
 }
 
-// join sends c the stored state (snapshot, then the log) and SYNC_DONE, then
-// adds it to the broadcast set. It re-reads the caller's role in the same
-// transaction: a role that changed since the handshake closes with 4403, and
-// the membership role behind it is refreshed. Room goroutine only.
+// join checks the caller's role and hands c the opening state, which its
+// writer streams from the database (syncjoin.go): the snapshot, the log up
+// to the last seq read here, then SYNC_DONE. c then joins the broadcast
+// set, so the live frames queued for it follow the state. A role that
+// changed since the handshake closes with 4403, and the membership role
+// behind it is refreshed. Room goroutine only.
 func (rm *room) join(c *syncConn) {
 	if rm.gone {
 		c.closeWith(closeNotFound, "document deleted")
@@ -299,63 +309,41 @@ func (rm *room) join(c *syncConn) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	var lastSeq int64
-	err := pgx.BeginTxFunc(ctx, rm.hub.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
-		func(tx pgx.Tx) error {
-			var snapshot []byte
-			var snapshotSeq int64
-			var role *string
-			var memberRole string
-			err := tx.QueryRow(ctx, `SELECT d.snapshot, d.snapshot_seq, d.last_seq, `+roleSQL("$2")+`, COALESCE(m.role, '')
-				FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
-				WHERE d.id = $1::uuid AND d.trashed_at IS NULL`, rm.id, c.userID).
-				Scan(&snapshot, &snapshotSeq, &lastSeq, &role, &memberRole)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return errNotFound
-			}
-			if err != nil {
-				return err
-			}
-			if role == nil || *role != c.role {
-				return errRoleChanged
-			}
-			c.memberRole = memberRole
-			if snapshot != nil {
-				c.sendBulk(seqFrame(msgState, uint64(snapshotSeq), snapshot))
-			}
-			rows, err := tx.Query(ctx,
-				"SELECT seq, data FROM doc_updates WHERE doc_id = $1::uuid AND seq > $2 ORDER BY seq", rm.id, snapshotSeq)
-			if err != nil {
-				return err
-			}
-			var seq int64
-			var data []byte
-			_, err = pgx.ForEachRow(rows, []any{&seq, &data}, func() error {
-				c.sendBulk(seqFrame(msgState, uint64(seq), data))
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			c.sendBulk(seqFrame(msgSyncDone, uint64(lastSeq), nil))
-			return nil
-		})
+	js := &joinStream{hub: rm.hub, gate: rm.hub.joins, docID: rm.id}
+	var snapshotLen *int64
+	var logBytes int64
+	var role *string
+	var memberRole string
+	err := rm.hub.db.QueryRow(ctx, `SELECT d.snapshot_seq, octet_length(d.snapshot), d.last_seq, d.log_bytes, `+roleSQL("$2")+`,
+			COALESCE(m.role, '')
+		FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
+		WHERE d.id = $1::uuid AND d.trashed_at IS NULL`, rm.id, c.userID).
+		Scan(&js.snapshotSeq, &snapshotLen, &js.lastSeq, &logBytes, &role, &memberRole)
 	switch {
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, pgx.ErrNoRows):
 		rm.gone = true
 		c.closeWith(closeNotFound, "document deleted")
-	case errors.Is(err, errRoleChanged):
-		c.closeWith(closeForbidden, "access changed")
+		return
 	case err != nil:
 		c.log.Error("sync: load", slog.String("doc_id", rm.id), slog.Any("error", err))
 		c.closeWith(websocket.StatusInternalError, "internal error")
-	default:
-		if len(rm.conns) > 0 && lastSeq != rm.seq {
-			rm.resync() // the others miss rows that c was just sent
-		}
-		rm.seq = lastSeq
-		rm.conns[c] = struct{}{}
+		return
+	case role == nil || *role != c.role:
+		c.closeWith(closeForbidden, "access changed")
+		return
 	}
+	c.memberRole = memberRole
+	js.snapshotLen = -1
+	if snapshotLen != nil {
+		js.snapshotLen = *snapshotLen
+	}
+	js.deadline = rm.hub.joinDeadline(max(js.snapshotLen, 0) + logBytes)
+	if len(rm.conns) > 0 && js.lastSeq != rm.seq {
+		rm.resync() // the others miss rows that c is about to be sent
+	}
+	rm.seq = js.lastSeq
+	c.startJoin(js)
+	rm.conns[c] = struct{}{}
 }
 
 // update commits one client update, then acks it to the sender and
@@ -628,6 +616,8 @@ type syncConn struct {
 	// ticket admitted the join; released once SYNC_DONE is written or the
 	// connection ends.
 	ticket *joinTicket
+	// join is the opening state the writer still has to stream.
+	join *joinStream
 }
 
 func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syncConn {
@@ -643,7 +633,7 @@ func (c *syncConn) setTicket(t *joinTicket) {
 	c.ticket = t
 }
 
-// releaseTicket returns the join's slot and bytes, if it holds them.
+// releaseTicket returns the join's slot, if it holds it.
 func (c *syncConn) releaseTicket() {
 	c.mu.Lock()
 	t := c.ticket
@@ -678,20 +668,6 @@ func (c *syncConn) send(frame []byte) {
 	c.signal()
 }
 
-// sendBulk queues a frame of the opening state. It is not counted against
-// maxQueued: a slow client must still be able to open a large document,
-// and the log's size is bounded by compaction, not by how fast one reader is.
-// The hub's join gate bounds these bytes across all connections instead.
-func (c *syncConn) sendBulk(frame []byte) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closing != nil || c.dead {
-		return
-	}
-	c.queue = append(c.queue, frame)
-	c.signal()
-}
-
 // closeWith closes the connection with code after the queued frames are
 // written. The first call wins.
 func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
@@ -703,11 +679,15 @@ func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
 	c.signal()
 }
 
-// writeLoop writes queued frames until the connection is closed. Writing
-// SYNC_DONE ends the join, and so does the end of the connection.
+// writeLoop writes the opening state, then the queued frames, until the
+// connection is closed. Writing SYNC_DONE ends the join, and so does the
+// end of the connection.
 func (c *syncConn) writeLoop() {
 	defer c.releaseTicket()
 	for range c.wake {
+		if js := c.takeJoin(); js != nil && !c.finishJoin(js) {
+			return
+		}
 		c.mu.Lock()
 		frames, closing, dead := c.queue, c.closing, c.dead
 		c.queue, c.queued = nil, 0
@@ -726,16 +706,38 @@ func (c *syncConn) writeLoop() {
 				c.ws.CloseNow() //nolint:errcheck // the connection is broken
 				return
 			}
-			frames[i] = nil // a large opening state is freed as it is written
-			if f[0] == msgSyncDone {
-				c.releaseTicket()
-			}
+			frames[i] = nil
 		}
 		if closing != nil {
 			c.ws.Close(closing.code, closing.reason) //nolint:errcheck // best effort
 			return
 		}
 	}
+}
+
+// finishJoin streams js and ends the join; false when the connection was
+// dropped.
+func (c *syncConn) finishJoin(js *joinStream) bool {
+	err := c.streamJoin(js)
+	var ce *joinCloseError
+	switch {
+	case err == nil:
+		c.releaseTicket()
+	case errors.Is(err, errJoinStopped):
+	case errors.As(err, &ce):
+		c.closeWith(ce.code, ce.reason)
+	case errors.Is(err, errJoinTooSlow):
+		c.log.Warn("sync: join too slow, dropped", slog.String("doc_id", js.docID))
+		c.ws.CloseNow() //nolint:errcheck // the client reads the state too slowly
+		return false
+	case errors.Is(err, errJoinAbort):
+		c.ws.CloseNow() //nolint:errcheck // the socket failed or a message is half written
+		return false
+	default:
+		c.log.Error("sync: load", slog.String("doc_id", js.docID), slog.Any("error", err))
+		c.closeWith(websocket.StatusInternalError, "internal error")
+	}
+	return true
 }
 
 // pingLoop detects dead peers until ctx ends.
@@ -820,7 +822,7 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 // hub shuts down first, c closes with 1001; when ctx ends otherwise, the
 // client has left and nothing is posted.
 func (h *hub) admitJoin(ctx context.Context, rm *room, c *syncConn) {
-	t, err := h.joins.admit(ctx, func() int64 { return h.joinSize(ctx, rm.id) })
+	t, err := h.joins.admit(ctx, c.userID)
 	if err != nil {
 		if h.ctx.Err() != nil {
 			c.closeWith(websocket.StatusGoingAway, "server shutting down")

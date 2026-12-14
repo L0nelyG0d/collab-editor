@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -265,4 +268,160 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 			t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
 		}
 	})
+}
+
+// The opening state is read in pieces: a snapshot and a log row larger than
+// one piece arrive whole, as one STATE frame each, between small rows.
+func TestSyncJoinSendsLargeValuesInPieces(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	c, _ := env.registered()
+	id := c.createDoc("Pieces")["id"].(string)
+	snap := strings.Repeat("abcdefghij", 104858)  // 1 MiB and 4 bytes: five pieces
+	big := strings.Repeat("Z", joinPiece) + "end" // one piece and 3 bytes
+	ctx := context.Background()
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET snapshot = convert_to($2, 'UTF8'), snapshot_seq = 1, last_seq = 4
+		WHERE id = $1::uuid`, id, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `INSERT INTO doc_updates (doc_id, seq, data)
+		VALUES ($1::uuid, 2, 'two'), ($1::uuid, 3, convert_to($2, 'UTF8')), ($1::uuid, 4, 'four')`, id, big); err != nil {
+		t.Fatal(err)
+	}
+	_, states, last := env.join(c, id)
+	want := []seqMsg{{1, snap}, {2, "two"}, {3, big}, {4, "four"}}
+	if len(states) != len(want) || last != 4 {
+		t.Fatalf("got %d frames, last seq %d; want %d, 4", len(states), last, len(want))
+	}
+	for i := range want {
+		if states[i].seq != want[i].seq || states[i].data != want[i].data {
+			t.Errorf("frame %d: seq %d, %d bytes; want seq %d, %d bytes", i, states[i].seq, len(states[i].data),
+				want[i].seq, len(want[i].data))
+		}
+	}
+}
+
+// Rows compacted while a join streams them are replaced by the snapshot
+// that took their place: the join sends it and goes on after it.
+func TestSyncJoinContinuesAfterCompaction(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	c, _ := env.registered()
+	id := c.createDoc("Compacted")["id"].(string)
+	row := strings.Repeat("r", 200<<10) // one row per piece
+	ctx := context.Background()
+	if _, err := env.srv.DB.Exec(ctx, `INSERT INTO doc_updates (doc_id, seq, data)
+		SELECT $1::uuid, s, convert_to($2, 'UTF8') FROM generate_series(1, 3) s`, id, row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET last_seq = 3 WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	held, hold := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	env.srv.hub.onWrite = func(f []byte) {
+		if f[0] == msgState && binary.BigEndian.Uint64(f[1:9]) == 1 {
+			once.Do(func() { close(held); <-hold })
+		}
+	}
+	w, res, err := env.dial(c, id)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	<-held
+	// A client compacts up to seq 2 while row 1 is being written.
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET snapshot = 'S2', snapshot_seq = 2 WHERE id = $1::uuid;`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `DELETE FROM doc_updates WHERE doc_id = $1::uuid AND seq <= 2`, id); err != nil {
+		t.Fatal(err)
+	}
+	close(hold)
+	states, last := w.readSync()
+	got := make([]string, len(states))
+	for i, s := range states {
+		got[i] = fmt.Sprintf("%d:%d", s.seq, len(s.data))
+	}
+	if want := []string{"1:204800", "2:2", "3:204800"}; strings.Join(got, " ") != strings.Join(want, " ") || last != 3 {
+		t.Fatalf("got frames %v, last seq %d; want %v, 3", got, last, want)
+	}
+}
+
+// #225: a join must finish by its deadline, its grace plus its size at the
+// minimum rate; a client that reads more slowly is dropped and its slot
+// goes to the next join. Here: 0.5 s plus 16 MiB at 4 MiB/s, a client
+// reading 1 MiB a second, one slot.
+func TestSyncSlowJoinDroppedAtDeadline(t *testing.T) {
+	env := newTestEnv(t)
+	l := defaultSyncLimits
+	l.MaxJoins = 1
+	env.srv.hub.setLimits(l)
+	env.srv.hub.joinGrace, env.srv.hub.joinMinRate = 500*time.Millisecond, 4<<20
+	ts := slowServer(env)
+	slow, _ := env.registered()
+	big := slow.createDoc("Big")["id"].(string)
+	fillLog(t, env, big, 16, 1<<20)
+	conn, err := dialSlow(env, ts.URL, slow, big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	var read atomic.Int32
+	slowDone := make(chan error, 1)
+	go func() { slowDone <- trickle(conn, time.Second, &read) }()
+	time.Sleep(300 * time.Millisecond)
+
+	c, _ := env.registered()
+	w, res, err := env.dial(c, c.createDoc("Small")["id"].(string))
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	if !readFrames(w).untilSyncDone(t, 10*time.Second) {
+		t.Fatal("the next join did not open within 10 s")
+	}
+	opened := time.Since(start)
+	select {
+	case err := <-slowDone:
+		if err == nil {
+			t.Fatal("the slow client got SYNC_DONE, want it dropped at the deadline")
+		}
+		t.Logf("slow client dropped after %d frames (%v); the next join opened at +%v", read.Load(), err, opened.Round(time.Millisecond))
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the slow client was not dropped, read %d frames", read.Load())
+	}
+	if opened < 3*time.Second {
+		t.Errorf("the next join opened at +%v, want it to wait for the only slot until the deadline (4.5 s)", opened)
+	}
+}
+
+func TestJoinGateUserShare(t *testing.T) {
+	t.Parallel()
+	if got := joinsPerUser(32); got != 8 {
+		t.Errorf("joinsPerUser(32) = %d, want 8", got)
+	}
+	if got := joinsPerUser(2); got != 1 {
+		t.Errorf("joinsPerUser(2) = %d, want 1", got)
+	}
+	g := newJoinGate(syncLimits{MaxJoins: 8, MaxJoinBytes: 1 << 20})
+	ctx := context.Background()
+	a1, _ := g.admit(ctx, 1)
+	a2, _ := g.admit(ctx, 1)
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := g.admit(short, 1); err == nil {
+		t.Fatal("user 1 got a third of 8 slots, want at most 2")
+	}
+	b, err := g.admit(ctx, 2)
+	if err != nil {
+		t.Fatalf("user 2: %v", err)
+	}
+	for _, tk := range []*joinTicket{a1, a2, b, a1} { // a second release is a no-op
+		tk.release()
+	}
+	if n := len(g.users); n != 0 {
+		t.Errorf("%d users left in the gate after every release, want 0", n)
+	}
+	if !g.slots.TryAcquire(8) {
+		t.Error("the slots were not all returned")
+	}
 }

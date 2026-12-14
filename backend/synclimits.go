@@ -17,11 +17,13 @@ import (
 // memory. The defaults fit the 256Mi pod (README, "Sync memory").
 type syncLimits struct {
 	// MaxJoins bounds the joins in progress: from loading the opening state
-	// until its SYNC_DONE is written to the socket (SYNC_MAX_JOINS).
+	// until its SYNC_DONE is written to the socket (SYNC_MAX_JOINS). One
+	// user holds at most a quarter of them (joinsPerUser).
 	MaxJoins int
-	// MaxJoinBytes bounds the opening-state bytes queued and not yet written,
-	// over all joins in progress (SYNC_MAX_JOIN_MB). A join larger than all
-	// of it waits until it can run alone.
+	// MaxJoinBytes bounds the opening-state bytes in memory over all joins
+	// in progress (SYNC_MAX_JOIN_MB). Each join streams its state and holds
+	// one share (joinShare, 512 KiB) of it at a time, whatever the size of
+	// the document; a join waits for a share when the budget is taken.
 	MaxJoinBytes int64
 	// MaxQueued bounds the live frames queued for one client; a client
 	// further behind is dropped and resyncs on reconnect (SYNC_MAX_QUEUED_MB).
@@ -85,70 +87,94 @@ func shutdownTimeout(closeWindow time.Duration) time.Duration {
 	return max(10*time.Second, closeWindow+5*time.Second)
 }
 
-// joinGate admits joins: at most MaxJoins at a time and at most MaxJoinBytes
-// of opening state queued. Waiters are served in arrival order.
+// joinGate admits joins, at most MaxJoins at a time and at most perUser of
+// them for one user (#225), in arrival order, and holds the opening-state
+// budget that admitted joins take shares of while they stream
+// (syncjoin.go).
 type joinGate struct {
-	slots    *semaphore.Weighted
-	bytes    *semaphore.Weighted
-	maxBytes int64
+	slots   *semaphore.Weighted
+	bytes   *semaphore.Weighted
+	perUser int64
+
+	mu    sync.Mutex
+	users map[int64]*userJoins
 }
+
+// userJoins are one user's joins at the gate: admitted or waiting.
+type userJoins struct {
+	slots *semaphore.Weighted
+	refs  int
+}
+
+// joinsPerUser is one user's share of the join slots: a quarter, so that
+// stalling every slot takes at least four accounts.
+func joinsPerUser(maxJoins int) int64 { return int64(max(1, maxJoins/4)) }
 
 func newJoinGate(l syncLimits) *joinGate {
 	return &joinGate{
-		slots:    semaphore.NewWeighted(int64(l.MaxJoins)),
-		bytes:    semaphore.NewWeighted(l.MaxJoinBytes),
-		maxBytes: l.MaxJoinBytes,
+		slots:   semaphore.NewWeighted(int64(l.MaxJoins)),
+		bytes:   semaphore.NewWeighted(max(l.MaxJoinBytes, joinShare)),
+		perUser: joinsPerUser(l.MaxJoins),
+		users:   map[int64]*userJoins{},
 	}
 }
 
-// joinTicket is one admitted join; release returns its slot and bytes, once.
+// joinTicket is one admitted join; release returns its slots, once.
 type joinTicket struct {
-	gate  *joinGate
-	bytes int64
-	once  sync.Once
+	gate *joinGate
+	user int64
+	once sync.Once
 }
 
-// admit waits for a slot, then for size bytes (capped at the whole budget,
-// so a larger join still runs, alone). size is read by estimate once the
-// slot is held, so at most MaxJoins estimates run at a time. It returns
-// ctx's error when ctx ends first.
-func (g *joinGate) admit(ctx context.Context, estimate func() int64) (*joinTicket, error) {
+// admit waits for one of user's slots, then for a slot of the pod. It
+// returns ctx's error when ctx ends first.
+func (g *joinGate) admit(ctx context.Context, user int64) (*joinTicket, error) {
+	u := g.userJoins(user)
+	if err := u.slots.Acquire(ctx, 1); err != nil {
+		g.forget(user)
+		return nil, err
+	}
 	if err := g.slots.Acquire(ctx, 1); err != nil {
+		u.slots.Release(1)
+		g.forget(user)
 		return nil, err
 	}
-	size := min(max(estimate(), 1), g.maxBytes)
-	if err := g.bytes.Acquire(ctx, size); err != nil {
-		g.slots.Release(1)
-		return nil, err
+	return &joinTicket{gate: g, user: user}, nil
+}
+
+func (g *joinGate) userJoins(user int64) *userJoins {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	u := g.users[user]
+	if u == nil {
+		u = &userJoins{slots: semaphore.NewWeighted(g.perUser)}
+		g.users[user] = u
 	}
-	return &joinTicket{gate: g, bytes: size}, nil
+	u.refs++
+	return u
+}
+
+// forget drops one reference to user's joins, and the entry with the last.
+func (g *joinGate) forget(user int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if u := g.users[user]; u != nil {
+		if u.refs--; u.refs == 0 {
+			delete(g.users, user)
+		}
+	}
 }
 
 func (t *joinTicket) release() {
 	t.once.Do(func() {
-		t.gate.bytes.Release(t.bytes)
-		t.gate.slots.Release(1)
+		g := t.gate
+		g.slots.Release(1)
+		g.mu.Lock()
+		u := g.users[t.user]
+		g.mu.Unlock()
+		u.slots.Release(1)
+		g.forget(t.user)
 	})
-}
-
-// joinSizeSQL estimates the bytes of the opening state of document $1: the
-// snapshot and the log after it, with each frame's 9-byte header.
-// octet_length reads a stored value's length without decompressing it.
-const joinSizeSQL = `SELECT COALESCE(octet_length(d.snapshot) + 9, 0)
-	+ COALESCE((SELECT sum(octet_length(u.data) + 9) FROM doc_updates u
-		WHERE u.doc_id = d.id AND u.seq > d.snapshot_seq), 0) + 9
-	FROM documents d WHERE d.id = $1::uuid`
-
-// joinSize estimates docID's opening state; 0 when it cannot be read (the
-// join then finds out why).
-func (h *hub) joinSize(ctx context.Context, docID string) int64 {
-	ctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
-	defer cancel()
-	var n int64
-	if err := h.db.QueryRow(ctx, joinSizeSQL, docID).Scan(&n); err != nil {
-		return 0
-	}
-	return n
 }
 
 // Shutdown closes sockets in batches of at least closeMinBatch, at most
