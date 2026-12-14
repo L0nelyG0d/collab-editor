@@ -291,3 +291,235 @@ describe('sortNewestFirst', () => {
     expect(sorted.map((d) => d.id)).toEqual(order)
   })
 })
+
+describe('dashboard paging (#179)', () => {
+  /** n documents of amara's, "Doc 1" the newest. */
+  function withDocs(n: number) {
+    const api = signedIn()
+    for (let i = n; i >= 1; i--) api.addDoc(`Doc ${i}`, 'amara')
+    return api
+  }
+
+  it('shows the first 50 and loads the rest on "Show more", then stops', async () => {
+    const api = withDocs(120)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    expect(rows()).toHaveLength(50)
+
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(rows()).toHaveLength(100))
+    // Focus lands on the first new row, and the new rows are announced.
+    expect(screen.getByRole('link', { name: 'Doc 51' })).toHaveFocus()
+    expect(screen.getByText('Showing 50 more documents.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(rows()).toHaveLength(120))
+    expect(screen.getByRole('link', { name: 'Doc 101' })).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+
+    const titles = rows().map((r) => within(r).getByRole('link').textContent)
+    expect(titles).toEqual(Array.from({ length: 120 }, (_, i) => `Doc ${i + 1}`))
+    const listCalls = api.calls.filter((c) => c.method === 'listDocuments').map((c) => c.args[0] as { cursor?: string })
+    expect(listCalls).toHaveLength(3)
+    expect(listCalls[0].cursor).toBeUndefined()
+    expect(listCalls[1].cursor).toEqual(expect.any(String))
+  })
+
+  it('has no "Show more" when everything fits on one page', async () => {
+    renderApp(withDocs(50).services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    expect(rows()).toHaveLength(50)
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the search when loading more of its results', async () => {
+    const api = withDocs(60)
+    for (let i = 1; i <= 55; i++) api.addDoc(`Plan ${i}`, 'amara', {}, `2026-10-01T10:${String(60 - i).padStart(2, '0')}:00Z`)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'plan')
+    await screen.findByRole('link', { name: 'Plan 1' })
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Doc 1' })).not.toBeInTheDocument())
+    expect(rows()).toHaveLength(50)
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(rows()).toHaveLength(55))
+    expect(rows().every((r) => within(r).getByRole('link').textContent!.startsWith('Plan'))).toBe(true)
+    const last = api.calls.filter((c) => c.method === 'listDocuments').at(-1)!.args[0] as { q?: string; cursor?: string }
+    expect(last).toEqual({ q: 'plan', cursor: expect.any(String) })
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+  })
+
+  it('says when loading more fails and lets the user try again', async () => {
+    const api = withDocs(60)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    api.failNext('listDocuments', 500)
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem. Try again in a moment.')
+    expect(rows()).toHaveLength(50)
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(rows()).toHaveLength(60))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('drops a page that arrives after a new search started', async () => {
+    const api = withDocs(60)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    // Hold the "Show more" response until the search has replaced the list.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (options?.cursor) await held
+      return original(options)
+    }
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'Doc 7')
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 7'])
+  })
+
+  it('drops a page asked for while a search is on its way (#206)', async () => {
+    const api = withDocs(60)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    // Hold the search and the "Show more" page; the old list and its button stay on screen meanwhile.
+    let releaseSearch!: () => void
+    let releaseMore!: () => void
+    const searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve))
+    const moreHeld = new Promise<void>((resolve) => (releaseMore = resolve))
+    let searchSent = false
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (options?.cursor) await moreHeld
+      else if (options?.q) {
+        searchSent = true
+        await searchHeld
+      }
+      return original(options)
+    }
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'Doc 7')
+    await waitFor(() => expect(searchSent).toBe(true))
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    releaseSearch()
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    releaseMore()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 7'])
+    expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
+  })
+
+  /** Moves each shown document to the trash through the page. */
+  async function trashAllShown(user: ReturnType<typeof renderApp>['user']) {
+    for (const row of rows()) {
+      const title = within(row).getByRole('link').textContent!
+      await user.click(screen.getByRole('button', { name: `Move “${title}” to the trash` }))
+      await user.click(screen.getByRole('button', { name: 'Move to trash' }))
+      await screen.findByText(`Moved “${title}” to the trash.`)
+    }
+  }
+
+  it('never says the list is empty while more documents remain (#209)', async () => {
+    const api = withDocs(51)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    await trashAllShown(user)
+
+    expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+    // The next page takes the place of the removed rows; focus stays where the last removal put it.
+    expect(await screen.findByRole('link', { name: 'Doc 51' })).toBeInTheDocument()
+    expect(rows()).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'Documents' })).toHaveFocus()
+    expect(screen.getByText('Showing 1 more document.')).toBeInTheDocument()
+    expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+  })
+
+  it('moves focus to the first new row when more is loaded into an emptied list (#209)', async () => {
+    const api = withDocs(51)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    api.failNext('listDocuments', 500)
+    await trashAllShown(user)
+
+    expect(screen.queryByText(/No documents yet/)).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server ran into a problem.')
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('link', { name: 'Doc 51' })).toHaveFocus()
+  })
+
+  it('does not load more into an emptied list that a search is replacing (#209)', async () => {
+    const api = withDocs(51)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    let releaseSearch!: () => void
+    const searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve))
+    let searchSent = false
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (options?.q) {
+        searchSent = true
+        await searchHeld
+      }
+      return original(options)
+    }
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'Doc 5')
+    await waitFor(() => expect(searchSent).toBe(true))
+    await trashAllShown(user)
+    await new Promise((r) => setTimeout(r, 20))
+    const cursorCalls = () => api.calls.filter((c) => c.method === 'listDocuments' && (c.args[0] as { cursor?: string })?.cursor)
+    expect(cursorCalls()).toHaveLength(0)
+
+    releaseSearch()
+    expect(await screen.findByRole('link', { name: 'Doc 51' })).toBeInTheDocument()
+    expect(rows().map((r) => within(r).getByRole('link').textContent)).toEqual(['Doc 51'])
+    expect(cursorCalls()).toHaveLength(0)
+  })
+
+  it('leaves the new list\'s "Show more" ready after dropping the old page (#206)', async () => {
+    const api = withDocs(60)
+    for (let i = 1; i <= 55; i++) api.addDoc(`Plan ${i}`, 'amara', {}, `2026-10-01T10:${String(60 - i).padStart(2, '0')}:00Z`)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+
+    let releaseSearch!: () => void
+    let releaseMore!: () => void
+    const searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve))
+    const moreHeld = new Promise<void>((resolve) => (releaseMore = resolve))
+    let held = true
+    let searchSent = false
+    const original = api.listDocuments.bind(api)
+    api.listDocuments = async (options) => {
+      if (held && options?.cursor) await moreHeld
+      else if (held && options?.q) {
+        searchSent = true
+        await searchHeld
+      }
+      return original(options)
+    }
+    await user.type(screen.getByRole('searchbox', { name: 'Search documents' }), 'plan')
+    await waitFor(() => expect(searchSent).toBe(true))
+    await user.click(screen.getByRole('button', { name: 'Show more' }))
+    releaseSearch()
+    await screen.findByRole('link', { name: 'Plan 1' })
+    releaseMore()
+    await new Promise((r) => setTimeout(r, 20))
+    held = false
+
+    expect(rows()).toHaveLength(50)
+    expect(rows().every((r) => within(r).getByRole('link').textContent!.startsWith('Plan'))).toBe(true)
+    const button = screen.getByRole('button', { name: 'Show more' })
+    expect(button).toBeEnabled()
+    await user.click(button)
+    await waitFor(() => expect(rows()).toHaveLength(55))
+    expect(rows().every((r) => within(r).getByRole('link').textContent!.startsWith('Plan'))).toBe(true)
+  })
+})

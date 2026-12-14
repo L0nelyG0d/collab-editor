@@ -250,3 +250,12 @@
     margin-left: -8px;
   }
 }
+
+/* "Show more" under a paged list (#179). */
+.show-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 20px;
+}

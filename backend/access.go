@@ -195,7 +195,7 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 		if userID == ownerID || member {
 			return errConflict
 		}
-		m, err = upsertMember(r.Context(), tx, d.ID, userID, req.Role, userFrom(r.Context()).ID)
+		m, err = upsertMember(r.Context(), tx, d.ID, userID, req.Role, userFrom(r.Context()).ID, s.Limits)
 		return err
 	})
 	if writeApproveError(w, r, err) {
@@ -219,6 +219,7 @@ func writeApproveError(w http.ResponseWriter, r *http.Request, err error) bool {
 		writeError(w, http.StatusForbidden, "only the owner can manage access")
 	case errors.Is(err, errConflict):
 		writeError(w, http.StatusConflict, "this user already has access; change their role in the member list")
+	case writeLimitError(w, err): // answered 422
 	default:
 		internalError(w, r, err)
 	}
@@ -332,6 +333,14 @@ func (s *Server) transfer(ctx context.Context, docID string, me int64, username 
 		}
 		if err := s.checkTransferFits(ctx, tx, docID, count, used); err != nil {
 			return err
+		}
+		// me stays on as an editor, which must fit their membership limit.
+		var full bool
+		if err := tx.QueryRow(ctx, membershipsFullSQL, me, s.Limits.MembershipsPerUser).Scan(&full); err != nil {
+			return err
+		}
+		if full {
+			return s.Limits.ownMembershipsError()
 		}
 		return handOver(ctx, tx, docID, me, newOwner)
 	})

@@ -8,6 +8,11 @@ export type LinkRole = NonNullable<Schemas['Document']['linkRole']>
 export type Credentials = operations['register']['requestBody']['content']['application/json']
 
 export type DocumentInfo = Schemas['Document']
+/** One page of the document list; `nextCursor` is null on the last page. */
+export interface DocumentPage {
+  documents: DocumentInfo[]
+  nextCursor: string | null
+}
 export type Member = Schemas['Member']
 
 export type AccessRequest = Schemas['AccessRequest']

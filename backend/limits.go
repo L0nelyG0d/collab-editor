@@ -18,13 +18,19 @@ type limits struct {
 	DocumentsPerUser    int
 	VersionsPerDocument int
 	StoragePerUser      int64 // bytes of snapshots, update log and versions
+	// MembershipsPerUser bounds the documents a user is a member of (not
+	// the owner), because every page of their document list reads all of
+	// their memberships (#207, listSQL). Concurrent additions can pass it by
+	// the requests that race; it bounds a cost, it is not a quota.
+	MembershipsPerUser int
 }
 
 // defaultLimits are temporary values, to be reviewed with real usage.
-var defaultLimits = limits{DocumentsPerUser: 100, VersionsPerDocument: 50, StoragePerUser: 200 << 20}
+var defaultLimits = limits{DocumentsPerUser: 100, VersionsPerDocument: 50, StoragePerUser: 200 << 20, MembershipsPerUser: 1000}
 
 // limitsFromEnv overrides defaultLimits with MAX_DOCUMENTS_PER_USER,
-// MAX_VERSIONS_PER_DOCUMENT and MAX_STORAGE_MB_PER_USER.
+// MAX_VERSIONS_PER_DOCUMENT, MAX_STORAGE_MB_PER_USER and
+// MAX_MEMBERSHIPS_PER_USER.
 func limitsFromEnv(getenv func(string) string) (limits, error) {
 	l := defaultLimits
 	storageMB := int(l.StoragePerUser >> 20)
@@ -32,6 +38,7 @@ func limitsFromEnv(getenv func(string) string) (limits, error) {
 		"MAX_DOCUMENTS_PER_USER":    &l.DocumentsPerUser,
 		"MAX_VERSIONS_PER_DOCUMENT": &l.VersionsPerDocument,
 		"MAX_STORAGE_MB_PER_USER":   &storageMB,
+		"MAX_MEMBERSHIPS_PER_USER":  &l.MembershipsPerUser,
 	} {
 		v := getenv(name)
 		if v == "" {
@@ -73,6 +80,18 @@ func (l limits) versionsError() error {
 func (l limits) storageError() error {
 	return limitError(fmt.Sprintf("the owner's storage of %d MB is full; documents must be deleted for good to make room", l.StoragePerUser>>20))
 }
+
+func (l limits) membershipsError() error {
+	return limitError(fmt.Sprintf("this user is already a member of %d documents, the most allowed; they must leave one before they can be added", l.MembershipsPerUser))
+}
+
+func (l limits) ownMembershipsError() error {
+	return limitError(fmt.Sprintf("you are already a member of %d documents, the most allowed, and would stay on this one as an editor; leave one first", l.MembershipsPerUser))
+}
+
+// membershipsFullSQL is true when user $1 is a member of at least $2
+// documents; it counts no further than $2.
+const membershipsFullSQL = `SELECT count(*) >= $2 FROM (SELECT 1 FROM doc_members WHERE user_id = $1 LIMIT $2) m`
 
 // usageSQL counts the documents of user $1 and the bytes stored for them:
 // snapshots, update log and versions. It is the full recount that the

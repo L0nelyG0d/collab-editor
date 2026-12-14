@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AppHeader } from '../components/AppHeader'
+import { appendPage, ShowMore, useShowMore } from '../components/ShowMore'
 import { fullTime, relativeTime } from '../lib/time'
 import { describeError } from '../services/messages'
 import { useApi } from '../services/ServicesContext'
-import type { DocumentInfo } from '../services/types'
+import type { DocumentInfo, DocumentPage } from '../services/types'
 import './DashboardPage.css'
 
-type ListState = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; docs: DocumentInfo[] }
+type ListState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  /** `nextCursor` continues the trash after the loaded pages; null when everything is shown. */
+  | { status: 'ready'; docs: DocumentInfo[]; nextCursor: string | null }
 
 /** The caller's trashed documents: restore them or delete them for good. */
 export function TrashPage() {
@@ -15,15 +20,38 @@ export function TrashPage() {
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [announcement, setAnnouncement] = useState('')
   const headingRef = useRef<HTMLHeadingElement>(null)
+  const tbodyRef = useRef<HTMLTableSectionElement>(null)
+  /** Bumped by every full load, so a "Show more" page from before it is dropped. */
+  const loadSeq = useRef(0)
+  const listRef = useRef(list)
+  useEffect(() => {
+    listRef.current = list
+  }, [list])
+
+  const fetchMore = useCallback(async (): Promise<DocumentPage | null> => {
+    const current = listRef.current
+    if (current.status !== 'ready' || !current.nextCursor) return null
+    const seq = loadSeq.current
+    const page = await api.listDocuments({ trashed: true, cursor: current.nextCursor })
+    return seq === loadSeq.current ? page : null
+  }, [api])
+  const appendMore = useCallback((page: DocumentPage) => {
+    setList((s) => (s.status === 'ready' ? { ...s, docs: appendPage(s.docs, page.documents), nextCursor: page.nextCursor } : s))
+  }, [])
+  const refill = list.status === 'ready' && list.docs.length === 0 && list.nextCursor !== null
+  const { more, showMore, announcement: moreAnnouncement, resetMore } = useShowMore(tbodyRef, fetchMore, appendMore, refill)
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current
     setList({ status: 'loading' })
+    resetMore()
     try {
-      setList({ status: 'ready', docs: await api.listDocuments({ trashed: true }) })
+      const page = await api.listDocuments({ trashed: true })
+      if (seq === loadSeq.current) setList({ status: 'ready', docs: page.documents, nextCursor: page.nextCursor })
     } catch (err) {
-      setList({ status: 'error', message: describeError(err, 'list') })
+      if (seq === loadSeq.current) setList({ status: 'error', message: describeError(err, 'list') })
     }
-  }, [api])
+  }, [api, resetMore])
 
   useEffect(() => {
     void load()
@@ -51,6 +79,9 @@ export function TrashPage() {
           <p className="visually-hidden" role="status">
             {announcement}
           </p>
+          <p className="visually-hidden" role="status">
+            {moreAnnouncement}
+          </p>
 
           {list.status === 'loading' && <p className="dashboard__quiet">Loading the trash…</p>}
 
@@ -63,7 +94,7 @@ export function TrashPage() {
             </div>
           )}
 
-          {list.status === 'ready' && list.docs.length === 0 && (
+          {list.status === 'ready' && list.docs.length === 0 && !list.nextCursor && (
             <div className="dashboard__empty">
               <p>The trash is empty.</p>
             </div>
@@ -81,7 +112,7 @@ export function TrashPage() {
                   </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={tbodyRef}>
                 {list.docs.map((doc) => (
                   <TrashRow
                     key={doc.id}
@@ -93,6 +124,8 @@ export function TrashPage() {
               </tbody>
             </table>
           )}
+
+          {list.status === 'ready' && list.nextCursor && <ShowMore more={more} onMore={() => void showMore()} />}
         </div>
       </main>
     </div>
