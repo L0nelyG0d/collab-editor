@@ -41,10 +41,6 @@ const (
 	syncWriteTimeout = 10 * time.Second
 	syncPingInterval = 30 * time.Second
 	syncDBTimeout    = 10 * time.Second
-	// syncMaxQueued bounds the bytes waiting to be written to one client; a
-	// client that falls further behind on live updates is dropped and resyncs
-	// on reconnect. The opening state is sent with sendBulk and not counted.
-	syncMaxQueued = 64 << 20
 )
 
 // errRoleChanged: the caller's role changed between handshake and join, or
@@ -68,6 +64,14 @@ type hub struct {
 	maxStorage func() int64
 	// logger returns the logger for room-wide events (nil: slog.Default).
 	logger func() *slog.Logger
+	// onWrite, if set, runs in a connection's writer before each frame is
+	// written (tests use it to hold a frame).
+	onWrite func(frame []byte)
+
+	// Memory limits (synclimits.go), set before the first connection.
+	joins       *joinGate
+	maxQueued   int // bytes of live frames queued per connection
+	closeWindow time.Duration
 
 	mu    sync.Mutex
 	rooms map[string]*room
@@ -75,7 +79,16 @@ type hub struct {
 
 func newHub(db *pgxpool.Pool) *hub {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{}}
+	h := &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{}}
+	h.setLimits(defaultSyncLimits)
+	return h
+}
+
+// setLimits applies l; call it before the first connection.
+func (h *hub) setLimits(l syncLimits) {
+	h.joins = newJoinGate(l)
+	h.maxQueued = l.MaxQueued
+	h.closeWindow = l.CloseWindow
 }
 
 // room serialises everything that happens to one document: joins, updates,
@@ -205,18 +218,66 @@ func (h *hub) closeConns(docID string, match func(*syncConn) bool, code websocke
 	h.release(rm)
 }
 
-// shutdown closes every connection with 1001 and stops database work.
+// shutdown closes every connection with 1001 and then stops database work.
+// The joined connections close in batches spread over the close window
+// (closeSchedule), so their clients do not all reconnect to the other pods
+// in the same instant; it returns when the last batch is closed. A
+// connection that joins meanwhile is closed at the end.
 func (h *hub) shutdown() {
+	conns := h.joined()
+	batchOf, at := closeSchedule(len(conns), h.closeWindow)
+	batches := make([][]roomConn, len(at))
+	for i, rc := range conns {
+		batches[batchOf[i]] = append(batches[batchOf[i]], rc)
+	}
+	start := time.Now()
+	for i, batch := range batches {
+		time.Sleep(time.Until(start.Add(at[i])))
+		for _, rc := range batch {
+			h.closeConns(rc.docID, func(c *syncConn) bool { return c == rc.conn }, websocket.StatusGoingAway, "server shutting down")
+		}
+	}
+	for _, id := range h.roomIDs() {
+		h.closeDoc(id, websocket.StatusGoingAway, "server shutting down")
+	}
+	h.cancel()
+}
+
+type roomConn struct {
+	docID string
+	conn  *syncConn
+}
+
+func (h *hub) roomIDs() []string {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	ids := make([]string, 0, len(h.rooms))
 	for id := range h.rooms {
 		ids = append(ids, id)
 	}
-	h.mu.Unlock()
-	for _, id := range ids {
-		h.closeDoc(id, websocket.StatusGoingAway, "server shutting down")
+	return ids
+}
+
+// joined lists the joined connections of every room.
+func (h *hub) joined() []roomConn {
+	var all []roomConn
+	for _, id := range h.roomIDs() {
+		rm := h.acquire(id, false)
+		if rm == nil {
+			continue
+		}
+		got := make(chan []roomConn, 1)
+		rm.post(func() {
+			list := make([]roomConn, 0, len(rm.conns))
+			for c := range rm.conns {
+				list = append(list, roomConn{id, c})
+			}
+			got <- list
+		})
+		all = append(all, <-got...)
+		h.release(rm)
 	}
-	h.cancel()
+	return all
 }
 
 // closeAll closes and forgets every connection. Room goroutine only.
@@ -552,16 +613,45 @@ type syncConn struct {
 	// log carries the IDs of the request that opened the connection.
 	log *slog.Logger
 
+	// maxQueued bounds queued, the bytes of live frames not yet written; a
+	// client that falls further behind is dropped and resyncs on reconnect.
+	maxQueued int
+	// onWrite: see hub.onWrite.
+	onWrite func(frame []byte)
+
 	mu      sync.Mutex
 	queue   [][]byte
 	queued  int
 	closing *closeInfo
 	dead    bool
 	wake    chan struct{} // capacity 1
+	// ticket admitted the join; released once SYNC_DONE is written or the
+	// connection ends.
+	ticket *joinTicket
 }
 
 func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syncConn {
-	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer, wake: make(chan struct{}, 1), log: slog.Default()}
+	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer,
+		maxQueued: defaultSyncLimits.MaxQueued, wake: make(chan struct{}, 1), log: slog.Default()}
+}
+
+// setTicket records the join's admission. The writer releases it, or
+// syncSocket when the writer stopped first.
+func (c *syncConn) setTicket(t *joinTicket) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ticket = t
+}
+
+// releaseTicket returns the join's slot and bytes, if it holds them.
+func (c *syncConn) releaseTicket() {
+	c.mu.Lock()
+	t := c.ticket
+	c.ticket = nil
+	c.mu.Unlock()
+	if t != nil {
+		t.release()
+	}
 }
 
 func (c *syncConn) signal() {
@@ -578,7 +668,7 @@ func (c *syncConn) send(frame []byte) {
 	if c.closing != nil || c.dead {
 		return
 	}
-	if c.queued+len(frame) > syncMaxQueued {
+	if c.queued+len(frame) > c.maxQueued {
 		c.dead = true
 		c.ws.CloseNow() //nolint:errcheck // dropping a stuck client
 		return
@@ -589,8 +679,9 @@ func (c *syncConn) send(frame []byte) {
 }
 
 // sendBulk queues a frame of the opening state. It is not counted against
-// syncMaxQueued: a slow client must still be able to open a large document,
+// maxQueued: a slow client must still be able to open a large document,
 // and the log's size is bounded by compaction, not by how fast one reader is.
+// The hub's join gate bounds these bytes across all connections instead.
 func (c *syncConn) sendBulk(frame []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -612,8 +703,10 @@ func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
 	c.signal()
 }
 
-// writeLoop writes queued frames until the connection is closed.
+// writeLoop writes queued frames until the connection is closed. Writing
+// SYNC_DONE ends the join, and so does the end of the connection.
 func (c *syncConn) writeLoop() {
+	defer c.releaseTicket()
 	for range c.wake {
 		c.mu.Lock()
 		frames, closing, dead := c.queue, c.closing, c.dead
@@ -622,13 +715,20 @@ func (c *syncConn) writeLoop() {
 		if dead {
 			return
 		}
-		for _, f := range frames {
+		for i, f := range frames {
+			if c.onWrite != nil {
+				c.onWrite(f)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), syncWriteTimeout)
 			err := c.ws.Write(ctx, websocket.MessageBinary, f)
 			cancel()
 			if err != nil {
 				c.ws.CloseNow() //nolint:errcheck // the connection is broken
 				return
+			}
+			frames[i] = nil // a large opening state is freed as it is written
+			if f[0] == msgSyncDone {
+				c.releaseTicket()
 			}
 		}
 		if closing != nil {
@@ -676,6 +776,7 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(maxCompactFrame)
 	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role, d.memberRole)
 	c.log = requestLogger(r.Context())
+	c.maxQueued, c.onWrite = s.hub.maxQueued, s.hub.onWrite
 
 	writerDone := make(chan struct{})
 	go func() {
@@ -694,13 +795,40 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		c.closeWith(code, reason)
 		<-writerDone
-		ws.CloseNow() //nolint:errcheck // make sure the socket is released
+		c.releaseTicket() // the writer may have stopped before the join
+		ws.CloseNow()     //nolint:errcheck // make sure the socket is released
 	}()
 	rm := s.hub.acquire(d.ID, true)
 	defer s.hub.release(rm)
-	rm.post(func() { rm.join(c) })
+	// The join waits for the hub's join gate while frames are read, so a
+	// client that leaves stops waiting. It is posted before leave below.
+	admitCtx, stopAdmit := context.WithCancel(s.hub.ctx)
+	admitted := make(chan struct{})
+	go func() {
+		defer close(admitted)
+		s.hub.admitJoin(admitCtx, rm, c)
+	}()
 	defer rm.post(func() { rm.leave(c) })
+	defer func() {
+		stopAdmit()
+		<-admitted
+	}()
 	code, reason = c.readLoop(ctx, rm)
+}
+
+// admitJoin waits for the join gate, then posts c's join to rm. When the
+// hub shuts down first, c closes with 1001; when ctx ends otherwise, the
+// client has left and nothing is posted.
+func (h *hub) admitJoin(ctx context.Context, rm *room, c *syncConn) {
+	t, err := h.joins.admit(ctx, func() int64 { return h.joinSize(ctx, rm.id) })
+	if err != nil {
+		if h.ctx.Err() != nil {
+			c.closeWith(websocket.StatusGoingAway, "server shutting down")
+		}
+		return
+	}
+	c.setTicket(t)
+	rm.post(func() { rm.join(c) })
 }
 
 // readLoop handles client frames until the connection fails or the client

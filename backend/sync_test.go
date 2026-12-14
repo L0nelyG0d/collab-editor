@@ -246,7 +246,7 @@ func TestSyncSlowJoinerGetsALargeLog(t *testing.T) {
 	env := newTestEnv(t)
 	c, _ := env.registered()
 	id := c.createDoc("Big log")["id"].(string)
-	const rows = 72 // 72 MiB, more than syncMaxQueued
+	const rows = 72 // 72 MiB, more than the live queue cap and the join byte limit
 	_, err := env.srv.DB.Exec(context.Background(), `
 		INSERT INTO doc_updates (doc_id, seq, data)
 		SELECT $1::uuid, g, convert_to(repeat('x', 1048576), 'UTF8') FROM generate_series(1, $2::int) g`, id, rows)

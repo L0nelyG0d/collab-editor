@@ -13,6 +13,11 @@
 //	              database pool of each pod (defaults 10, 1, 30m, 5m in
 //	              pool.go); a variable that is set wins over the matching
 //	              pool_* parameter of DATABASE_URL
+//	SYNC_MAX_JOINS, SYNC_MAX_JOIN_MB, SYNC_MAX_QUEUED_MB, SYNC_CLOSE_WINDOW
+//	              sync memory of each pod: joins in progress, their opening
+//	              state in flight, live frames queued per client, and the
+//	              window over which shutdown closes the sockets (defaults 32,
+//	              64, 8, 5s in synclimits.go)
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
 //	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front
@@ -123,6 +128,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	syncLim, err := syncLimitsFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	if cfg.StaticDir != "" {
 		if err := checkStaticDir(cfg.StaticDir); err != nil {
 			return fmt.Errorf("STATIC_DIR: %w", err)
@@ -155,12 +164,19 @@ func run() error {
 	srv.Limits = storageLimits
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies
+	srv.hub.setLimits(syncLim)
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	httpSrv.RegisterOnShutdown(srv.Shutdown)
+	// The sync sockets are hijacked, so httpSrv.Shutdown does not wait for
+	// them; run waits for their staggered close below.
+	hubDone := make(chan struct{})
+	httpSrv.RegisterOnShutdown(func() {
+		defer close(hubDone)
+		srv.Shutdown()
+	})
 	errc := make(chan error, 1)
 	go func() {
 		slog.Info("listening", slog.String("addr", httpSrv.Addr))
@@ -173,7 +189,12 @@ func run() error {
 	case <-ctx.Done():
 	}
 	slog.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(syncLim.CloseWindow))
 	defer cancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	err = httpSrv.Shutdown(shutdownCtx)
+	select {
+	case <-hubDone:
+	case <-shutdownCtx.Done():
+	}
+	return err
 }

@@ -1,0 +1,457 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Sync memory per pod (#182).
+
+func TestSyncLimitsFromEnv(t *testing.T) {
+	t.Parallel()
+	env := func(kv ...string) func(string) string {
+		m := map[string]string{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return func(k string) string { return m[k] }
+	}
+	got, err := syncLimitsFromEnv(env())
+	if err != nil || got != defaultSyncLimits {
+		t.Fatalf("defaults: got %+v, %v", got, err)
+	}
+	if defaultSyncLimits.MaxJoins != 32 || defaultSyncLimits.MaxJoinBytes != 64<<20 ||
+		defaultSyncLimits.MaxQueued != 8<<20 || defaultSyncLimits.CloseWindow != 5*time.Second {
+		t.Fatalf("defaults changed: %+v", defaultSyncLimits)
+	}
+	got, err = syncLimitsFromEnv(env("SYNC_MAX_JOINS", "4", "SYNC_MAX_JOIN_MB", "16",
+		"SYNC_MAX_QUEUED_MB", "2", "SYNC_CLOSE_WINDOW", "1500ms"))
+	want := syncLimits{MaxJoins: 4, MaxJoinBytes: 16 << 20, MaxQueued: 2 << 20, CloseWindow: 1500 * time.Millisecond}
+	if err != nil || got != want {
+		t.Fatalf("overrides: got %+v, %v; want %+v", got, err, want)
+	}
+	if got, err = syncLimitsFromEnv(env("SYNC_CLOSE_WINDOW", "0s")); err != nil || got.CloseWindow != 0 {
+		t.Fatalf("no window: got %+v, %v", got, err)
+	}
+	for _, bad := range [][2]string{
+		{"SYNC_MAX_JOINS", "0"}, {"SYNC_MAX_JOINS", "x"}, {"SYNC_MAX_JOINS", "10001"},
+		{"SYNC_MAX_JOIN_MB", "0"}, {"SYNC_MAX_JOIN_MB", "4097"},
+		{"SYNC_MAX_QUEUED_MB", "1"}, {"SYNC_MAX_QUEUED_MB", "1025"},
+		{"SYNC_CLOSE_WINDOW", "5"}, {"SYNC_CLOSE_WINDOW", "-1s"}, {"SYNC_CLOSE_WINDOW", "21s"},
+	} {
+		_, err := syncLimitsFromEnv(env(bad[0], bad[1]))
+		if err == nil || !strings.Contains(err.Error(), bad[0]) {
+			t.Errorf("%s=%s: got %v, want an error naming the variable", bad[0], bad[1], err)
+		}
+	}
+}
+
+// The shutdown, close window included, fits the pod's 30 s grace period.
+func TestShutdownTimeoutFitsGracePeriod(t *testing.T) {
+	t.Parallel()
+	if got := shutdownTimeout(0); got != 10*time.Second {
+		t.Fatalf("no window: %v, want 10s", got)
+	}
+	if got := shutdownTimeout(defaultSyncLimits.CloseWindow); got != 10*time.Second {
+		t.Fatalf("default window: %v, want 10s", got)
+	}
+	if got := shutdownTimeout(maxCloseWindow); got >= 30*time.Second {
+		t.Fatalf("largest window: %v, want under the 30 s grace period", got)
+	}
+}
+
+func TestCloseSchedule(t *testing.T) {
+	t.Parallel()
+	const window = time.Second
+	batchOf, at := closeSchedule(100, window)
+	if len(at) != 10 {
+		t.Fatalf("100 sockets: %d batches, want 10", len(at))
+	}
+	sizes := make([]int, len(at))
+	for _, b := range batchOf {
+		sizes[b]++
+	}
+	slot := window / 10
+	for i, d := range at {
+		if sizes[i] != 10 {
+			t.Errorf("batch %d has %d sockets, want 10", i, sizes[i])
+		}
+		if lo := time.Duration(i) * slot; d < lo || d >= lo+slot {
+			t.Errorf("batch %d at %v, want in [%v, %v)", i, d, lo, lo+slot)
+		}
+	}
+	if _, at := closeSchedule(5000, window); len(at) != closeMaxBatches {
+		t.Errorf("5000 sockets: %d batches, want %d", len(at), closeMaxBatches)
+	}
+	for _, c := range []struct {
+		n      int
+		window time.Duration
+	}{{0, window}, {closeMinBatch, window}, {100, 0}} {
+		batchOf, at := closeSchedule(c.n, c.window)
+		if len(at) != 1 || at[0] != 0 || len(batchOf) != c.n {
+			t.Errorf("%d sockets over %v: batches at %v, want one at once", c.n, c.window, at)
+		}
+	}
+}
+
+// frameReader reads frames in the background, so a test can wait for one
+// with a deadline without closing the socket (a cancelled Read closes it).
+type frameReader struct {
+	frames chan []byte
+	err    chan error
+}
+
+func readFrames(w *wsClient) *frameReader {
+	r := &frameReader{frames: make(chan []byte, 64), err: make(chan error, 1)}
+	go func() {
+		for {
+			_, data, err := w.conn.Read(context.Background())
+			if err != nil {
+				r.err <- err
+				return
+			}
+			r.frames <- data
+		}
+	}()
+	return r
+}
+
+// untilSyncDone waits up to d for SYNC_DONE; false when it did not come.
+func (r *frameReader) untilSyncDone(t *testing.T, d time.Duration) bool {
+	t.Helper()
+	timeout := time.After(d)
+	for {
+		select {
+		case f := <-r.frames:
+			if f[0] == msgSyncDone {
+				return true
+			}
+		case err := <-r.err:
+			t.Fatalf("connection ended before SYNC_DONE: %v", err)
+		case <-timeout:
+			return false
+		}
+	}
+}
+
+// With one join slot, a second join (to another document) gets its state
+// only after the first join's SYNC_DONE is written.
+func TestSyncJoinWaitsForAFreeSlot(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	l := defaultSyncLimits
+	l.MaxJoins = 1
+	env.srv.hub.setLimits(l)
+	held, hold := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release) // runs before the server shuts down
+	env.srv.hub.onWrite = func(f []byte) {
+		if f[0] == msgSyncDone {
+			holdOnce.Do(func() { close(held); <-hold })
+		}
+	}
+	c, _ := env.registered()
+	first, second := c.createDoc("First")["id"].(string), c.createDoc("Second")["id"].(string)
+
+	w1, res, err := env.dial(c, first)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	select {
+	case <-held:
+	case <-time.After(wsTimeout):
+		t.Fatal("the first join never reached SYNC_DONE")
+	}
+	w2, res, err := env.dial(c, second)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	r2 := readFrames(w2)
+	if r2.untilSyncDone(t, 500*time.Millisecond) {
+		t.Fatal("the second join got SYNC_DONE while the first join held the only slot")
+	}
+	release()
+	if !readFrames(w1).untilSyncDone(t, wsTimeout) {
+		t.Fatal("the first join got no SYNC_DONE")
+	}
+	if !r2.untilSyncDone(t, wsTimeout) {
+		t.Fatal("the second join got no SYNC_DONE after the slot was freed")
+	}
+}
+
+// A client that stops reading is dropped once its live queue passes the cap
+// (8 MiB by default); the others in the room keep receiving every update.
+func TestSyncSlowReaderDroppedAtQueueCap(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	s := env.sharedDoc()
+	writer, _, _ := env.join(s.owner, s.id)
+	reader, _, _ := env.join(s.editor, s.id)
+	stuck, _, _ := env.join(s.viewer, s.id) // never reads below until the end
+
+	// 32 MiB: more than the cap plus what the loopback socket buffers hold,
+	// and less than the old cap of 64 MiB.
+	payload := strings.Repeat("u", 512<<10)
+	const n = 64
+	for i := uint32(1); i <= n; i++ {
+		writer.send(updateFrame(i, payload))
+		seq := writer.expectAck(i)
+		reader.expectUpdate(seq, payload)
+	}
+	writer.send(updateFrame(n+1, "after"))
+	seq := writer.expectAck(n + 1)
+	reader.expectUpdate(seq, "after")
+
+	got := 0
+	ctx, cancel := context.WithTimeout(context.Background(), wsTimeout)
+	defer cancel()
+	for {
+		_, data, err := stuck.conn.Read(ctx)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the stuck client was not dropped; it read %d updates", got)
+			}
+			break
+		}
+		if data[0] == msgUpdate {
+			got++
+		}
+	}
+	if got >= n {
+		t.Fatalf("the stuck client read all %d updates before it was dropped, want fewer", got)
+	}
+}
+
+// Shutdown closes 100 sockets in batches over the close window, not in one
+// instant, and finishes within the window.
+func TestSyncShutdownSpreadsCloses(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	const window = 2 * time.Second
+	l := defaultSyncLimits
+	l.CloseWindow = window
+	env.srv.hub.setLimits(l)
+	c, _ := env.registered()
+	const docs, perDoc = 10, 10
+	var clients []*wsClient
+	for range docs {
+		id := c.createDoc("Shutdown")["id"].(string)
+		for range perDoc {
+			w, _, _ := env.join(c, id)
+			clients = append(clients, w)
+		}
+	}
+	closedAt := make([]time.Time, len(clients))
+	codes := make([]websocket.StatusCode, len(clients))
+	var wg sync.WaitGroup
+	for i, w := range clients {
+		wg.Go(func() {
+			_, _, err := w.conn.Read(context.Background())
+			closedAt[i], codes[i] = time.Now(), websocket.CloseStatus(err)
+		})
+	}
+	start := time.Now()
+	env.srv.Shutdown()
+	took := time.Since(start)
+	wg.Wait()
+
+	first, last := closedAt[0], closedAt[0]
+	perBucket := map[int64]int{}
+	for i, at := range closedAt {
+		if codes[i] != websocket.StatusGoingAway {
+			t.Errorf("socket %d closed with %v, want 1001", i, codes[i])
+		}
+		first, last = minTime(first, at), maxTime(last, at)
+		perBucket[at.Sub(start).Milliseconds()/50]++
+	}
+	t.Logf("shutdown took %v; closes from +%v to +%v in %d buckets of 50 ms",
+		took, first.Sub(start), last.Sub(start), len(perBucket))
+	if took > window+2*time.Second {
+		t.Errorf("shutdown took %v, want at most the %v window", took, window)
+	}
+	if spread := last.Sub(first); spread < window/2 {
+		t.Errorf("closes spread over %v, want at least %v", spread, window/2)
+	}
+	if end := last.Sub(start); end > window+2*time.Second || end >= 30*time.Second {
+		t.Errorf("last close at +%v, want within the window and the grace period", end)
+	}
+	for b, n := range perBucket {
+		if n > 3*closeMinBatch {
+			t.Errorf("%d sockets closed within 50 ms (bucket %d), want batches", n, b)
+		}
+	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// A reconnect wave: 200 sockets open at once to documents with a 1 MiB
+// state. The heap stays under the join byte limit plus 20% above where it
+// started, and every socket reaches SYNC_DONE. The clients are slow, as on
+// real networks: nothing is read for the first second, and both ends have
+// small socket buffers, so the state waits in the server's heap, where the
+// limit applies, instead of in loopback buffers of megabytes. Not parallel: it measures the heap of the whole test process.
+// The GC runs at 10% growth so the samples show live memory, as GOMEMLIMIT
+// makes it in the pod, not garbage waiting for a lazy collection.
+func TestSyncJoinWaveMemoryBounded(t *testing.T) {
+	env := newTestEnv(t)
+	limit := defaultSyncLimits.MaxJoinBytes
+	c, _ := env.registered()
+	const docs, sockets, size = 40, 200, 1 << 20
+	ids := make([]string, docs)
+	for i := range ids {
+		ids[i] = c.createDoc("Wave")["id"].(string)
+	}
+	// Random bytes: TOAST would compress repeated ones to almost nothing.
+	if _, err := env.srv.DB.Exec(context.Background(), `
+		UPDATE documents SET snapshot = (
+			SELECT string_agg(decode(md5(random()::text || g::text || id::text), 'hex'), ''::bytea)
+			FROM generate_series(1, $2::int / 16) g)
+		WHERE id = ANY($1::uuid[])`, ids, size); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same server behind a listener with small send buffers.
+	ts := httptest.NewUnstartedServer(env.srv.Handler())
+	ts.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conn.(*net.TCPConn).SetWriteBuffer(16 << 10) //nolint:errcheck // best effort
+		}
+	}
+	ts.Start()
+	t.Cleanup(ts.Close)
+	t.Cleanup(env.srv.Shutdown) // runs first: closes the WebSocket connections
+
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapAlloc
+	var peak atomic.Uint64
+	stop := make(chan struct{})
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		var ms runtime.MemStats
+		for {
+			runtime.ReadMemStats(&ms)
+			if ms.HeapAlloc > peak.Load() {
+				peak.Store(ms.HeapAlloc)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+
+	var done atomic.Int32
+	errs := make(chan error, sockets)
+	var wg sync.WaitGroup
+	for i := range sockets {
+		wg.Go(func() {
+			conn, err := dialSlow(env, ts.URL, c, ids[i%docs])
+			if err != nil {
+				errs <- err
+				return
+			}
+			time.Sleep(time.Second)
+			if err := discardUntilSyncDone(conn); err != nil {
+				errs <- err
+				return
+			}
+			done.Add(1)
+		})
+	}
+	wg.Wait()
+	close(stop)
+	<-sampled
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	grew := int64(peak.Load()) - int64(base)
+	t.Logf("heap grew %d MiB over %d MiB at the start; join limit %d MiB", grew>>20, base>>20, limit>>20)
+	if n := done.Load(); n != sockets {
+		t.Errorf("%d of %d sockets reached SYNC_DONE", n, sockets)
+	}
+	if bound := limit + limit/5; grew > bound {
+		t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
+	}
+}
+
+// dialSlow opens the sync socket of docID on the server at base as c, with
+// a 16 KiB receive buffer.
+func dialSlow(e *testEnv, base string, c *client, docID string) (*websocket.Conn, error) {
+	dialer := &net.Dialer{}
+	hc := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dialer.DialContext(ctx, network, addr)
+			if err == nil {
+				err = conn.(*net.TCPConn).SetReadBuffer(16 << 10)
+			}
+			return conn, err
+		},
+	}}
+	h := http.Header{}
+	h.Set("Cookie", sessionCookie+"="+c.cookie())
+	ctx, cancel := context.WithTimeout(context.Background(), wsTimeout)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(base, "http") + "/api/documents/" + docID + "/ws"
+	conn, res, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: hc, HTTPHeader: h})
+	if err != nil {
+		return nil, fmt.Errorf("dial: %w (response %v)", err, res)
+	}
+	conn.SetReadLimit(-1)
+	e.t.Cleanup(func() { conn.CloseNow() }) //nolint:errcheck // test cleanup
+	return conn, nil
+}
+
+// discardUntilSyncDone reads frames without keeping them until SYNC_DONE.
+func discardUntilSyncDone(conn *websocket.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	head := make([]byte, 1)
+	for {
+		_, r, err := conn.Reader(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(r, head); err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			return err
+		}
+		if head[0] == msgSyncDone {
+			return nil
+		}
+	}
+}
