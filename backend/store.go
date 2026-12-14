@@ -308,11 +308,23 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 // and released them. Either way the cycle is gone, the request goes on, and
 // the apply retries with the table it failed on first.
 //
-// What this does not cover: the last resort (plan.lastResort, the last
-// schemaLastResort of the context). The budget is then schemaLockTimeout, as
-// before #220, so a request in a cycle with the apply can be the victim.
-// Traffic that always holds tables in both orders leaves no other way
-// through.
+// What this does not cover:
+//   - A request R whose wait for another transaction T began before the
+//     attempt asked for its first table (#241). Its check comes earlier, and
+//     R is the victim (40P01) when it comes while the apply waits for a table
+//     R holds and T waits for a table the apply holds. That needs R to have
+//     waited for T for more than deadlock_timeout minus the budget (over half
+//     of deadlock_timeout) when the attempt began, so T must keep a lock R
+//     waits for that long without waiting for the apply: a T that only waited
+//     for an earlier attempt goes on at its rollback, and the next attempt
+//     comes at least half of deadlock_timeout later (schemaQuickRetry). The
+//     app's request paths do not keep a lock that long (lockUsage reads
+//     user_usage right after it locks the users row); a stalled client or a
+//     new path that locks a row and then works for long can.
+//   - The last resort (plan.lastResort, the last schemaLastResort of the
+//     context): the budget is then schemaLockTimeout, as before #220, so
+//     a request in a cycle with the apply can be the victim. Traffic that
+//     always holds tables in both orders leaves no other way through.
 func lockSchemaTables(ctx context.Context, tx pgx.Tx, plan schemaLockPlan) error {
 	rows, err := tx.Query(ctx, `SELECT quote_ident(relname) FROM pg_class
 		WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND relkind IN ('r', 'p')
@@ -401,11 +413,11 @@ func schemaLockBudget(ctx context.Context, tx pgx.Tx) (budget, deadlock time.Dur
 }
 
 // schemaQuickRetry is the pause before the next attempt after one failed on
-// a table other than its first (#240): a random time between half and all of
-// deadlock_timeout (at least 50 ms and 100 ms, at most 4 s and 8 s). Every
+// a table other than its first (#240): a random time from half of
+// deadlock_timeout to all of it, the half kept between 50 ms and 4 s. Every
 // request that waited for the failed attempt goes on at its rollback; the
 // pause lets those requests finish before the next attempt locks tables
-// again (see lockSchemaTables), and the randomness keeps attempts from
+// again (see lockSchemaTables, #241), and the randomness keeps attempts from
 // meeting the same traffic each time.
 func schemaQuickRetry(deadlock time.Duration) time.Duration {
 	half := min(max(deadlock/2, 50*time.Millisecond), 4*time.Second)
