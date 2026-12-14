@@ -1,0 +1,92 @@
+# In-cluster PgBouncer between the app and RDS (#186). One release named
+# "pgbouncer" per app namespace (collab-prod, collab-dev), so each one only
+# holds its own namespace's database user and password.
+#
+# Off by default: nothing is rendered and the app keeps talking to RDS
+# directly. scripts/deploy-eks.sh renders this chart with values-<env>.yaml
+# and, when that renders a Deployment, installs it before the app and points
+# the app's DATABASE_URL at the Service. Install, rollback and
+# troubleshooting: _docs/deploy.md, "PgBouncer".
+#
+# Transaction pooling: the app's pool (DATABASE_URL) goes through PgBouncer.
+# Anything that needs one server session for longer than a transaction
+# (LISTEN for #184, a session-level advisory lock, SET without LOCAL, a
+# temporary table) uses DATABASE_LISTEN_URL, which deploy-eks.sh always sets
+# to the direct RDS URL. Today's advisory locks are transaction-scoped
+# (pg_advisory_xact_lock, pg_try_advisory_xact_lock), so they work here.
+enabled: false
+
+# edoburu/pgbouncer on Docker Hub (Alpine, PgBouncer 1.26.1; about 50M
+# pulls, rebuilt for every PgBouncer release), pinned to the multi-arch index
+# digest of tag v1.26.1-p0. The chart does not use the image's entrypoint:
+# files/start.sh writes the config. Scanned with Trivy by
+# .github/workflows/pgbouncer.yml (accepted findings: trivyignore.yaml).
+image:
+  repository: docker.io/edoburu/pgbouncer
+  tag: v1.26.1-p0  # for people; the digest is what is pulled
+  digest: sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+  pullPolicy: IfNotPresent
+
+# The image's "postgres" user.
+securityContext:
+  runAsUser: 70
+  runAsGroup: 70
+
+# Two replicas behind one Service.
+replicaCount: 2
+
+# maxSurge 0: a rollout replaces one pod at a time and never runs more than
+# replicaCount pods, so RDS never sees more than serverConnections.
+rollout:
+  maxSurge: 0
+  maxUnavailable: 1
+
+# Server connections to RDS for the whole deployment, split evenly across
+# the replicas (pool_size = serverConnections / replicaCount per pod). Must
+# be a multiple of replicaCount. RDS max_connections on db.t4g.micro is
+# about 80-110 (read it with SHOW max_connections); prod 40 + dev 10 + one
+# session connection per app pod (DATABASE_LISTEN_URL, #184) + admin must
+# stay below it.
+serverConnections: 40
+
+# Client connections each replica accepts (all app pods' pools together:
+# replicas x DB_MAX_CONNS).
+maxClientConn: 2000
+
+# pgx caches up to 512 prepared statements per connection; PgBouncer
+# (>= 1.21) keeps them per server connection and re-prepares on demand.
+maxPreparedStatements: 512
+
+# TLS from PgBouncer to RDS, as the app's direct URL (sslmode=require).
+# Inside the cluster the app connects in plain TCP (sslmode=disable): the
+# traffic stays on the pod network in the VPC's private subnets, like the
+# app's other in-cluster traffic, and a certificate for an in-cluster name
+# would need its own CA and rotation.
+serverTLSSSLMode: require
+
+# The app's DATABASE_URL uses this port; scripts/deploy-eks.sh assumes 6432.
+port: 6432
+
+# The runtime Secret written by scripts/deploy-eks.sh. Its key
+# DATABASE_LISTEN_URL is the direct RDS URL (user, password, host,
+# database); files/start.sh builds the userlist from it at start, in memory.
+# No password in values, git, the ConfigMap or the logs. After a password
+# change: kubectl -n <namespace> rollout restart deployment/pgbouncer.
+upstreamSecret:
+  name: collab-editor-runtime
+  key: DATABASE_LISTEN_URL
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+# With 2 replicas: one may be down for a node drain or a rollout.
+pdb:
+  maxUnavailable: 1
+
+# Includes the preStop hook: 5 s for the Service to drop the pod, then
+# PgBouncer's safe shutdown waits for running transactions.
+terminationGracePeriodSeconds: 30
