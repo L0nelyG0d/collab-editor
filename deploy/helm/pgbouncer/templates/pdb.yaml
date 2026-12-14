@@ -1,0 +1,11 @@
+{{- if .Values.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pgbouncer.name" . }}
+  labels: {{- include "pgbouncer.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.pdb.maxUnavailable }}
+  selector:
+    matchLabels: {{- include "pgbouncer.selector" . | nindent 6 }}
+{{- end }}

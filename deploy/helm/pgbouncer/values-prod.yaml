@@ -1,0 +1,7 @@
+# collab-prod: 40 server connections to RDS, 20 per replica.
+# Set enabled: true (here and in values-dev.yaml first, to try it on dev) to
+# send the app through PgBouncer on the next deploy (owner step,
+# _docs/deploy.md "PgBouncer"); false again rolls the app back to RDS.
+enabled: false
+replicaCount: 2
+serverConnections: 40

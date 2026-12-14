@@ -22,6 +22,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
 | P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | open | - |
+| P-15 | P3 | Schema-gate tests (#178) fail through PgBouncer: a `search_path` set at connect does not survive transaction pooling | #229 | in review: fixed by PR #196 | PR #196, `issue-178-schema-lock` |
 
 ## Details
 
@@ -72,6 +73,12 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `validTitle` in `backend/documents.go`; the `{username}` path values and the transfer body in `backend/members.go` and `backend/access.go`
 - **Cause:** PostgreSQL text refuses NUL and invalid UTF-8 (SQLSTATE 22021), and these inputs reach SQL unchecked. Found while fixing #208, which covered only `?q=` (#179).
 - **Left:** everything: 400 for such a title, "not found" for such a username, with regression tests.
+
+### P-15 Schema-gate tests fail through PgBouncer
+- **Where:** `emptyDatabase` in `backend/schema_gate_test.go` (PR #196); the PgBouncer workflow from #186
+- **Cause:** each test sets `search_path` at connect; in transaction mode the next transaction may run on another server connection without it (42P01).
+- **Done:** PR #196 (`3dd7e83`) builds the schema-gate URL from `TEST_DATABASE_LISTEN_URL`, the direct URL that `scripts/pgbouncer-test.sh` sets (#186).
+- **Left:** move this row to Solved once PR #196 and PR #230 have both merged.
 
 ## Solved
 
