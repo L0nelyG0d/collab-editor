@@ -57,7 +57,7 @@ func TestLoginLimitSharedAcrossServers(t *testing.T) {
 	if rec := loginAs(hb, "192.0.2.51:1000", u.Username, "password123"); rec.Code != http.StatusOK {
 		t.Fatalf("another address = %d, want 200", rec.Code)
 	}
-	a.clock.Advance(limitWindow)
+	a.expireRateLimits()
 	if rec := loginAs(hb, ip, u.Username, "password123"); rec.Code != http.StatusOK {
 		t.Fatalf("after the window = %d, want 200", rec.Code)
 	}

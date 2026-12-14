@@ -116,7 +116,6 @@ func rateLimitsFromEnv(getenv func(string) string) (rateLimits, error) {
 // deleted by the hourly purge (purgeOnce).
 type limiter struct {
 	db     *pgxpool.Pool
-	now    func() time.Time
 	window func() time.Duration
 	// prefix is put before every key. Empty in production; tests give each
 	// Server its own, so servers on the shared test database do not count
@@ -127,29 +126,29 @@ type limiter struct {
 // newLimiterPrefix returns the key prefix of a new Server (tests replace it).
 var newLimiterPrefix = func() string { return "" }
 
-func newLimiter(db *pgxpool.Pool, now func() time.Time, window func() time.Duration) *limiter {
-	return &limiter{db: db, now: now, window: window, prefix: newLimiterPrefix()}
+func newLimiter(db *pgxpool.Pool, window func() time.Duration) *limiter {
+	return &limiter{db: db, window: window, prefix: newLimiterPrefix()}
 }
 
 // takeSQL counts one attempt for every key ($1, limits $2) in one statement.
-// A key whose window is over ($4 = now) starts a new window that ends at $3.
+// An expired key starts a new window of $3 seconds using the database clock.
 // A key that is at its limit is left as it is and not returned, so a key is
 // never counted past its limit, however many attempts run at once: each row
 // is changed under its row lock, against the latest committed count. Rows
 // are taken in key order, so concurrent attempts cannot deadlock.
 const takeSQL = `INSERT INTO rate_limits AS r (key, count, "limit", reset_at)
-SELECT k.key, 1, k.lim, $3 FROM unnest($1::text[], $2::int[]) AS k(key, lim) ORDER BY k.key
+SELECT k.key, 1, k.lim, statement_timestamp() + make_interval(secs => $3) FROM unnest($1::text[], $2::int[]) AS k(key, lim) ORDER BY k.key
 ON CONFLICT (key) DO UPDATE SET
-	count = CASE WHEN r.reset_at > $4 THEN r.count + 1 ELSE 1 END,
+	count = CASE WHEN r.reset_at > statement_timestamp() THEN r.count + 1 ELSE 1 END,
 	"limit" = excluded."limit",
-	reset_at = CASE WHEN r.reset_at > $4 THEN r.reset_at ELSE excluded.reset_at END
-WHERE r.reset_at <= $4 OR r.count < excluded."limit"
+	reset_at = CASE WHEN r.reset_at > statement_timestamp() THEN r.reset_at ELSE excluded.reset_at END
+WHERE r.reset_at <= statement_timestamp() OR r.count < excluded."limit"
 RETURNING r.key`
 
 // releaseSQL gives one attempt back for every key in $1 and drops the keys in
 // $2, in key order like takeSQL; a key whose count reaches 0 is deleted. Its
-// result is the latest window end among the keys in $3 that are still live at
-// $4 (NULL when there is none): how long a refused attempt has to wait.
+// result is the remaining time in seconds until the latest live window end
+// among the keys in $3 (NULL when none is live).
 const releaseSQL = `WITH locked AS (
 	SELECT key, count FROM rate_limits WHERE key = ANY($1::text[]) OR key = ANY($2::text[])
 	ORDER BY key FOR UPDATE
@@ -160,7 +159,8 @@ const releaseSQL = `WITH locked AS (
 	UPDATE rate_limits r SET count = r.count - 1 FROM locked l
 	WHERE r.key = l.key AND NOT l.key = ANY($2::text[]) AND l.count > 1
 )
-SELECT max(reset_at) FROM rate_limits WHERE key = ANY($3::text[]) AND reset_at > $4`
+SELECT EXTRACT(EPOCH FROM max(reset_at) - statement_timestamp())::double precision
+FROM rate_limits WHERE key = ANY($3::text[]) AND reset_at > statement_timestamp()`
 
 // take counts one attempt for every key, all or nothing. It returns 0 when
 // the attempt is allowed, else how long until the first full key frees up
@@ -173,9 +173,8 @@ SELECT max(reset_at) FROM rate_limits WHERE key = ANY($3::text[]) AND reset_at >
 func (l *limiter) take(ctx context.Context, keys []string, limits []int) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
 	defer cancel()
-	now := l.now()
 	full := l.keys(keys)
-	rows, err := l.db.Query(ctx, takeSQL, full, limits, now.Add(l.window()), now)
+	rows, err := l.db.Query(ctx, takeSQL, full, limits, l.window().Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -200,11 +199,11 @@ func (l *limiter) take(ctx context.Context, keys []string, limits []int) (time.D
 			blocked = append(blocked, k)
 		}
 	}
-	until, err := l.release(ctx, counted, nil, blocked, now)
+	wait, err := l.release(ctx, counted, nil, blocked)
 	if err != nil {
 		return 0, err
 	}
-	return max(until.Sub(now), time.Second), nil
+	return max(wait, time.Second), nil
 }
 
 // giveBack returns one counted attempt for each key.
@@ -217,19 +216,18 @@ func (l *limiter) giveBack(ctx context.Context, keys ...string) error {
 func (l *limiter) settle(ctx context.Context, back, drop []string) error {
 	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
 	defer cancel()
-	_, err := l.release(ctx, l.keys(back), l.keys(drop), nil, l.now())
+	_, err := l.release(ctx, l.keys(back), l.keys(drop), nil)
 	return err
 }
 
-// release runs releaseSQL on full keys; the zero time means no live key of
-// blocked was found.
-func (l *limiter) release(ctx context.Context, back, drop, blocked []string, now time.Time) (time.Time, error) {
-	var until *time.Time
-	err := l.db.QueryRow(ctx, releaseSQL, nonNil(back), nonNil(drop), nonNil(blocked), now).Scan(&until)
-	if err != nil || until == nil {
-		return time.Time{}, err
+// release runs releaseSQL on full keys and returns the database's wait.
+func (l *limiter) release(ctx context.Context, back, drop, blocked []string) (time.Duration, error) {
+	var seconds *float64
+	err := l.db.QueryRow(ctx, releaseSQL, nonNil(back), nonNil(drop), nonNil(blocked)).Scan(&seconds)
+	if err != nil || seconds == nil {
+		return 0, err
 	}
-	return *until, nil
+	return time.Duration(*seconds * float64(time.Second)), nil
 }
 
 // keys returns keys with the limiter's prefix.
