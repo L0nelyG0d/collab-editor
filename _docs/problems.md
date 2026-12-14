@@ -15,7 +15,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 |---|---|---|---|---|---|
 | P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | HTTPS on collabeditor.com: live; HSTS in review (#277), subdomains left | #11 | in progress | - |
+| P-03 | P1 | HTTPS on collabeditor.com: live, HSTS live, SSL Labs A+; subdomains left | #11 | in progress | #289 |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
@@ -56,7 +56,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Done (2026-12-14):** the certificate and the HTTPS listener were created in the console (the CLI calls failed as above) and imported into Terraform; Terraform added the validation record, the tags and the HTTP → HTTPS redirect. `https://collabeditor.com` answers (`/healthz` 200, `/api/me` 401, Amazon RSA 2048 certificate until 2027-06-30, renewed by ACM); the targeted plan shows no changes.
 - **Done (2026-12-15):** merged (`edfe00f`) and deployed (`41510e3`, run 49375005627): prod runs `APP_ENV=production`, the session cookie is `Secure`, the smoke test uses `https://collabeditor.com`. Before it, a stale run from 2026-12-12 was approved and prod ran `c2d3e87` for about 10 minutes (#281).
 - **In review (2026-12-15):** HSTS through a Traefik `headers` Middleware in the chart, branch `issue-277-hsts`; verify with `curl -sI https://collabeditor.com` after the deploy.
-- **Left:** CI for the prod Terraform tests (#278), the `api.`, `dev.` and `obs.` hostnames, the Ingress host (#250), the SSL Labs check, and a live login and `wss://` check with a real account.
+- **Done (2026-12-15):** HSTS live (#277, `035353b`, run 49379980342): `max-age=31536000` on every path. CI runs the prod Terraform tests (#278, `74bb3f7`); `dns.auto.tfvars` is now tracked. A stale waiting deploy run can no longer roll prod back (#281, `83c4808`). The owner created a certificate for `collabeditor.com` + `*.collabeditor.com` in the console and set it on the HTTPS listener; Terraform still holds the old one until #289 imports it, so do not apply before #289. SSL Labs: **A+** on both ALB addresses, TLS 1.2/1.3 only (`docs/infra/tls-proof.png`, `docs/infra/tls-proof-endpoints.png`).
+- **Left:** the `api.`, `dev.` and `obs.` hostnames and the explicit prod Ingress hosts (#289, #250), then HSTS `includeSubDomains`; a live login and `wss://` check with a real account.
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch
