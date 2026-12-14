@@ -18,7 +18,7 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
 | `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction; a live write is one statement (`storeUpdateSQL`: owner lock, role re-check, O(1) storage check) | `documents.go` (`roleSQL`), `limits.go`, `synclimits.go` |
 | `synclimits.go` | Sync memory per pod: join gate (slots, a quarter per user, and the opening-state budget), live queue cap, staggered close at shutdown; `SYNC_*` variables | `sync.go` |
-| `syncjoin.go` | A join's opening state, streamed by the connection's writer in 255 KiB pieces (one 512 KiB share of the budget each), with a deadline; follows compaction during the join | `sync.go`, `synclimits.go` |
+| `syncjoin.go` | A join's opening state, streamed by the connection's writer in 255 KiB pieces (one 512 KiB share of the budget each); yields its slot to a waiting join after a 10 s lease; follows compaction during the join | `sync.go`, `synclimits.go` |
 | `limits.go`, `db/schema.sql` | Storage limits; per-owner counters `user_usage` kept by triggers (lock order: users, documents, user_usage) | - |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
 | `store.go`, `db/schema.sql` | Schema applied at every start under an advisory lock, user queries | - |
