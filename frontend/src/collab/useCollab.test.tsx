@@ -145,6 +145,27 @@ describe('useCollabSession: the unsynced mark', () => {
     savedCopy.destroy()
   })
 
+  it('does not clear a reopened session’s newer unsynced mark when leave completes (#227)', async () => {
+    const { server, socket, store, unmount } = await editInsideWindow()
+    unmount()
+    expect(socket.closedByClient).toBeNull()
+
+    // Reopen without connecting the newer socket, so the old ACK cannot
+    // acknowledge the new session's edit.
+    const createSocket = (url: string) => new FakeWebSocket(url)
+    const newer = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+    await waitFor(() => expect(newer.result.current.local.ready).toBe(true))
+    act(() => newer.result.current.session!.doc.getText('t').insert(0, 'new unsynced edit'))
+    await act(async () => server.flush())
+
+    expect(socket.closedByClient).toEqual({ code: 1000 })
+    const stored = server.storedDoc()
+    expect(stored.getText('t').toString()).toBe('before leaving')
+    stored.destroy()
+    expect(localStorage.getItem(mark)).toBe('1')
+    newer.unmount()
+  })
+
   it('keeps the mark of offline edits loaded while read-only until a sync sends them, also when the role becomes editor without a reconnect (#95)', async () => {
     localStorage.clear()
     // The device holds an offline edit the server lacks, and remembers that.
