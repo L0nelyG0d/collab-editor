@@ -5,9 +5,48 @@
 #
 # The Terraform ALB forwards to NodePort 30080 on the nodes. The Service must
 # stay NodePort: type LoadBalancer would create a second, billed load balancer.
+#
+# Edge rate limit: the per-client-IP limit of the app (ingress.rateLimit in
+# deploy/helm/collab-editor/values.yaml, a Traefik rateLimit middleware) is
+# counted in memory by each Traefik replica, not across them. The NodePort
+# Service spreads one client's connections over both replicas, so with 2
+# replicas a client gets up to 2 x the configured average and burst.
 
+# Sized for 10,000 proxied WebSockets (#187, plan #176). Each socket costs
+# Traefik about 30-50 KB (the client and the backend connection plus
+# buffers), so 10K sockets are about 500 MB in all, about 250 MB per replica
+# while both run. The limit of 768Mi lets one replica carry every socket while
+# the other restarts.
+#
+# Room on today's single t3.small node, without #188 (_docs/alerts.md "Pod
+# capacity" has the full count): the second replica is the 9th of 11 pods,
+# and the node's requests grow from about 575m / 556Mi to about 725m /
+# 1004Mi of about 1.9 vCPU / 1.4 GiB allocatable. The rollout below replaces
+# one pod at a time without a surge pod, so a Traefik rollout never needs a
+# 12th slot. Topology spread is ScheduleAnyway: both replicas may share the
+# one node today and spread once #188 adds nodes.
 deployment:
-  replicas: 1
+  replicas: 2
+  # Longer than requestAcceptGraceTimeout + graceTimeOut below (5s + 30s).
+  terminationGracePeriodSeconds: 60
+
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxUnavailable: 1
+    maxSurge: 0
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
 
 service:
   spec:
@@ -39,6 +78,14 @@ ports:
         # The default 60 s read timeout cuts collaboration WebSockets.
         readTimeout: 0
         idleTimeout: 3600s
+      # On SIGTERM (rollout, node drain, a killed pod): keep accepting for 5 s
+      # while the pod leaves the Service endpoints, then give open requests
+      # up to 30 s to finish. WebSockets on this pod are closed at the end
+      # of graceTimeOut and the clients reconnect through the other replica;
+      # sockets on the other replica are not touched.
+      lifeCycle:
+        requestAcceptGraceTimeout: 5s
+        graceTimeOut: 30s
   websecure:
     # TLS ends at the ALB (ACM) once the .kz domain exists.
     expose:
@@ -49,7 +96,7 @@ log:
 
 resources:
   requests:
-    cpu: 50m
-    memory: 64Mi
+    cpu: 100m
+    memory: 256Mi
   limits:
-    memory: 192Mi
+    memory: 768Mi
