@@ -13,6 +13,7 @@ const INDEX = `<!doctype html><html><head>
 <script type="module" crossorigin src="/assets/index-A1.js"></script>
 <link rel="modulepreload" crossorigin href="/assets/vendor-react-B2.js">
 <link rel="stylesheet" crossorigin href="/assets/index-C3.css">
+<script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script>
 <script src="https://example.com/remote.js"></script>
 </head><body></body></html>`;
 
@@ -27,17 +28,18 @@ function fakeDist(extraEntryBytes = 0) {
   writeFileSync(join(dist, 'assets/EditorPage-D4.js'), 'export const editor = 1;'.repeat(400));
   writeFileSync(join(dist, 'assets/font.woff2'), randomBytes(5000));
   writeFileSync(join(dist, 'sw.js'), 'self.addEventListener("fetch",()=>{});');
+  writeFileSync(join(dist, 'registerSW.js'), 'navigator.serviceWorker.register("/sw.js")');
   return dist;
 }
 
 test('initialAssets keeps the scripts, module preloads and stylesheets of index.html', () => {
   assert.deepEqual(
     [...initialAssets(INDEX)].sort(),
-    ['assets/index-A1.js', 'assets/index-C3.css', 'assets/vendor-react-B2.js'],
+    ['assets/index-A1.js', 'assets/index-C3.css', 'assets/vendor-react-B2.js', 'registerSW.js'],
   );
 });
 
-test('measure splits initial and lazy files and ignores fonts and the service worker', () => {
+test('measure splits initial and lazy files, counts registerSW.js and ignores fonts and the service worker', () => {
   const dist = fakeDist();
   try {
     const m = measure(dist);
@@ -48,10 +50,14 @@ test('measure splits initial and lazy files and ignores fonts and the service wo
         ['assets/index-A1.js', true],
         ['assets/index-C3.css', true],
         ['assets/vendor-react-B2.js', true],
+        ['registerSW.js', true],
       ],
     );
     const gz = Object.fromEntries(m.files.map((f) => [f.path, f.gzip]));
-    assert.equal(m.initial, gz['assets/index-A1.js'] + gz['assets/index-C3.css'] + gz['assets/vendor-react-B2.js']);
+    assert.equal(
+      m.initial,
+      gz['assets/index-A1.js'] + gz['assets/index-C3.css'] + gz['assets/vendor-react-B2.js'] + gz['registerSW.js'],
+    );
     assert.equal(m.lazyChunk, gz['assets/EditorPage-D4.js']);
     assert.equal(m.total, m.initial + m.lazyChunk);
     assert.deepEqual(m.missing, []);

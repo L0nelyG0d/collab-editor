@@ -64,7 +64,7 @@ function walk(dir, root = dir, out = []) {
 export function measure(dist) {
   const initial = initialAssets(readFileSync(join(dist, 'index.html'), 'utf8'));
   const files = walk(dist)
-    .filter((p) => !/^(?:sw|workbox-[^/]*|registerSW)\.js$/.test(p))
+    .filter((p) => !/^(?:sw|workbox-[^/]*)\.js$/.test(p))
     .sort()
     .map((path) => {
       const buf = readFileSync(join(dist, path));
