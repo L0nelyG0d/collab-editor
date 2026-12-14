@@ -1,0 +1,74 @@
+name: PgBouncer
+
+# The in-cluster PgBouncer (#186): the runtime Secret builder and the chart,
+# the whole backend suite through the pinned PgBouncer image in transaction
+# mode in front of PostgreSQL with a SCRAM password, and a Trivy scan of that
+# image. Runs when one of its parts or the backend changes, and every week so
+# a new CVE in the pinned image shows up without a code change.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - backend/**
+      - deploy/helm/pgbouncer/**
+      - scripts/pgbouncer-test.sh
+      - scripts/runtime-secret.sh
+      - scripts/deploy-eks.sh
+      - .github/quality/pgbouncer-trivy.rego
+      - .github/workflows/pgbouncer.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pgbouncer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pgbouncer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Runtime Secret and chart
+        run: |
+          scripts/pgbouncer-test.sh secret
+          scripts/pgbouncer-test.sh chart
+      - name: Start PostgreSQL with a SCRAM password
+        run: |
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run -d --name postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=test -e POSTGRES_DB=collab -e POSTGRES_PASSWORD="$password" \
+            postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6 >/dev/null
+          for _ in $(seq 1 60); do
+            docker exec postgres pg_isready -h 127.0.0.1 -U test -d collab >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec postgres pg_isready -h 127.0.0.1 -U test -d collab
+          echo "PGBOUNCER_TEST_UPSTREAM_URL=postgres://test:$password@127.0.0.1:5432/collab?sslmode=disable" >>"$GITHUB_ENV"
+      - name: Backend suite through PgBouncer (transaction mode)
+        run: scripts/pgbouncer-test.sh backend
+      - name: Trivy scan of the pinned image
+        run: |
+          image="$(scripts/pgbouncer-test.sh image)"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/.github/quality/pgbouncer-trivy.rego:/policy.rego:ro" \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --no-progress --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            --ignore-policy /policy.rego "$image"
