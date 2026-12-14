@@ -244,6 +244,18 @@ A crossed threshold fails the run (exit code 99). All are parameters.
 | `browser_ui_errors` | rate < 1 % | `UI_ERROR_RATE_MAX` | Browser iterations with a failed step (timeout, missing text) or a console error |
 | `collab_visible_ms` | p95 < 2000 ms | `COLLAB_P95_MS` | A collaborator's edit visible in the browser |
 
+### First-visit bytes (bundle budget, #192)
+
+LCP depends on what the first visit downloads, and the app pods serve those files. CI checks the gzip sizes after every build (`scripts/bundle-budget.mjs`, job `frontend`) and fails above the budget:
+
+| Group | Size on 2026-12-14 | Budget |
+|---|---|---|
+| Initial: everything `index.html` loads (entry, React vendor, CSS) | 94.33 KB | 104 KB |
+| Largest lazy chunk (`vendor-prosemirror`, editor route) | 76.36 KB | 84 KB |
+| Total JS and CSS, precached by the PWA on the first visit | 284.73 KB | 314 KB |
+
+Hashed assets are served with `Cache-Control: public, max-age=31536000, immutable` and `index.html` with `no-cache` (`backend/static_test.go`), so a repeat visit downloads only `index.html`.
+
 ## Safety switch
 
 `k6/config.js` runs in k6's init stage, so a refused run sends no request,
