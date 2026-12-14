@@ -19,9 +19,14 @@
 # (which need access to the state bucket):
 #   CLUSTER_NAME, ECR_REPOSITORY_URL, RUNTIME_SECRET_ID
 #
-# Namespace collab-dev has its own database, database user and JWT secret on
-# the same RDS instance, from an SSM parameter (Terraform and
-# scripts/setup-dev-db.sh), so dev cannot reach prod data.
+# Runtime secret per namespace (#242): only collab-prod gets the production
+# secret (RUNTIME_SECRET_ID). collab-dev has its own database, database user
+# and JWT secret on the same RDS instance, from an SSM parameter (Terraform
+# and scripts/setup-dev-db.sh). Any other namespace, such as one made for a
+# load test, must name its own Secrets Manager secret in
+# NAMESPACE_RUNTIME_SECRET_ID. Outside collab-prod the DATABASE_URL must use
+# the namespace's own database and user (collab-dev -> collab_dev,
+# collab-loadtest -> collab_loadtest), so no other namespace reaches prod data.
 #
 # No secret value is printed: Secrets Manager JSON goes through pipes and
 # shell variables into `kubectl apply`.
@@ -62,6 +67,22 @@ helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
   "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \
   || { echo "deploy: the chart refused these values for $namespace; nothing was deployed" >&2; exit 1; }
 
+own_db="${namespace//-/_}"
+prod_db="collab"
+if [[ "$namespace" != "collab-prod" ]]; then
+  [[ "$own_db" != "$prod_db" ]] \
+    || { echo "deploy: namespace $namespace would use the production database $prod_db" >&2; exit 1; }
+fi
+if [[ "$namespace" != "collab-prod" && "$namespace" != "collab-dev" ]]; then
+  [[ -n "${NAMESPACE_RUNTIME_SECRET_ID:-}" ]] \
+    || { echo "deploy: $namespace needs its own runtime secret: set NAMESPACE_RUNTIME_SECRET_ID to a Secrets Manager secret whose DATABASE_URL is the database $own_db; the production secret is for collab-prod only" >&2; exit 1; }
+  if [[ "$NAMESPACE_RUNTIME_SECRET_ID" == "${RUNTIME_SECRET_ID:-}" \
+    || "$NAMESPACE_RUNTIME_SECRET_ID" == *collab-editor-prod/runtime* ]]; then
+    echo "deploy: NAMESPACE_RUNTIME_SECRET_ID is the production runtime secret; $namespace needs its own" >&2
+    exit 1
+  fi
+fi
+
 tf_out() { terraform -chdir=infra/environments/prod output -raw "$1"; }
 cluster="${CLUSTER_NAME:-$(tf_out eks_cluster_name)}"
 repo="${ECR_REPOSITORY_URL:-$(tf_out ecr_repository_url)}"
@@ -83,16 +104,23 @@ if [[ "${DEPLOY_APP_ONLY:-0}" != "1" ]]; then
     -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
 fi
 
-if [[ "$namespace" == "collab-dev" ]]; then
-  runtime_json="$(aws ssm get-parameter --region "$region" --name "$dev_parameter" \
-    --with-decryption --query Parameter.Value --output text)"
-  # Never let dev run on the prod database. The message must not hold the URL.
-  jq -e '.DATABASE_URL | test("^postgres://collab_dev:[^@]+@[^/]+/collab_dev\\?")' <<<"$runtime_json" >/dev/null \
-    || { echo "DATABASE_URL does not point to collab_dev; dev deploy stopped" >&2; exit 1; }
-else
+if [[ "$namespace" == "collab-prod" ]]; then
   secret_id="${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}"
   runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
     --secret-id "$secret_id" --query SecretString --output text)"
+else
+  if [[ "$namespace" == "collab-dev" ]]; then
+    runtime_json="$(aws ssm get-parameter --region "$region" --name "$dev_parameter" \
+      --with-decryption --query Parameter.Value --output text)"
+  else
+    runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
+      --secret-id "$NAMESPACE_RUNTIME_SECRET_ID" --query SecretString --output text)"
+  fi
+  # Never let another namespace run on the prod database. The message must
+  # not hold the URL.
+  jq -e --arg db "$own_db" '.DATABASE_URL | test("^postgres://" + $db + ":[^@]+@[^/]+/" + $db + "\\?")' \
+    <<<"$runtime_json" >/dev/null \
+    || { echo "DATABASE_URL does not point to $own_db; deploy to $namespace stopped" >&2; exit 1; }
 fi
 
 jq '{apiVersion: "v1", kind: "Secret", type: "Opaque",

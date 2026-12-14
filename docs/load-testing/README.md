@@ -332,9 +332,12 @@ address, so:
   `deploy/helm/collab-editor/values-loadtest.yaml` raises the app limits
   (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`, `REGISTER_LIMIT_PER_IP`, #183),
   `values-loadtest-edge.yaml` the edge limit (`ingress.rateLimit`, #187).
-  Whether the paid tiers run against production at 50 / 100 per address
-  or against another namespace with a route is an owner decision
-  (`_docs/deploy.md` "Load-test window").
+  A namespace that runs either overlay with a route needs its own
+  `loadtest.*` host and its own runtime secret and database (#242,
+  `_docs/deploy.md` "Load-test window"), so it never gets production
+  traffic or production data. Whether the paid tiers run against
+  production at 50 / 100 per address or against such a namespace is an
+  owner decision.
 
 ## Load generators
 

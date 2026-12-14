@@ -7,7 +7,9 @@
 #     deploy/helm/collab-editor/values-loadtest.yaml
 #
 # Never for collab-prod: scripts/deploy-eks.sh refuses this file there, and
-# the chart refuses loadTest: true in that namespace. Redeploy without it
+# the chart refuses loadTest: true in that namespace. With a route, a load
+# test needs a loadtest.<domain> host and, outside collab-dev, a runtime
+# secret of its own (#242, _docs/deploy.md "Load-test window"). Redeploy without it
 # when the test window ends. The edge limit of Traefik is separate
 # (values-loadtest-edge.yaml, #187).
 loadTest: true

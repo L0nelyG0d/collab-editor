@@ -1,4 +1,5 @@
 {{- include "collab.edgeRateLimit.check" . }}
+{{- include "collab.route.check" . }}
 {{- if .Values.ingress.enabled }}
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
