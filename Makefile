@@ -21,7 +21,7 @@ PGTEST_PORT ?= 54330
 export PGTEST_PORT
 TEST_DATABASE_URL ?= postgres://test@localhost:$(PGTEST_PORT)/collab?sslmode=disable
 
-.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts test-chart test-pgbouncer e2e dev up down image
+.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts test-chart test-deploy-guard test-pgbouncer e2e dev up down image
 
 setup:
 	cd backend && go mod download
@@ -53,6 +53,9 @@ test-scripts:
 # Renders the app chart with helm and checks it (HSTS, #277).
 test-chart:
 	scripts/test-chart.sh
+
+test-deploy-guard:
+	scripts/test-deploy-guard.sh
 
 # The local cluster trusts local connections, so any password works; PgBouncer
 # still needs one to check the client.

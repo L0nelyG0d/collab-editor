@@ -104,6 +104,8 @@ jobs:
           version: v4.3.3
       - name: Test the app chart (HSTS middleware, #277)
         run: scripts/test-chart.sh
+      - name: Test the prod deploy guard (stale runs, #281)
+        run: scripts/test-deploy-guard.sh
 
   workflows:
     runs-on: ubuntu-latest
