@@ -798,3 +798,63 @@ func waitForTwoWaitersOn(t *testing.T, pool *pgxpool.Pool, table string, finishe
 		}
 	}
 }
+
+// A schema apply must get through on a table that is never free, as long as
+// each transaction on it is shorter than schemaLockTimeout (#240). Four
+// overlapping 1.5 s reads of documents keep it busy all the time; an apply
+// that waits for it at most about 0.5 s per try (#220) never got it, and a
+// start gave up after 30 s.
+func TestSchemaApplyOutwaitsOverlappingLongReads(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=12") // readers, the apply and spares
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+
+	const readers, hold = 4, 1500 * time.Millisecond
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(stop)
+	for i := range readers {
+		wg.Add(1)
+		go func(offset time.Duration) {
+			defer wg.Done()
+			time.Sleep(offset)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				readLongAndCommit(ctx, pool, hold)
+			}
+		}(time.Duration(i) * hold / readers)
+	}
+	time.Sleep(hold) // every reader has started
+
+	const budget = 15 * time.Second
+	applyCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	start := time.Now()
+	applied, err := ensureSchemaSQL(applyCtx, pool, changed)
+	if err != nil || !applied {
+		t.Fatalf("apply while documents is always read for 1.5 s at a time: applied %t after %.1f s, %v; want applied",
+			applied, time.Since(start).Seconds(), err)
+	}
+	t.Logf("applied after %.1f s", time.Since(start).Seconds())
+}
+
+// readLongAndCommit reads documents in a transaction that stays open for hold.
+func readLongAndCommit(ctx context.Context, pool *pgxpool.Pool, hold time.Duration) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read only
+	if _, err := tx.Exec(ctx, "SELECT count(*) FROM documents"); err != nil {
+		return
+	}
+	time.Sleep(hold)
+}
