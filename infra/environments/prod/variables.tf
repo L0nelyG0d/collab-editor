@@ -49,13 +49,13 @@ variable "github_oidc_subject_prefix" {
 }
 
 variable "domain_name" {
-  description = "Registered .kz application hostname. Null plans a temporary HTTP ALB endpoint only."
+  description = "Registered application hostname (.com allowed by the instructor, 2026-12-14). Null plans a temporary HTTP ALB endpoint only."
   type        = string
   default     = null
 
   validation {
-    condition     = var.domain_name == null || endswith(var.domain_name, ".kz")
-    error_message = "Production domain must be a registered .kz name."
+    condition     = var.domain_name == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.domain_name))
+    error_message = "Production domain must be a lowercase hostname such as example.com, without scheme, port or trailing dot."
   }
 }
 
