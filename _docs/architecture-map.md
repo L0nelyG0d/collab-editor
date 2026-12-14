@@ -48,6 +48,7 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | `.github/workflows/ci.yml` | Checks on every pull request and push to `main` | `backend/`, `frontend/`, `openapi.yaml`, `Dockerfile` |
 | `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod | `ci.yml`, `Dockerfile`, `scripts/deploy-eks.sh`, the OIDC role from `infra/` |
 | `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml` | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
+| `deploy/helm/pgbouncer/` | In-cluster PgBouncer in transaction mode between the app pool and RDS, off by default (#186); `files/start.sh` builds its config from the runtime Secret | `scripts/deploy-eks.sh` and `scripts/runtime-secret.sh` (`DATABASE_URL` through it, `DATABASE_LISTEN_URL` direct), `.github/workflows/pgbouncer.yml`, `scripts/pgbouncer-test.sh` |
 | `deploy/k8s/` | Traefik values, RBAC of the CI deployer | The EKS cluster and deploy role from `infra/` |
 | `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC | AWS; `environments/prod` keeps its state in the bucket from `bootstrap` |
 

@@ -43,6 +43,7 @@ make test    # backend tests with -race against a throwaway database, then the f
 | `make test` | `go test -race ./...` with `TEST_DATABASE_URL`, then `npm test` |
 | `make testdb`, `make testdb-stop`, `make testdb-reset` | Start, stop or wipe the local cluster |
 | `make test-scripts` | Tests the scripts above on their own cluster (port 54339) |
+| `make test-pgbouncer` | Runs the backend suite through the pinned PgBouncer image in transaction mode in front of the local cluster, plus the PgBouncer chart and runtime-Secret checks (`scripts/pgbouncer-test.sh`; needs Docker with host networking and Helm). PgBouncer listens on `PGBOUNCER_TEST_PORT`, default 6432 |
 | `make up`, `make down` | Run the app image and PostgreSQL with Docker Compose on http://localhost:8080. The first run creates a git-ignored `.env` with random secrets |
 | `make image` | Builds the container image `collab-editor:local` |
 
@@ -58,7 +59,8 @@ Configuration is read from the environment, never from committed files.
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `DATABASE_URL` | backend (required) | PostgreSQL connection string |
+| `DATABASE_URL` | backend (required) | PostgreSQL connection string of the pool. On EKS with PgBouncer switched on it leads to the in-cluster PgBouncer in transaction mode (`...@pgbouncer.<namespace>.svc.cluster.local:6432/...?sslmode=disable&default_query_exec_mode=cache_describe`), so no state may outlive a transaction on it; see "Database connections" below |
+| `DATABASE_LISTEN_URL` | deployment (not read by the backend yet) | Always the direct RDS URL, also when PgBouncer is on. For connections that need one server session: `LISTEN` (#184), a session-level advisory lock, `SET` without `LOCAL`, a temporary table. Written into the runtime Secret by `scripts/deploy-eks.sh` |
 | `JWT_SECRET` | backend (required) | Session signing key, at least 32 bytes |
 | `PORT` | backend | Listen port, default 8080 |
 | `APP_ENV` | backend | `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
@@ -71,6 +73,14 @@ Configuration is read from the environment, never from committed files.
 | `APP_PORT`, `POSTGRES_PASSWORD` | Docker Compose | Published port, and the database password created in `.env` by `make up` |
 
 `GET /healthz` answers 200 while the database is reachable, else 503. In the image, `/app/server healthcheck` runs that check.
+
+### Database connections
+
+In production the app's pool can go through an in-cluster PgBouncer (`deploy/helm/pgbouncer`, #186), which keeps the number of RDS connections fixed (prod 40, dev 10) however many pods run. It is **off by default**; `_docs/deploy.md` ("PgBouncer") says how to switch it on and back. PgBouncer runs in **transaction mode**: a server connection belongs to a client only for one transaction. Hence:
+
+- Through `DATABASE_URL` (the pool), keep every piece of state inside one transaction: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` (the schema lock and the trash-purge lock are both transaction-scoped), `SET LOCAL`, `NOTIFY` (delivered at commit).
+- Anything that needs one session for longer uses `DATABASE_LISTEN_URL`, straight to RDS: the `LISTEN` connection of cross-pod sync (#184, one per pod), a session-level `pg_advisory_lock`, a plain `SET`, a temporary table, a `search_path` given at connect. Count one such connection per pod against RDS `max_connections`.
+- pgx uses unnamed statements on the pooled URL (`default_query_exec_mode=cache_describe`): PgBouncer 1.26.1 drops a client that sends again a named statement whose first Parse failed, which pgx's statement cache does.
 
 ## Architecture
 
