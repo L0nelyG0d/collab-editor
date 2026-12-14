@@ -19,12 +19,13 @@ import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 // Budgets in bytes of gzip: today's size + 10 %, rounded up to 1 KB.
-// Measured on <date> at <commit> (CI log of PR #NNN). Raise one only on
-// purpose, in a pull request that says why.
+// Measured on 2026-12-14 at 5762c0b (CI log of PR #272): initial 94.33 KB,
+// largest lazy chunk 76.36 KB (vendor-prosemirror), total 284.73 KB. Raise
+// one only on purpose, in a pull request that says why.
 export const BUDGETS = {
-  initial: Infinity,
-  lazyChunk: Infinity,
-  total: Infinity,
+  initial: 104 * 1024,
+  lazyChunk: 84 * 1024,
+  total: 314 * 1024,
 };
 
 const ASSET = /\.(?:js|css)$/;

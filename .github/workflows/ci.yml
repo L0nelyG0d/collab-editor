@@ -79,7 +79,7 @@ jobs:
       - name: Test the bundle budget script
         run: node --test scripts/bundle-budget.test.mjs
       - name: Bundle budget (gzip sizes of the first visit and the lazy chunks, #192)
-        run: node scripts/bundle-budget.mjs frontend/dist --report
+        run: node scripts/bundle-budget.mjs frontend/dist
 
   openapi:
     runs-on: ubuntu-latest
