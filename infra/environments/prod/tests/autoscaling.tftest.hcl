@@ -79,6 +79,26 @@ run "defaults_idle_one_node_cap_two" {
   }
 }
 
+# #252: removing the vpc-cni add-on from Terraform (a revert of #188, or a
+# destroy) must leave the aws-node DaemonSet running. Without preserve, EKS
+# deletes the add-on's Kubernetes objects and every node loses pod networking.
+run "vpc_cni_removal_keeps_aws_node" {
+  command = plan
+
+  assert {
+    condition     = aws_eks_addon.vpc_cni.preserve == true
+    error_message = "aws_eks_addon.vpc_cni must set preserve = true, or removing it deletes aws-node on every node (#252)."
+  }
+
+  assert {
+    condition = (
+      aws_eks_addon.vpc_cni.resolve_conflicts_on_create == "OVERWRITE" &&
+      aws_eks_addon.vpc_cni.resolve_conflicts_on_update == "OVERWRITE"
+    )
+    error_message = "vpc-cni must adopt the existing aws-node on create and apply Terraform's settings on update (OVERWRITE), so the prefix delegation rollback always takes effect."
+  }
+}
+
 run "write_actions_reach_only_this_node_group" {
   command = plan
 
