@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "k6 load-test suite; k6 runs these files itself, npm installs nothing here. The type field lets Node load k6/yjs.js and k6/config.js for the unit tests in test/."
+}

@@ -9,6 +9,10 @@
 //	              cookie (plain-HTTP localhost); any other value keeps it
 //	MAX_DOCUMENTS_PER_USER, MAX_VERSIONS_PER_DOCUMENT,
 //	MAX_STORAGE_MB_PER_USER  storage limits (defaults in limits.go)
+//	DB_MAX_CONNS, DB_MIN_CONNS, DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME
+//	              database pool of each pod (defaults 10, 1, 30m, 5m in
+//	              pool.go); a variable that is set wins over the matching
+//	              pool_* parameter of DATABASE_URL
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
 //	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front
@@ -52,6 +56,8 @@ type config struct {
 	StaticDir    string
 	// TrustedProxies: see Server.TrustedProxies.
 	TrustedProxies []netip.Prefix
+	// DBPool: the DB_* variables, see pool.go.
+	DBPool poolSettings
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -73,6 +79,9 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	}
 	var err error
 	if c.TrustedProxies, err = parseTrustedProxies(getenv("TRUSTED_PROXIES")); err != nil {
+		return c, err
+	}
+	if c.DBPool, err = poolSettingsFromEnv(getenv); err != nil {
 		return c, err
 	}
 	return c, nil
@@ -164,7 +173,11 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	poolCfg, err := poolConfig(cfg.DatabaseURL, cfg.DBPool)
+	if err != nil {
+		return fmt.Errorf("database config: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return fmt.Errorf("database config: %w", err)
 	}

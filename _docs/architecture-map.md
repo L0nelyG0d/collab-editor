@@ -15,7 +15,8 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `documents.go` | Document CRUD, search, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
-| `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction | `documents.go` (`roleSQL`) |
+| `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction; a live write is one statement (`storeUpdateSQL`: owner lock, role re-check, O(1) storage check) | `documents.go` (`roleSQL`), `limits.go` |
+| `limits.go`, `db/schema.sql` | Storage limits; per-owner counters `user_usage` kept by triggers (lock order: users, documents, user_usage) | - |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
 | `store.go`, `db/schema.sql` | Schema applied under an advisory lock when `schema_version` records an older version or another hash (start or `server migrate`, #178, #204), user queries | - |
 
@@ -59,7 +60,7 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | Sync protocol | `plan.md`, `sync.go`, `protocol.ts`, `provider.ts`, `test/fakeSync.ts`; both sides deploy together, but open tabs stay on the old client |
 | Table or column | `schema.sql`: idempotent and additive, because the old pod still runs during a deploy; `plan.md` |
 | Formatting option | `formatting.ts`, `extensions.ts`, `Toolbar.tsx`, `exportDoc.ts` |
-| Environment variable | `main.go`, README, `deployment.yaml` and the values files |
+| Environment variable | `main.go` (`configFromEnv`; storage limits in `limits.go`, database pool `DB_*` in `pool.go`), README, `deployment.yaml` and the values files |
 | AWS resource | `infra/`; read `rules.md` first, needs approval |
 
 ## Constraints that are easy to break
