@@ -28,15 +28,23 @@ data "aws_eks_addon_version" "default" {
 }
 
 # Takes over the aws-node DaemonSet that EKS installed with the cluster
-# (OVERWRITE replaces its settings with these). aws-node restarts once, one
-# node at a time; running pods keep their addresses. It keeps using the node
-# role's AmazonEKS_CNI_Policy (main.tf).
+# (OVERWRITE on create replaces its settings with these). aws-node restarts
+# once, one node at a time; running pods keep their addresses. It keeps using
+# the node role's AmazonEKS_CNI_Policy (main.tf).
+#
+# OVERWRITE on update: Terraform's settings always win over a hand edit of
+# aws-node, so the rollback -var vpc_cni_prefix_delegation=false takes effect.
+# preserve (#252): when this resource is removed (a revert of #188, a destroy)
+# EKS stops managing the add-on but leaves aws-node running. Without it EKS
+# deletes aws-node and every node loses pod networking. Terraform reads
+# preserve from the state on delete, so it must be applied before any removal.
 resource "aws_eks_addon" "vpc_cni" {
   cluster_name                = aws_eks_cluster.main.name
   addon_name                  = "vpc-cni"
   addon_version               = data.aws_eks_addon_version.default["vpc-cni"].version
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
+  preserve                    = true
 
   configuration_values = jsonencode({
     env = {

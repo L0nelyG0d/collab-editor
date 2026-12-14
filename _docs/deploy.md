@@ -82,7 +82,12 @@ Raise the cap for the window and lower it after: `terraform apply -var node_max_
 
 - **Autoscaler only** (nothing else changes): `kubectl delete -f deploy/k8s/cluster-autoscaler.yaml`. The node count then stays where it is; set it with `aws eks update-nodegroup-config --cluster-name collab-editor-prod --nodegroup-name primary --scaling-config minSize=1,maxSize=2,desiredSize=1`.
 - **Prefix delegation** (for example Allocatable memory too low in step 5, or `InsufficientCidrBlocks`): `terraform apply -var vpc_cni_prefix_delegation=false`, then roll the node again (step 4). Nodes created after that are back to 11 pods. Do not downgrade the VPC CNI below 1.9.0 while any node still has prefixes.
-- **Everything**: delete the autoscaler as above, wait for one node (or set it with the command above), then apply with `-var node_max_size=1` (the plan removes nothing else); to remove the add-ons and the role, revert the PR and apply. Removing `aws_eks_addon.vpc_cni` deletes the `aws-node` DaemonSet and breaks pod networking: keep the add-on, or set `preserve = true` on it before removing it from the code.
+- **Everything** (#252: this order never deletes `aws-node`):
+  1. Delete the autoscaler as above and bring the group to one node (the `update-nodegroup-config` command above; wait until `kubectl get nodes` shows one node).
+  2. Turn prefix delegation off and roll the node, as in the bullet above, so that no node uses prefixes any more. After the revert Terraform no longer manages `aws-node`, which keeps the last settings the add-on gave it.
+  3. `terraform -chdir=infra/environments/prod state show aws_eks_addon.vpc_cni | grep preserve` must print `preserve = true`. Terraform takes `preserve` from the state when it deletes the add-on; the first apply of #188 stores it. If it prints nothing or `false`, apply this branch's code once more before going on.
+  4. Revert the PR on `main` and `terraform plan`: it must show 6 to destroy (the 3 add-ons, the role, its policy, the Pod Identity association), the node group changed in place to max 1, 0 to add. Apply. EKS stops managing `vpc-cni` but leaves `aws-node` running as a self-managed DaemonSet, as before #188; `metrics-server` and the Pod Identity agent are deleted with their pods (`kubectl top` stops working).
+  5. Check: `kubectl -n kube-system get ds aws-node` shows it ready on every node, and `aws eks list-addons --cluster-name collab-editor-prod` no longer lists `vpc-cni`.
 
 ### Troubleshooting
 
