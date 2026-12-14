@@ -2,7 +2,7 @@
 
 How the app reaches AWS, how to roll back, and what to check when it fails. Rules and approvals are in `rules.md`. Anything here that changes AWS resources needs the user's approval first.
 
-The public endpoint is plain HTTP and **for testing only** until HTTPS on `collabeditor.com` is live (#11). Its address is `PROD_URL` in `.github/workflows/deploy.yml`.
+Production is served on https://collabeditor.com (#11); plain HTTP redirects to it. The deploy smoke test uses `PROD_URL` in `.github/workflows/deploy.yml`.
 
 ## Normal deploy
 

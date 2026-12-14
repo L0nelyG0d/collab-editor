@@ -2,6 +2,8 @@
 
 A real-time collaborative document editor. People sign up, create documents, share them with editors and viewers, and write together with live cursors, each person in their own ink. Edits made offline merge when the connection comes back. Documents keep named versions and comment threads.
 
+Live: https://collabeditor.com
+
 The stack:
 - **Frontend:** React, Vite, TypeScript, TipTap and Yjs.
 - **Backend:** Go (`net/http`, `pgx`, `coder/websocket`).
