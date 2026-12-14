@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -403,7 +404,7 @@ func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
 // returns how many. It locks their owners' accounts first, in id order, like
 // every write that changes usage counters of several owners (#180), so it
 // cannot deadlock with a transfer or a live write.
-func purgeTrash(ctx context.Context, db *pgxpool.Pool) (int64, error) {
+func purgeTrash(ctx context.Context, db execer) (int64, error) {
 	tag, err := db.Exec(ctx, `WITH owners AS (
 		SELECT id FROM users WHERE id IN (
 			SELECT owner_id FROM documents WHERE trashed_at < now() - make_interval(secs => $1))
@@ -413,15 +414,64 @@ func purgeTrash(ctx context.Context, db *pgxpool.Pool) (int64, error) {
 	return tag.RowsAffected(), err
 }
 
-// purgeTrashLoop runs purgeTrash now and then every hour until ctx ends.
+// execer is a pool or a transaction.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// The hourly purge runs once per cluster (#183), however many pods tick.
+const (
+	purgeInterval = time.Hour
+	// purgeSlack lets a pod whose hour ticks a little earlier than the
+	// last run's still claim its hour.
+	purgeSlack = 10 * time.Minute
+	purgeJob   = "purge_trash"
+	// purgeLockID: while one pod purges, the others skip instead of waiting.
+	purgeLockID = 7_243_002
+)
+
+// purgeOnce purges the trash and the expired rate_limits rows, unless another
+// process is purging right now (pg_try_advisory_xact_lock) or one already did
+// within the last purgeInterval - purgeSlack (job_runs). ran reports whether
+// this call did the purge; deleted counts the documents.
+func purgeOnce(ctx context.Context, db *pgxpool.Pool) (ran bool, deleted int64, err error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	var locked bool
+	if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock($1)", purgeLockID).Scan(&locked); err != nil || !locked {
+		return false, 0, err
+	}
+	claim, err := tx.Exec(ctx, `INSERT INTO job_runs (job, ran_at) VALUES ($1, now())
+		ON CONFLICT (job) DO UPDATE SET ran_at = excluded.ran_at
+		WHERE job_runs.ran_at <= now() - make_interval(secs => $2)`, purgeJob, (purgeInterval - purgeSlack).Seconds())
+	if err != nil || claim.RowsAffected() == 0 {
+		return false, 0, err
+	}
+	if deleted, err = purgeTrash(ctx, tx); err != nil {
+		return false, 0, err
+	}
+	// SKIP LOCKED: an attempt locks its keys in key order, and a plain DELETE
+	// would lock expired rows in heap order, so the two could deadlock. A row
+	// an attempt holds is left for the next hour.
+	if _, err := tx.Exec(ctx, `DELETE FROM rate_limits WHERE key IN (
+		SELECT key FROM rate_limits WHERE reset_at <= now() FOR UPDATE SKIP LOCKED)`); err != nil {
+		return false, 0, err
+	}
+	return true, deleted, tx.Commit(ctx)
+}
+
+// purgeTrashLoop runs purgeOnce now and then every hour until ctx ends.
 func purgeTrashLoop(ctx context.Context, db *pgxpool.Pool) {
-	t := time.NewTicker(time.Hour)
+	t := time.NewTicker(purgeInterval)
 	defer t.Stop()
 	for {
 		pctx, cancel := context.WithTimeout(ctx, time.Minute)
-		if n, err := purgeTrash(pctx, db); err != nil {
+		if ran, n, err := purgeOnce(pctx, db); err != nil {
 			slog.Error("purge trash", slog.Any("error", err))
-		} else if n > 0 {
+		} else if ran && n > 0 {
 			slog.Info("purge trash: deleted documents trashed over 30 days ago", slog.Int64("deleted", n))
 		}
 		cancel()

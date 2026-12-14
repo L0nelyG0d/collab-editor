@@ -5,8 +5,9 @@
 #
 # The image <ecr-repo>:<git-sha> must already be in ECR. Several values files
 # are layered in order (helm -f), for example values-dev.yaml and then a
-# load-test overlay. Raised load-test limits are refused for collab-prod
-# before anything touches AWS (#187).
+# load-test overlay: values-loadtest.yaml raises the login and register limits
+# (#183), values-loadtest-edge.yaml the edge limit of Traefik (#187). Both are
+# refused for collab-prod before anything touches AWS.
 #
 # Two callers:
 #   - a cluster admin's laptop (AWS profile): also sets up the cluster-scoped
@@ -39,22 +40,24 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 # Before anything touches AWS, raised load-test limits are kept out of
-# production twice. By the file: an overlay named values-loadtest*.yaml or
-# flagged loadTest: true. By the values themselves, which a renamed or
-# unflagged copy cannot dodge: the chart is rendered offline with exactly the
-# files and namespace of this deploy, and its own check fails in collab-prod
-# for an edge limit above production's (templates/_helpers.tpl).
+# production twice. By the file: an overlay named values-loadtest*.yaml (the
+# app limits of #183, the edge limit of #187) or flagged loadTest: true. By
+# the values themselves, which a renamed or unflagged copy cannot dodge: the
+# chart is rendered offline with exactly the files and namespace of this
+# deploy, and its own checks fail in collab-prod for loadTest: true and for an
+# edge limit above production's (templates/_helpers.tpl).
 values_args=()
 for f in "${values[@]}"; do
   [[ -f "$f" ]] || { echo "values file $f not found" >&2; exit 1; }
   if [[ "$namespace" == "collab-prod" ]] \
     && { [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" == values-loadtest*.y*ml ]] \
       || grep -Eiq '^loadTest:[[:space:]]*["'"'"']?(true|yes|on)' "$f"; }; then
-    echo "deploy: $f is a load-test overlay and must not be deployed to collab-prod" >&2
+    echo "deploy: $f is a load-test overlay (it raises the login and register limits or the edge limit for load tests) and must not be deployed to collab-prod" >&2
     exit 1
   fi
   values_args+=(-f "$f")
 done
+command -v helm >/dev/null || { echo "deploy: helm is not installed; nothing was deployed" >&2; exit 1; }
 helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
   "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \
   || { echo "deploy: the chart refused these values for $namespace; nothing was deployed" >&2; exit 1; }

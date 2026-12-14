@@ -1,0 +1,20 @@
+# Load-test overlay (#183, #175): raised login and register limits, so that a
+# few load generators can register and log in thousands of simulated users
+# within one window. Layer it over the namespace's own values file:
+#
+#   scripts/deploy-eks.sh <git-sha> collab-dev \
+#     deploy/helm/collab-editor/values-dev.yaml \
+#     deploy/helm/collab-editor/values-loadtest.yaml
+#
+# Never for collab-prod: scripts/deploy-eks.sh refuses this file there, and
+# the chart refuses loadTest: true in that namespace. Redeploy without it
+# when the test window ends. The edge limit of Traefik is separate
+# (values-loadtest-edge.yaml, #187).
+loadTest: true
+
+rateLimits:
+  window: 15m
+  loginPerUserIP: 1000
+  loginPerIP: 100000
+  loginPerUser: 1000
+  registerPerIP: 100000

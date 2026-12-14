@@ -1,24 +1,35 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Rate limits for login and register. Every attempt is counted before any
 // password work, so a burst of concurrent requests cannot slip past the check;
 // a successful login gives its attempts back. "IP" is the client address, an
 // IPv6 address reduced to its /64 (one subscriber usually holds a whole /64).
+//
+// The counters live in the rate_limits table (#183), so every pod behind the
+// load balancer counts against the same limits. When the database cannot be
+// reached the attempt is refused with 503 before any password work: the
+// limiter fails closed, never open.
+//
+// The constants are the defaults; the RATE_LIMIT_WINDOW, LOGIN_LIMIT_* and
+// REGISTER_LIMIT_PER_IP variables override them (rateLimitsFromEnv).
 const (
 	limitWindow = 15 * time.Minute
 	// loginPerUserIP: login attempts per (IP, username) and window.
@@ -33,142 +44,235 @@ const (
 	loginPerUser = 10
 	// registerPerIP: register attempts per IP and window (each costs a hash).
 	registerPerIP = 10
-	// limiterMaxKeys bounds memory. When it is reached, expired entries go
-	// first, then entries that are not blocking; an entry that is blocking is
-	// never evicted (a new key is refused instead, failing closed).
-	limiterMaxKeys = 100_000
+
+	// limiterTimeout bounds one limiter statement; a database that does not
+	// answer in time counts as unreachable (503).
+	limiterTimeout = 5 * time.Second
 
 	knownDeviceCookie = "known_device"
 	knownDeviceTTL    = 30 * 24 * time.Hour
 	knownDeviceLabel  = "known-device-v1"
 )
 
-type limitBucket struct {
-	count int
-	limit int       // count >= limit means the key is blocking
-	reset time.Time // the fixed window ends here
+// rateLimits are the login and register limits: attempts per key and window.
+type rateLimits struct {
+	Window         time.Duration // RATE_LIMIT_WINDOW
+	LoginPerUserIP int           // LOGIN_LIMIT_PER_USER_IP
+	LoginPerIP     int           // LOGIN_LIMIT_PER_IP
+	LoginPerUser   int           // LOGIN_LIMIT_PER_USER
+	RegisterPerIP  int           // REGISTER_LIMIT_PER_IP
 }
 
-// limiter keeps fixed-window counters in memory. Safe for concurrent use.
+var defaultRateLimits = rateLimits{
+	Window: limitWindow, LoginPerUserIP: loginPerUserIP, LoginPerIP: loginPerIP,
+	LoginPerUser: loginPerUser, RegisterPerIP: registerPerIP,
+}
+
+// Bounds of the limit variables. A window over a day would keep a blocked
+// key for longer than anyone waits; the upper count is far above any real
+// use and only stops typos such as an extra zero run.
+const (
+	maxRateLimit       = 1_000_000
+	minRateLimitWindow = time.Second
+	maxRateLimitWindow = 24 * time.Hour
+)
+
+// rateLimitsFromEnv overrides defaultRateLimits with the variables that are
+// set. Every error names its variable; an invalid value stops the start.
+func rateLimitsFromEnv(getenv func(string) string) (rateLimits, error) {
+	l := defaultRateLimits
+	for _, c := range []struct {
+		name string
+		dst  *int
+	}{
+		{"LOGIN_LIMIT_PER_USER_IP", &l.LoginPerUserIP},
+		{"LOGIN_LIMIT_PER_IP", &l.LoginPerIP},
+		{"LOGIN_LIMIT_PER_USER", &l.LoginPerUser},
+		{"REGISTER_LIMIT_PER_IP", &l.RegisterPerIP},
+	} {
+		v := getenv(c.name)
+		if v == "" {
+			continue
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxRateLimit {
+			return l, fmt.Errorf("%s must be a whole number from 1 to %d", c.name, maxRateLimit)
+		}
+		*c.dst = n
+	}
+	if v := getenv("RATE_LIMIT_WINDOW"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < minRateLimitWindow || d > maxRateLimitWindow {
+			return l, fmt.Errorf("RATE_LIMIT_WINDOW must be a duration from %s to %s, such as 15m", minRateLimitWindow, maxRateLimitWindow)
+		}
+		l.Window = d
+	}
+	return l, nil
+}
+
+// limiter keeps fixed-window counters in the rate_limits table, one row per
+// key: count, the limit it was last checked against, and the end of its
+// window. Rows whose window is over are reused by the next attempt and
+// deleted by the hourly purge (purgeOnce).
 type limiter struct {
-	now     func() time.Time
-	maxKeys int
-
-	mu      sync.Mutex
-	buckets map[string]*limitBucket
+	db     *pgxpool.Pool
+	now    func() time.Time
+	window func() time.Duration
+	// prefix is put before every key. Empty in production; tests give each
+	// Server its own, so servers on the shared test database do not count
+	// against each other unless a test makes them.
+	prefix string
 }
 
-func newLimiter(now func() time.Time) *limiter {
-	return &limiter{now: now, maxKeys: limiterMaxKeys, buckets: map[string]*limitBucket{}}
+// newLimiterPrefix returns the key prefix of a new Server (tests replace it).
+var newLimiterPrefix = func() string { return "" }
+
+func newLimiter(db *pgxpool.Pool, now func() time.Time, window func() time.Duration) *limiter {
+	return &limiter{db: db, now: now, window: window, prefix: newLimiterPrefix()}
 }
+
+// takeSQL counts one attempt for every key ($1, limits $2) in one statement.
+// A key whose window is over ($4 = now) starts a new window that ends at $3.
+// A key that is at its limit is left as it is and not returned, so a key is
+// never counted past its limit, however many attempts run at once: each row
+// is changed under its row lock, against the latest committed count. Rows
+// are taken in key order, so concurrent attempts cannot deadlock.
+const takeSQL = `INSERT INTO rate_limits AS r (key, count, "limit", reset_at)
+SELECT k.key, 1, k.lim, $3 FROM unnest($1::text[], $2::int[]) AS k(key, lim) ORDER BY k.key
+ON CONFLICT (key) DO UPDATE SET
+	count = CASE WHEN r.reset_at > $4 THEN r.count + 1 ELSE 1 END,
+	"limit" = excluded."limit",
+	reset_at = CASE WHEN r.reset_at > $4 THEN r.reset_at ELSE excluded.reset_at END
+WHERE r.reset_at <= $4 OR r.count < excluded."limit"
+RETURNING r.key`
+
+// releaseSQL gives one attempt back for every key in $1 and drops the keys in
+// $2, in key order like takeSQL; a key whose count reaches 0 is deleted. Its
+// result is the latest window end among the keys in $3 that are still live at
+// $4 (NULL when there is none): how long a refused attempt has to wait.
+const releaseSQL = `WITH locked AS (
+	SELECT key, count FROM rate_limits WHERE key = ANY($1::text[]) OR key = ANY($2::text[])
+	ORDER BY key FOR UPDATE
+), dropped AS (
+	DELETE FROM rate_limits r USING locked l
+	WHERE r.key = l.key AND (l.key = ANY($2::text[]) OR l.count <= 1)
+), back AS (
+	UPDATE rate_limits r SET count = r.count - 1 FROM locked l
+	WHERE r.key = l.key AND NOT l.key = ANY($2::text[]) AND l.count > 1
+)
+SELECT max(reset_at) FROM rate_limits WHERE key = ANY($3::text[]) AND reset_at > $4`
 
 // take counts one attempt for every key, all or nothing. It returns 0 when
 // the attempt is allowed, else how long until the first full key frees up
-// (and nothing is counted).
-func (l *limiter) take(keys []string, limits []int) time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+// (and nothing stays counted). An error means the database could not be
+// asked; the caller refuses the attempt.
+//
+// Cost: one statement for an allowed attempt. A refused one gives back the
+// keys it counted in a second statement; until then a concurrent attempt may
+// see those counts one higher, which can only refuse it, never admit it.
+func (l *limiter) take(ctx context.Context, keys []string, limits []int) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
+	defer cancel()
 	now := l.now()
-	var wait time.Duration
-	missing := 0
-	for i, k := range keys {
-		b := l.live(k, now)
-		if b == nil {
-			missing++
-		} else if b.count >= limits[i] {
-			wait = max(wait, b.reset.Sub(now))
+	full := l.keys(keys)
+	rows, err := l.db.Query(ctx, takeSQL, full, limits, now.Add(l.window()), now)
+	if err != nil {
+		return 0, err
+	}
+	counted := make([]string, 0, len(full))
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		counted = append(counted, k)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(counted) == len(full) {
+		return 0, nil
+	}
+	var blocked []string
+	for _, k := range full {
+		if !slices.Contains(counted, k) {
+			blocked = append(blocked, k)
 		}
 	}
-	if wait > 0 {
-		return wait
+	until, err := l.release(ctx, counted, nil, blocked, now)
+	if err != nil {
+		return 0, err
 	}
-	if missing > 0 && len(l.buckets)+missing > l.maxKeys {
-		if wait := l.makeRoom(now, missing); wait > 0 {
-			return wait
-		}
-	}
-	for i, k := range keys {
-		b := l.live(k, now)
-		if b == nil {
-			b = &limitBucket{reset: now.Add(limitWindow)}
-			l.buckets[k] = b
-		}
-		b.limit = limits[i]
-		b.count++
-	}
-	return 0
-}
-
-// makeRoom frees n slots: expired entries first, then entries that are not
-// blocking. Blocking entries are never evicted; if there is still no room it
-// returns how long until the first of them expires. l.mu is held.
-func (l *limiter) makeRoom(now time.Time, n int) time.Duration {
-	for k, b := range l.buckets {
-		if !now.Before(b.reset) {
-			delete(l.buckets, k)
-		}
-	}
-	for k, b := range l.buckets {
-		if len(l.buckets)+n <= l.maxKeys {
-			break
-		}
-		if b.count < b.limit {
-			delete(l.buckets, k)
-		}
-	}
-	if len(l.buckets)+n <= l.maxKeys {
-		return 0
-	}
-	soonest := limitWindow
-	for _, b := range l.buckets {
-		soonest = min(soonest, b.reset.Sub(now))
-	}
-	return max(soonest, time.Second)
+	return max(until.Sub(now), time.Second), nil
 }
 
 // giveBack returns one counted attempt for each key.
-func (l *limiter) giveBack(keys ...string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, k := range keys {
-		if b := l.buckets[k]; b != nil {
-			if b.count--; b.count <= 0 {
-				delete(l.buckets, k)
-			}
-		}
-	}
+func (l *limiter) giveBack(ctx context.Context, keys ...string) error {
+	return l.settle(ctx, keys, nil)
 }
 
-// forget drops the counters of the given keys.
-func (l *limiter) forget(keys ...string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, k := range keys {
-		delete(l.buckets, k)
-	}
+// settle gives one attempt back for each key in back and forgets the keys in
+// drop, in one statement.
+func (l *limiter) settle(ctx context.Context, back, drop []string) error {
+	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
+	defer cancel()
+	_, err := l.release(ctx, l.keys(back), l.keys(drop), nil, l.now())
+	return err
 }
 
-// live returns the bucket for k unless its window is over. l.mu is held.
-func (l *limiter) live(k string, now time.Time) *limitBucket {
-	b := l.buckets[k]
-	if b != nil && !now.Before(b.reset) {
-		delete(l.buckets, k)
-		return nil
+// release runs releaseSQL on full keys; the zero time means no live key of
+// blocked was found.
+func (l *limiter) release(ctx context.Context, back, drop, blocked []string, now time.Time) (time.Time, error) {
+	var until *time.Time
+	err := l.db.QueryRow(ctx, releaseSQL, nonNil(back), nonNil(drop), nonNil(blocked), now).Scan(&until)
+	if err != nil || until == nil {
+		return time.Time{}, err
 	}
-	return b
+	return *until, nil
 }
+
+// keys returns keys with the limiter's prefix.
+func (l *limiter) keys(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = l.prefix + k
+	}
+	return out
+}
+
+// nonNil turns a nil slice into an empty one: pgx sends nil as NULL, and
+// "key = ANY(NULL)" is NULL, not false.
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// Limiter keys: a kind, then the client address and the username, joined by
+// "|", which neither an address nor a valid username contains. (PostgreSQL
+// text cannot hold the NUL byte the in-memory keys used.)
+func registerKey(ip string) string { return "register|" + ip }
 
 // loginKeys returns the limiter keys and limits of a login attempt: per
 // (IP, username), per IP, and per username unless the request comes from a
 // known device of that username.
-func loginKeys(ip, username string, knownDevice bool) ([]string, []int) {
-	keys := []string{"login\x00" + ip + "\x00" + username, "login-ip\x00" + ip}
-	limits := []int{loginPerUserIP, loginPerIP}
+func (rl rateLimits) loginKeys(ip, username string, knownDevice bool) ([]string, []int) {
+	keys := []string{"login|" + ip + "|" + username, "login-ip|" + ip}
+	limits := []int{rl.LoginPerUserIP, rl.LoginPerIP}
 	if !knownDevice {
-		keys = append(keys, "login-user\x00"+username)
-		limits = append(limits, loginPerUser)
+		keys = append(keys, "login-user|"+username)
+		limits = append(limits, rl.LoginPerUser)
 	}
 	return keys, limits
+}
+
+// limiterDown answers 503 when the limiter could not reach the database: the
+// attempt is refused, never let through unchecked.
+func limiterDown(w http.ResponseWriter, r *http.Request, err error) {
+	requestLogger(r.Context()).Error("rate limiter: database unavailable, attempt refused", slog.Any("error", err))
+	writeError(w, http.StatusServiceUnavailable, "service unavailable, try again later")
 }
 
 // Minimum prefix lengths for TRUSTED_PROXIES (#86, #133). A wider entry, or

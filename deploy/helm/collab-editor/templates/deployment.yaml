@@ -1,5 +1,6 @@
 {{- if not .Values.image.repository }}{{ fail "image.repository is required" }}{{ end }}
 {{- if not .Values.image.tag }}{{ fail "image.tag is required (git SHA)" }}{{ end }}
+{{- if and .Values.loadTest (eq .Release.Namespace "collab-prod") }}{{ fail "loadTest: true marks a load-test overlay (values-loadtest.yaml raises the login and register limits, values-loadtest-edge.yaml the edge limit) and must not be deployed to collab-prod" }}{{ end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,6 +44,16 @@ spec:
               value: {{ .Values.limits.versionsPerDocument | quote }}
             - name: MAX_STORAGE_MB_PER_USER
               value: {{ .Values.limits.storageMBPerUser | quote }}
+            - name: RATE_LIMIT_WINDOW
+              value: {{ .Values.rateLimits.window | quote }}
+            - name: LOGIN_LIMIT_PER_USER_IP
+              value: {{ .Values.rateLimits.loginPerUserIP | quote }}
+            - name: LOGIN_LIMIT_PER_IP
+              value: {{ .Values.rateLimits.loginPerIP | quote }}
+            - name: LOGIN_LIMIT_PER_USER
+              value: {{ .Values.rateLimits.loginPerUser | quote }}
+            - name: REGISTER_LIMIT_PER_IP
+              value: {{ .Values.rateLimits.registerPerIP | quote }}
             - name: DB_MAX_CONNS
               value: {{ .Values.db.maxConns | quote }}
             - name: DB_MIN_CONNS

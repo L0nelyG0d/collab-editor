@@ -288,10 +288,12 @@ whether it was started by run.sh or by `k6 run` directly:
 
 ## Rate limits
 
-The server limits register to 10 per client address and login to 30 per
-address per 15 minutes (`backend/ratelimit.go`), and the ingress to 50
-requests per second per address (`ingress.rateLimit`). One load generator is
-one address, so:
+The server limits register to 10 per client address and login to 30 failed
+or in-flight attempts per address per 15 minutes (`backend/ratelimit.go`):
+a successful login gives its attempts back, so logins with the right
+password are not counted once they finish. The ingress limits each address
+to 50 requests per second (`ingress.rateLimit`). One load generator is one
+address, so:
 
 - **Locally** (and in the GitHub Actions workflow) the suite sends one
   `X-Forwarded-For` address per session (10.x.y.z, from a hash), and the
@@ -307,13 +309,32 @@ one address, so:
   subnet: trusting a private range changes nothing, and trusting public AWS
   addresses, which are reassigned once an instance stops, would let whoever
   gets one next choose their own login rate-limit key if the entry were
-  left behind. Runs above smoke therefore need the raised, time-boxed
-  load-test limits of #183 (app, shared and configurable limits) and #187
-  (`values-loadtest-edge.yaml`, the ingress limit per Traefik replica); a
-  1K run already starts about 17 sessions a minute from one address. Both
-  overlays are refused for `collab-prod`, so the paid tiers run against
-  another namespace with a route (an owner decision, `_docs/deploy.md`
-  "Load-test window").
+  left behind.
+
+  What stops a paid tier on production is creating accounts, not logging
+  in. A run with a new `RUN_ID` creates its accounts through the API. A
+  production run always sets `RUN_ID`, so `signIn(true)` tries to log in
+  first, and each new account costs one failed login (401; 30 per address
+  per window) and one registration (10 per address per window), while a 1K
+  run starts about 17 sessions a minute. Logging in to accounts that
+  already exist is bounded only by about 30 logins in flight per address
+  (QA of #183: 120 sequential successful logins from one address all
+  answered 200; 60 at once, 30 answered 200 and 30 answered 429). So a
+  production run needs its accounts created before the run without the
+  API (not built yet; the suite of #175 registers through the API). It
+  does not need raised app limits: production keeps today's values (#176
+  section 3).
+
+  Production also keeps its edge limit of 50 / 100 per address and Traefik
+  replica (#187). Both load-test overlays are refused for `collab-prod`, by
+  `scripts/deploy-eks.sh` (by name and by `loadTest: true`) and by the
+  chart (by `loadTest: true` and by the edge values):
+  `deploy/helm/collab-editor/values-loadtest.yaml` raises the app limits
+  (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`, `REGISTER_LIMIT_PER_IP`, #183),
+  `values-loadtest-edge.yaml` the edge limit (`ingress.rateLimit`, #187).
+  Whether the paid tiers run against production at 50 / 100 per address
+  or against another namespace with a route is an owner decision
+  (`_docs/deploy.md` "Load-test window").
 
 ## Load generators
 
@@ -476,19 +497,23 @@ owner's approval.
 
 Not started by #175. Each needs the owner's approval and the steps above:
 
-1. Deploy the load-test limits of #183 and #187 for the test window (both
-   must be merged first; see "Rate limits"), and `EXTERNAL_APIS=sandbox` or
-   `mock` once §2.5 integrations exist ("External APIs"). Never add
-   generator addresses to `TRUSTED_PROXIES`.
-2. Run `1k` from one c7i.xlarge in ap-southeast-2 against production
-   (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
+1. Decide where the run goes (see "Rate limits"): against production,
+   whose app limits and edge limit stay as they are (both load-test
+   overlays are refused for `collab-prod`), or against another namespace
+   with a route and the edge overlay of #187 for the test window. Create
+   the run's accounts before the run without the API. Set `EXTERNAL_APIS=sandbox` or `mock` once
+   §2.5 integrations exist ("External APIs"). Never add generator
+   addresses to `TRUSTED_PROXIES`.
+2. Run `1k` from one c7i.xlarge in ap-southeast-2 against the target of
+   step 1 (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
    row in REPORT.md and check the generator sizing assumptions.
 3. Run `5k` and `10k`, scaling the node group and RDS class as the 1K run
    suggests.
 4. Run `25k`, `50k`, `75k` and `100k` with the generator fleets above, with
    HPA and replicas enabled first (`_docs/updates.md`, section A).
 5. Fill in REPORT.md, the bottleneck log and the before/after graphs, then
-   restore the normal rate limits and scale down.
+   close the load-test window if one was opened (`_docs/deploy.md`) and
+   scale down.
 6. Delete every run's accounts and documents with `cleanup.sql` and its
    `RUN_ID` ("Cleaning up a run"), and check that its dry run then counts 0.
 
