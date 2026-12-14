@@ -10,3 +10,5 @@ output "rds_endpoint" {
   value     = aws_db_instance.main.endpoint
   sensitive = true
 }
+output "cluster_autoscaler_role_arn" { value = aws_iam_role.cluster_autoscaler.arn }
+output "node_group_asg_name" { value = local.node_group_asg_name }

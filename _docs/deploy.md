@@ -32,6 +32,68 @@ helm -n collab-prod rollback collab-editor <revision> --wait
 
 Then revert the commit on `main`, or the next deploy brings the fault back. The schema is not rolled back, so schema changes must stay additive.
 
+## Node autoscaling
+
+Issue #188 (plan #176, section 6). The node group grows from `node_min_size` (1) to `node_max_size` when pods are Pending and shrinks back when nodes are idle. Parts: node group bounds (`infra/environments/prod/main.tf`, `variables.tf`), the managed `vpc-cni` add-on with prefix delegation, the `metrics-server` and `eks-pod-identity-agent` add-ons and the autoscaler's IAM role (`infra/environments/prod/autoscaling.tf`), and the Cluster Autoscaler itself (`deploy/k8s/cluster-autoscaler.yaml`). Every step below is an owner step and changes AWS.
+
+**Cost** (ap-southeast-2 on-demand list prices, read 2026-12-14; check them against the AWS price list before approving). One extra `t3.small` node: EC2 $0.0264/h + public IPv4 $0.005/h (the nodes have public IPs, no NAT) + 20 GiB gp3 about $0.0026/h = **about $0.034/h, about $25/month** if it stays up. The add-ons and the IAM role are free; their pods use node capacity.
+
+| `node_max_size` | Idle | Worst case if left scaled out all month | Example: 4 h load window at the cap |
+|---|---|---|---|
+| 1 | $0 extra (no autoscaling) | $0 | - |
+| **2 (default)** | $0 extra | about +$25/month | about $0.14 |
+| 3 | $0 extra | about +$50/month | about $0.27 |
+| 4 (50K-100K tiers) | $0 extra | about +$75/month | about $0.41 |
+| 6 (validation limit) | $0 extra | about +$125/month | about $0.68 |
+
+A node the autoscaler adds lives at least about 20 minutes (10 minutes before it may be judged unneeded, then 10 minutes unneeded), so each burst costs at least about $0.01. Billing alerts are not caps: only `node_max_size` caps the spend.
+
+**Capacity per `t3.small`.** About 1.9 vCPU and 1.4 GiB allocatable. Requests at idle once #230 (PgBouncer, enabled) and #236 (Traefik x2) are live and this is applied: about 0.95 vCPU and 1.36 GiB on 15 pods (prod app 128Mi, dev app 96Mi, Traefik 2 x 256Mi, PgBouncer 3 x 32Mi, CoreDNS 2 x 70Mi, Alloy 128Mi, metrics-server 200Mi, Cluster Autoscaler 96Mi, plus the aws-node, kube-proxy and pod-identity DaemonSets). That is more than 11 pods, so prefix delegation is needed; it still fits one node, but a rollout surge pod can add a second node for about 20 minutes (cents). If `kubectl -n kube-system get deploy metrics-server` shows 2 replicas, idle needs 2 nodes (+$25/month): say so on #188 before raising the cap. The 100K tier (6 app pods at 500m/384Mi, #189) needs about 3.9 vCPU and 3.5 GiB: 3 nodes at about 85% memory, **4 recommended**.
+
+### Apply (owner)
+
+Profile `collab`, region `ap-southeast-2`, kube context of `collab-editor-prod`. Do the node roll (step 4) in a quiet window: it restarts the single app pod.
+
+1. Check that nothing is installed already by hand: `aws eks list-addons --cluster-name collab-editor-prod`. If `vpc-cni`, `metrics-server` or `eks-pod-identity-agent` is listed, import it first, for example `terraform -chdir=infra/environments/prod import 'aws_eks_addon.vpc_cni' collab-editor-prod:vpc-cni`. Also `kubectl -n kube-system get deploy metrics-server cluster-autoscaler` must answer NotFound for both.
+2. `terraform -chdir=infra/environments/prod plan` (add `-var node_max_size=4` only for a load-test window). It must show exactly: **6 to add** (`aws_eks_addon.vpc_cni`, `aws_eks_addon.pod_identity_agent`, `aws_eks_addon.metrics_server`, `aws_iam_role.cluster_autoscaler`, `aws_iam_role_policy.cluster_autoscaler`, `aws_eks_pod_identity_association.cluster_autoscaler`), **1 to change** (`aws_eks_node_group.main`: `scaling_config.max_size` 1 -> 2, in place), **0 to destroy**, plus the two new outputs. If anything says "must be replaced", stop. Post the plan summary on #188, then apply after approval.
+3. What the apply does to running pods: the `vpc-cni` add-on takes over the existing `aws-node` DaemonSet (OVERWRITE) and restarts it once; running pods keep their IPs and traffic, new pods wait a few seconds for an IP. The max size change replaces no node. The two new add-ons start 2-3 pods. **No downtime.** Prefix delegation applies to new IPs at once, but the existing node keeps its 11-pod limit until it is replaced.
+4. Roll the node so that it comes up with the higher pod limit: `aws eks update-nodegroup-version --cluster-name collab-editor-prod --nodegroup-name primary` and wait with `aws eks wait nodegroup-active --cluster-name collab-editor-prod --nodegroup-name primary`. EKS starts a new node first, then drains the old one (respecting PDBs) and terminates it. **Expected interruption: about 1 minute** while the single app pod (and, before #236, the single Traefik pod) restarts on the new node; open editors reconnect by themselves. If EKS answers that the node group is already at the latest version, roll by hand: `aws eks update-nodegroup-config --cluster-name collab-editor-prod --nodegroup-name primary --scaling-config minSize=1,maxSize=2,desiredSize=2`, wait until `kubectl get nodes` shows the new node Ready, `kubectl drain <old node> --ignore-daemonsets --delete-emptydir-data`, then `aws autoscaling terminate-instance-in-auto-scaling-group --instance-id <old instance> --should-decrement-desired-capacity`.
+5. Check the new node: `kubectl describe node | grep -E '^ +(pods|memory|cpu):'`. Capacity `pods` must be above 11 (EKS sets 110 for `t3.small` with prefix delegation) and Allocatable `memory` must still be about 1.4 GiB (about 1,450,000Ki). If Allocatable memory dropped below 1 GiB, EKS reserved memory for 110 pods: roll back (below).
+6. `kubectl top nodes` and `kubectl top pods -A` answer (metrics-server).
+7. Check the Auto Scaling group tags the IAM policy relies on: `aws autoscaling describe-tags --filters Name=auto-scaling-group,Values=$(terraform -chdir=infra/environments/prod output -raw node_group_asg_name)` must list `eks:cluster-name` = `collab-editor-prod`, `eks:nodegroup-name` = `primary`, `k8s.io/cluster-autoscaler/enabled` and `k8s.io/cluster-autoscaler/collab-editor-prod`.
+8. Install the autoscaler: `kubectl apply -f deploy/k8s/cluster-autoscaler.yaml`, then `kubectl -n kube-system logs deploy/cluster-autoscaler | grep -iE 'error|forbidden|AccessDenied'` must print nothing after a minute, and `kubectl -n kube-system get cm cluster-autoscaler-status -o yaml` must show the node group with `maxSize=2` (or the cap you set).
+9. Scale test (acceptance criteria of #188): request more CPU than the node has free, then delete it.
+   ```sh
+   kubectl create namespace ca-test
+   kubectl -n ca-test create deployment fill --image=registry.k8s.io/pause:3.10 --replicas=1
+   kubectl -n ca-test set resources deployment fill --requests=cpu=1200m,memory=64Mi
+   kubectl get nodes -w            # a second node is Ready within about 5 minutes
+   kubectl delete namespace ca-test
+   kubectl get nodes -w            # the extra node is gone within about 15-20 minutes
+   ```
+   Record the times on #188. The node count never goes above `node_max_size`: with a cap of 2, a second `fill` pod would stay Pending.
+10. IAM scope check: `aws iam simulate-principal-policy --policy-source-arn $(terraform -chdir=infra/environments/prod output -raw cluster_autoscaler_role_arn) --action-names autoscaling:SetDesiredCapacity --resource-arns 'arn:aws:autoscaling:ap-southeast-2:<account>:autoScalingGroup:*:autoScalingGroupName/some-other-asg'` must answer `implicitDeny`.
+
+### Load-test windows
+
+Raise the cap for the window and lower it after: `terraform apply -var node_max_size=4`, run the tiers, then a plain `terraform apply` (back to 2). Terraform leaves the desired size to the autoscaler, so a max size below the current node count is refused by EKS (desired above max) or, if it goes through, removes nodes without a drain. So delete the load first, wait until `kubectl get nodes` shows one node again (about 20 minutes), then lower the cap.
+
+### Roll back
+
+- **Autoscaler only** (nothing else changes): `kubectl delete -f deploy/k8s/cluster-autoscaler.yaml`. The node count then stays where it is; set it with `aws eks update-nodegroup-config --cluster-name collab-editor-prod --nodegroup-name primary --scaling-config minSize=1,maxSize=2,desiredSize=1`.
+- **Prefix delegation** (for example Allocatable memory too low in step 5, or `InsufficientCidrBlocks`): `terraform apply -var vpc_cni_prefix_delegation=false`, then roll the node again (step 4). Nodes created after that are back to 11 pods. Do not downgrade the VPC CNI below 1.9.0 while any node still has prefixes.
+- **Everything**: delete the autoscaler as above, wait for one node (or set it with the command above), then apply with `-var node_max_size=1` (the plan removes nothing else); to remove the add-ons and the role, revert the PR and apply. Removing `aws_eks_addon.vpc_cni` deletes the `aws-node` DaemonSet and breaks pod networking: keep the add-on, or set `preserve = true` on it before removing it from the code.
+
+### Troubleshooting
+
+| Symptom | Look at |
+|---|---|
+| Pods Pending, no node added | `kubectl -n kube-system logs deploy/cluster-autoscaler`: `AccessDenied` means the Pod Identity association or the ASG tags (step 7); "max size reached" means `node_max_size`; "pod didn't trigger scale-up" lists why (a pod larger than one node never fits) |
+| Extra node never removed | `kubectl -n kube-system get cm cluster-autoscaler-status -o yaml`; a pod with a PDB that allows no disruption, or with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, keeps its node |
+| New pods stuck in ContainerCreating with `failed to assign an IP address` | `kubectl -n kube-system logs ds/aws-node -c aws-node`: `InsufficientCidrBlocks` means no free /28 in the public /24 subnets; roll back prefix delegation or add a subnet CIDR reservation |
+| `kubectl top` says Metrics API not available | `kubectl -n kube-system get pods -l app.kubernetes.io/name=metrics-server` and `aws eks describe-addon --cluster-name collab-editor-prod --addon-name metrics-server` |
+| The app restarted on its own after a deploy | Expected while it has one replica: the autoscaler moved it off a node it removed. #189 (2+ replicas and a PDB) ends this |
+
 ## Troubleshooting
 
 | Symptom | Look at |
