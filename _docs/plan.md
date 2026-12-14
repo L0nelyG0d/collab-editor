@@ -13,7 +13,7 @@ Out of scope: images and file uploads, folders, anonymous (signed-out) access, e
 ## Dependencies
 Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm: React, react-router-dom, free TipTap packages, yjs, y-protocols, y-indexeddb, lib0, Vite, TypeScript, vite-plugin-pwa, Vitest, Testing Library, Playwright.
 
-## Tables (`backend/db/schema.sql`, idempotent, applied at startup)
+## Tables (`backend/db/schema.sql`, idempotent, applied by the migrate Job before a rollout, checked at startup, #295)
 | table | columns |
 |---|---|
 | users | id bigserial pk, username text unique, password_hash text, created_at |
