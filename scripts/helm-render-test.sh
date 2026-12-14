@@ -17,7 +17,9 @@
 #      collab-prod a route needs a host, a load test (loadTest: true or a
 #      raised edge limit) a loadtest.* host that collab-prod refuses, and
 #      deploy-eks.sh gives a namespace other than collab-dev and collab-prod
-#      only its own runtime secret, on its own database
+#      only its own runtime secret, on its own database and user (as pgx
+#      reads the URL, query parameters included) and with a JWT_SECRET that
+#      is not production's (#249)
 #   6. Traefik (deploy/k8s/traefik-values.yaml, #187): 2 replicas, the PDB,
 #      the resources, the topology spread, no surge pod, graceful shutdown.
 #      Needs the traefik chart: TRAEFIK_CHART (a .tgz or a directory), or it
@@ -175,14 +177,26 @@ if NAMESPACE_RUNTIME_SECRET_ID=s deploy collab-loadtest "${lt_files[@]}" "$base/
 fi
 grep -q "is the production runtime secret" "$base/deploy.log" || fail "prod secret id: refused without saying why: $(cat "$base/deploy.log")"
 [ ! -e "$base/calls" ] || fail "prod secret id: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+# The documented window sets no RUNTIME_SECRET_ID, so the name is what
+# catches production's secret there (#249).
+for id in collab-editor-prod/runtime \
+	arn:aws:secretsmanager:ap-southeast-2:000000000000:secret:collab-editor-prod/runtime-AbCdEf; do
+	if PATH="$stubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r DEPLOY_APP_ONLY=1 NAMESPACE_RUNTIME_SECRET_ID="$id" \
+		scripts/deploy-eks.sh 0000000 collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml" >"$base/deploy.log" 2>&1; then
+		fail "deploy-eks.sh deployed to collab-loadtest with the production secret $id"
+	fi
+	grep -q "is the production runtime secret" "$base/deploy.log" || fail "prod secret $id: refused without saying why: $(cat "$base/deploy.log")"
+	[ ! -e "$base/calls" ] || fail "prod secret $id: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+done
 
 # The secret's content: aws prints a runtime JSON, jq is real, kubectl keeps
 # what it is given.
 sstubs="$base/sstubs"
 mkdir -p "$sstubs"
 cp "$stubs/terraform" "$stubs/helm" "$sstubs/"
-printf '#!/bin/sh\necho "aws $*" >>"%s/calls"\ncase "$*" in *get-secret-value*) cat "%s/runtime.json" ;; esac\n' \
-	"$base" "$base" >"$sstubs/aws"
+# The production secret (id s) and the dev parameter have their own JSON.
+printf '#!/bin/sh\necho "aws $*" >>"%s/calls"\ncase "$*" in *"--secret-id s "*) cat "%s/prod.json" ;; *get-secret-value*) cat "%s/runtime.json" ;; *get-parameter*) cat "%s/dev.json" ;; esac\n' \
+	"$base" "$base" "$base" "$base" >"$sstubs/aws"
 printf '#!/bin/sh\necho "kubectl $*" >>"%s/calls"\ncase "$*" in *apply*) cat >>"%s/applied" ;; esac\n' \
 	"$base" "$base" >"$sstubs/kubectl"
 chmod +x "$sstubs/aws" "$sstubs/kubectl"
@@ -191,20 +205,87 @@ sdeploy() {
 	PATH="$sstubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s DEPLOY_APP_ONLY=1 \
 		NAMESPACE_RUNTIME_SECRET_ID=lt-secret scripts/deploy-eks.sh 0000000 "$@" >"$base/deploy.log" 2>&1
 }
-printf '{"DATABASE_URL":"postgres://collab:pw@db.invalid:5432/collab?sslmode=require","JWT_SECRET":"x"}' >"$base/runtime.json"
-if sdeploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"; then
-	fail "deploy-eks.sh deployed to collab-loadtest on the production database"
+prod_jwt="prod-jwt-0123456789abcdef0123456789abcdef"
+lt_jwt="loadtest-jwt-0123456789abcdef0123456789ab"
+printf '{"DATABASE_URL":"postgres://collab:prodpw@db.invalid:5432/collab?sslmode=require","JWT_SECRET":"%s"}' \
+	"$prod_jwt" >"$base/prod.json"
+# expect_secret_refused <what> <message part> <deploy-eks.sh args...>: the
+# runtime secret is refused before anything is applied, and the log holds no
+# secret value.
+expect_secret_refused() {
+	local what="$1" want="$2"
+	shift 2
+	if sdeploy "$@"; then fail "deploy-eks.sh deployed $* with $what"; fi
+	grep -q -- "$want" "$base/deploy.log" || fail "$what: refused without '$want': $(cat "$base/deploy.log")"
+	[ ! -e "$base/applied" ] || fail "$what: deploy-eks.sh applied the runtime secret"
+	if grep -q "helm upgrade" "$base/calls"; then fail "$what: deploy-eks.sh ran helm upgrade"; fi
+	if grep -Eq "$prod_jwt|$lt_jwt|prodpw|ltpw" "$base/deploy.log"; then fail "$what: deploy-eks.sh printed a secret value"; fi
+}
+own_url="postgres://collab_loadtest:ltpw@db.invalid:5432/collab_loadtest"
+# The production database, by the path and user or by a query parameter that
+# pgx applies over them (#249); refused too: anything this check cannot read
+# the way pgx does (another scheme, encoded keys, a fragment, no user).
+for url in "postgres://collab:prodpw@db.invalid:5432/collab?sslmode=require" \
+	"$own_url?sslmode=require&dbname=collab&user=collab&password=prodpw" \
+	"$own_url?dbname=collab" "$own_url?database=collab" "$own_url?user=collab" \
+	"$own_url?sslmode=require&password=prodpw" "$own_url?host=other.invalid" "$own_url?port=5433" \
+	"$own_url?service=prod" "$own_url?options=-c%20search_path%3Dpublic" "$own_url?db%6eame=collab" \
+	"$own_url?sslmode=require#x" "postgres://collab_loadtest:ltpw@db.invalid:5432/collab" \
+	"postgres://collab:prodpw@db.invalid:5432/collab_loadtest" "postgres://db.invalid:5432/collab_loadtest" \
+	"postgres://collab_loadtest:ltpw@x@db.invalid/collab_loadtest" "$own_url/x" \
+	"postgresql://collab:prodpw@db.invalid:5432/collab" "host=db.invalid dbname=collab user=collab"; do
+	printf '{"DATABASE_URL":"%s","JWT_SECRET":"%s"}' "$url" "$lt_jwt" >"$base/runtime.json"
+	expect_secret_refused "DATABASE_URL $url" "DATABASE_URL does not point to collab_loadtest" \
+		collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"
+done
+# Production's JWT_SECRET in the namespace's own secret: its cookies would be
+# production sessions (#249). Also refused: no JWT_SECRET at all.
+printf '{"DATABASE_URL":"%s?sslmode=require","JWT_SECRET":"%s"}' "$own_url" "$prod_jwt" >"$base/runtime.json"
+expect_secret_refused "production's JWT_SECRET" "has production's JWT_SECRET" \
+	collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"
+printf '{"DATABASE_URL":"%s?sslmode=require"}' "$own_url" >"$base/runtime.json"
+expect_secret_refused "no JWT_SECRET" "JWT_SECRET" collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"
+# collab-dev deployed by an admin: the same JWT check against production's.
+# CI's dev role cannot read production's secret; dev's JWT_SECRET is
+# Terraform's own random_password.jwt_dev.
+printf '{"DATABASE_URL":"postgres://collab_dev:devpw@db.invalid:5432/collab_dev?sslmode=require","JWT_SECRET":"%s"}' \
+	"$prod_jwt" >"$base/dev.json"
+rm -f "$base/calls" "$base/applied"
+if PATH="$sstubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s \
+	scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml" </dev/null >"$base/deploy.log" 2>&1; then
+	fail "deploy-eks.sh deployed collab-dev with production's JWT_SECRET"
 fi
-grep -q "DATABASE_URL does not point to collab_loadtest" "$base/deploy.log" \
-	|| fail "prod database: refused without saying why: $(cat "$base/deploy.log")"
-[ ! -e "$base/applied" ] || fail "prod database: deploy-eks.sh applied the runtime secret"
-if grep -q "helm upgrade" "$base/calls"; then fail "prod database: deploy-eks.sh ran helm upgrade"; fi
-printf '{"DATABASE_URL":"postgres://collab_loadtest:pw@db.invalid:5432/collab_loadtest?sslmode=require","JWT_SECRET":"x"}' >"$base/runtime.json"
+grep -q "has production's JWT_SECRET" "$base/deploy.log" || fail "dev, prod JWT: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/applied" ] || fail "dev, prod JWT: deploy-eks.sh applied something: $(cat "$base/applied")"
+dev_jwt="dev-jwt-0123456789abcdef0123456789abcdef0"
+printf '{"DATABASE_URL":"postgres://collab_dev:devpw@db.invalid:5432/collab_dev?sslmode=require","JWT_SECRET":"%s"}' \
+	"$dev_jwt" >"$base/dev.json"
+rm -f "$base/calls" "$base/applied"
+PATH="$sstubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s \
+	scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml" </dev/null >"$base/deploy.log" 2>&1 \
+	|| fail "deploy-eks.sh refused collab-dev with its own JWT_SECRET: $(cat "$base/deploy.log")"
+grep -q -- "--secret-id s " "$base/calls" || fail "an admin's dev deploy did not compare with production's JWT_SECRET"
+grep -q "$dev_jwt" "$base/applied" || fail "dev's own secret was not the one applied"
+if grep -Eq "$prod_jwt|$dev_jwt|prodpw|devpw" "$base/deploy.log"; then fail "deploy-eks.sh printed a secret value"; fi
+# The Deploy workflow (DEPLOY_APP_ONLY=1, RUNTIME_SECRET_ID set) deploys dev
+# with a role that may read only the dev parameter: it must not ask for
+# production's secret.
+rm -f "$base/calls" "$base/applied"
+PATH="$sstubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s DEPLOY_APP_ONLY=1 \
+	scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml" >"$base/deploy.log" 2>&1 \
+	|| fail "the Deploy workflow's dev deploy was refused: $(cat "$base/deploy.log")"
+if grep -q -- "--secret-id s " "$base/calls"; then fail "the Deploy workflow's dev deploy read production's secret"; fi
+
+printf '{"DATABASE_URL":"%s?sslmode=require&connect_timeout=5&pool_max_conns=10","JWT_SECRET":"%s"}' \
+	"$own_url" "$lt_jwt" >"$base/runtime.json"
 sdeploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml" \
 	|| fail "deploy-eks.sh refused collab-loadtest with its own host and secret: $(cat "$base/deploy.log")"
 grep -q -- "--secret-id lt-secret " "$base/calls" || fail "deploy-eks.sh did not read the namespace's own secret: $(cat "$base/calls")"
-if grep -q -- "--secret-id s " "$base/calls"; then fail "deploy-eks.sh read the production secret for collab-loadtest"; fi
+grep -q -- "--secret-id s " "$base/calls" || fail "deploy-eks.sh did not compare with production's JWT_SECRET"
 grep -q '"namespace": "collab-loadtest"' "$base/applied" || fail "the runtime secret was not applied in collab-loadtest: $(cat "$base/applied")"
+grep -q "$lt_jwt" "$base/applied" || fail "the namespace's own secret was not the one applied"
+if grep -Eq "$prod_jwt|prodpw" "$base/applied"; then fail "deploy-eks.sh applied production's secret in collab-loadtest"; fi
+if grep -Eq "$prod_jwt|$lt_jwt|prodpw|ltpw" "$base/deploy.log"; then fail "deploy-eks.sh printed a secret value"; fi
 grep -q -- "-f $base/lt-host.yaml" "$base/calls" || fail "deploy-eks.sh did not layer the host file: $(cat "$base/calls")"
 echo "ok 5 - a load test needs its own loadtest.* host and runtime secret, never production's"
 
