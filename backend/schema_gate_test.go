@@ -148,6 +148,11 @@ func TestStartTakesNoTableLocks(t *testing.T) {
 // emptyDatabase returns a URL for a new, empty PostgreSQL schema in the test
 // database: a connection made with it sees none of the tables of the shared
 // test schema, as on a new database. The schema is dropped when the test ends.
+// The URL sets search_path at connect, which only a session of its own keeps:
+// through PgBouncer in transaction mode the next transaction may run on
+// another server connection (#229). So it is built from
+// TEST_DATABASE_LISTEN_URL, the direct URL to the same database, when that is
+// set (scripts/pgbouncer-test.sh), and from TEST_DATABASE_URL otherwise.
 func emptyDatabase(t *testing.T) string {
 	t.Helper()
 	db := testDB(t)
@@ -160,7 +165,11 @@ func emptyDatabase(t *testing.T) string {
 			t.Errorf("drop schema %s: %v", name, err)
 		}
 	})
-	u, err := url.Parse(os.Getenv("TEST_DATABASE_URL"))
+	direct := os.Getenv("TEST_DATABASE_LISTEN_URL")
+	if direct == "" {
+		direct = os.Getenv("TEST_DATABASE_URL")
+	}
+	u, err := url.Parse(direct)
 	if err != nil {
 		t.Fatal(err)
 	}
