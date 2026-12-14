@@ -1,0 +1,107 @@
+package main
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Fill a bucket through cheap register requests from distinct IPv6 /64s,
+// then race across two pods for the final slot. Keep this serial so other
+// fixtures cannot add rows to the bucket while it is being counted.
+func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
+	a, b := sharedEnvs(t)
+	db, prefix := a.srv.DB, a.srv.limiter.prefix
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), "DELETE FROM rate_limits WHERE starts_with(key, $1)", prefix)
+	})
+	const capacity = 256
+	var bucket int
+	if err := db.QueryRow(t.Context(), "SELECT b FROM generate_series(0,255) b WHERE NOT EXISTS (SELECT 1 FROM rate_limits WHERE (hashtext(key) & 255) = b) LIMIT 1").Scan(&bucket); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(t.Context(), "SELECT addr FROM (SELECT '2001:db8:' || to_hex(i / 65535 + 1) || ':' || to_hex(i % 65535 + 1) || '::' AS addr FROM generate_series(1,262144) i) candidates WHERE (hashtext($1 || 'register|' || addr || '/64') & 255) = $2 LIMIT $3", prefix, bucket, capacity+7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(addresses) != capacity+7 {
+		t.Fatalf("colliding addresses: got %d, err=%v", len(addresses), err)
+	}
+
+	attempt := func(h http.Handler, addr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/register", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = net.JoinHostPort(addr+"1", "1234")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	ha, hb := a.srv.Handler(), b.srv.Handler()
+	for _, addr := range addresses[:capacity-1] {
+		if rec := attempt(ha, addr); rec.Code != http.StatusBadRequest {
+			t.Fatalf("register below capacity: status %d, want 400", rec.Code)
+		}
+	}
+	admitted := concurrently(8, func(i int) bool {
+		h := ha
+		if i%2 == 0 {
+			h = hb
+		}
+		rec := attempt(h, addresses[capacity-1+i])
+		if rec.Code != http.StatusBadRequest && (rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "") {
+			t.Errorf("register at capacity: status %d, want 400 or 429 with Retry-After", rec.Code)
+		}
+		return rec.Code == http.StatusBadRequest
+	})
+	var count int
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM rate_limits WHERE starts_with(key, $1)", prefix).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if admitted != 1 || count != capacity {
+		t.Errorf("admitted %d of 8, stored %d rows; want 1 and %d", admitted, count, capacity)
+	}
+	if rec := attempt(hb, addresses[0]); rec.Code != http.StatusBadRequest {
+		t.Errorf("an existing key in a full bucket got %d, want 400", rec.Code)
+	}
+}
+
+// A CHECK constraint makes even a transient insertion of an unneeded key
+// fail. Checking only the final row count would miss inserts later deleted.
+// The constraint affects the shared table, so this test runs serially.
+func TestRefusedLoginDoesNotWriteUnneededKeys(t *testing.T) {
+	env := newTestEnv(t)
+	env.srv.RateLimits.LoginPerIP = 1
+	env.srv.RateLimits.LoginPerUser = 1
+	h, db := env.srv.Handler(), env.srv.DB
+	const fullIP = "198.51.100.209:1234"
+	for _, tc := range []struct{ address, name string }{
+		{fullIP, "ip-capacity-probe"},
+		{"198.51.100.208:1234", "user-capacity-probe"},
+	} {
+		if rec := loginAs(h, tc.address, tc.name, "wrong-password"); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("seeding full key: status %d, want 401", rec.Code)
+		}
+	}
+	if _, err := db.Exec(t.Context(), "ALTER TABLE rate_limits ADD CONSTRAINT test_no_unneeded_key CHECK (key NOT LIKE '%|no-write-probe' AND key NOT LIKE '%|198.51.100.210%') NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(context.Background(), "ALTER TABLE rate_limits DROP CONSTRAINT test_no_unneeded_key"); err != nil {
+			t.Error(err)
+		}
+	})
+	for _, tc := range []struct{ address, name string }{
+		{fullIP, "no-write-probe"},
+		{"198.51.100.210:1234", "user-capacity-probe"},
+	} {
+		if rec := loginAs(h, tc.address, tc.name, "wrong-password"); rec.Code != http.StatusTooManyRequests {
+			t.Errorf("%s at %s returned %d, want 429 without writing a new key", tc.name, tc.address, rec.Code)
+		}
+	}
+}
