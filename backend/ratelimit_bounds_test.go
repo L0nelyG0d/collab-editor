@@ -31,7 +31,7 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 	})
 	const capacity = 256
 	var bucket, existing int
-	if err := db.QueryRow(t.Context(), "SELECT b, count(key) FROM generate_series(0,255) b LEFT JOIN rate_limits ON (hashtext(key) & 255) = b GROUP BY b ORDER BY count(key), b LIMIT 1").Scan(&bucket, &existing); err != nil {
+	if err := db.QueryRow(t.Context(), "SELECT b, count(key) FROM generate_series(0,255) b LEFT JOIN rate_limits ON (hashtext(key) & 255) = b AND reset_at > now() GROUP BY b ORDER BY count(key), b LIMIT 1").Scan(&bucket, &existing); err != nil {
 		t.Fatal(err)
 	}
 	fill := capacity - existing - 1
@@ -66,7 +66,7 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 		return rec.Code == http.StatusBadRequest
 	})
 	var count int
-	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM rate_limits WHERE (hashtext(key) & 255) = $1", bucket).Scan(&count); err != nil {
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM rate_limits WHERE (hashtext(key) & 255) = $1 AND reset_at > now()", bucket).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if admitted != 1 || count != capacity {
@@ -74,6 +74,40 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 	}
 	if rec := attempt(hb, addresses[0]); rec.Code != http.StatusBadRequest {
 		t.Errorf("an existing key in a full bucket got %d, want 400", rec.Code)
+	}
+}
+
+// Rows whose window is over wait for the hourly purge; they must not keep a
+// bucket full. Attacker-chosen keys (login-user|<name>) can be aimed at one
+// bucket, so expired rows counting as capacity would refuse every new key in
+// it until the purge (#222 red-team). Serial: it fills a shared bucket.
+func TestExpiredRowsDoNotHoldBucketCapacity(t *testing.T) {
+	a, _ := sharedEnvs(t)
+	db, prefix := a.srv.DB, a.srv.limiter.prefix
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), "DELETE FROM rate_limits WHERE starts_with(key, $1)", prefix)
+	})
+	addr := registerAddressesInBucket(t, a.srv.limiter, 0, 1)[0]
+	var bucket int
+	if err := db.QueryRow(t.Context(), "SELECT hashtext($1 || 'register|' || $2 || '/64') & 255", prefix, addr).Scan(&bucket); err != nil {
+		t.Fatal(err)
+	}
+	// A full bucket of keys whose windows ended a minute ago.
+	tag, err := db.Exec(t.Context(), `INSERT INTO rate_limits (key, count, "limit", reset_at)
+		SELECT k, 1, 10, now() - interval '1 minute'
+		FROM (SELECT $1 || 'expired|' || i AS k FROM generate_series(1, 200000) i) c
+		WHERE (hashtext(k) & 255) = $2 LIMIT $3`, prefix, bucket, rateLimitBucketRows)
+	if err != nil || tag.RowsAffected() != rateLimitBucketRows {
+		t.Fatalf("expired fixture rows: %d, err=%v", tag.RowsAffected(), err)
+	}
+
+	req := httptest.NewRequest("POST", "/api/register", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = net.JoinHostPort(addr+"1", "1234")
+	rec := httptest.NewRecorder()
+	a.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("register with only expired rows in its bucket: status %d, want 400 (admitted, then the empty body is rejected)", rec.Code)
 	}
 }
 
