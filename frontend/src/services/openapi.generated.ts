@@ -660,10 +660,14 @@ export interface operations {
     listDocuments: {
         parameters: {
             query?: {
-                /** @description Title search: trimmed, case-insensitive, at most 100 characters; % and _ match literally */
+                /** @description Title search: trimmed, case-insensitive, at most 100 characters of UTF-8 text without NUL; % and _ match literally */
                 q?: string;
                 /** @description 1 lists the caller's own trashed documents, most recently trashed first */
                 trashed?: "0" | "1";
+                /** @description Page size, a whole number from 1 to 100 */
+                limit?: number;
+                /** @description The next_cursor of the previous page, with the same q and trashed; continues the list after that page. Opaque; a cursor from another user or listing is refused */
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -671,7 +675,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Documents */
+            /** @description One page of documents, in the list order */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -679,10 +683,12 @@ export interface operations {
                 content: {
                     "application/json": {
                         documents: components["schemas"]["Document"][];
+                        /** @description Pass as cursor to get the next page; absent on the last page */
+                        next_cursor?: string;
                     };
                 };
             };
-            /** @description Invalid input */
+            /** @description Invalid input: trashed, q, limit or cursor */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1008,6 +1014,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The user is already a member of the most documents allowed; the message says so */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1381,6 +1396,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+            /** @description The user is already a member of the most documents allowed; the message says so */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     denyAccessRequest: {
@@ -1493,7 +1517,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description A storage limit is reached; the message says which */
+            /** @description A storage limit of the new owner, or the membership limit of the old owner (who stays as an editor), is reached; the message says which */
             422: {
                 headers: {
                     [name: string]: unknown;

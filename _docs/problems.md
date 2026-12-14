@@ -21,6 +21,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
+| P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | open | - |
 
 ## Details
 
@@ -66,6 +67,11 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `aws_db_instance.main` in `infra/environments/prod/main.tf`. The Semgrep triage (#62) identified the missing PostgreSQL log export.
 - **Done:** the issue branch enables the export after Terraform creates a seven-day log group. [Alerts runbook](alerts.md#runbook) documents the logs and their cost.
 - **Left:** QA and review, owner approval of the plan and cost before any apply (#11), and verification that PostgreSQL log lines arrive in CloudWatch after deployment.
+
+### P-12 Titles and usernames with a NUL byte or invalid UTF-8 answer 500
+- **Where:** `validTitle` in `backend/documents.go`; the `{username}` path values and the transfer body in `backend/members.go` and `backend/access.go`
+- **Cause:** PostgreSQL text refuses NUL and invalid UTF-8 (SQLSTATE 22021), and these inputs reach SQL unchecked. Found while fixing #208, which covered only `?q=` (#179).
+- **Left:** everything: 400 for such a title, "not found" for such a username, with regression tests.
 
 ## Solved
 

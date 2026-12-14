@@ -87,7 +87,16 @@ describe('createHttpApi requests', () => {
       url: '/api/documents',
       body: undefined,
       reply: json(200, { documents: [doc] }),
-      result: [doc],
+      result: { documents: [doc], nextCursor: null },
+    },
+    {
+      name: 'listDocuments passes the page size and cursor and returns next_cursor',
+      call: (api: ReturnType<typeof createHttpApi>) => api.listDocuments({ q: 'plan', limit: 20, cursor: 'k+/=.s' }),
+      method: 'GET',
+      url: '/api/documents?q=plan&limit=20&cursor=k%2B%2F%3D.s',
+      body: undefined,
+      reply: json(200, { documents: [doc], next_cursor: 'next.sig' }),
+      result: { documents: [doc], nextCursor: 'next.sig' },
     },
     {
       name: 'createDocument',
@@ -123,7 +132,7 @@ describe('createHttpApi requests', () => {
       url: '/api/documents?q=plan+%26+co',
       body: undefined,
       reply: json(200, { documents: [doc] }),
-      result: [doc],
+      result: { documents: [doc], nextCursor: null },
     },
     {
       name: 'listDocuments from the trash',
@@ -132,7 +141,7 @@ describe('createHttpApi requests', () => {
       url: '/api/documents?trashed=1',
       body: undefined,
       reply: json(200, { documents: [{ ...doc, trashedAt: '2026-12-02T10:00:00Z' }] }),
-      result: [{ ...doc, trashedAt: '2026-12-02T10:00:00Z' }],
+      result: { documents: [{ ...doc, trashedAt: '2026-12-02T10:00:00Z' }], nextCursor: null },
     },
     {
       name: 'deleteDocument for good',

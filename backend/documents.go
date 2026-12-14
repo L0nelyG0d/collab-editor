@@ -139,58 +139,6 @@ const maxSearch = 100
 // likeEscaper escapes LIKE wildcards so a search matches them literally.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// listDocuments handles GET /api/documents: documents the caller owns or is
-// a member of, newest edit first. Documents reached only through a link are
-// not listed. ?q= keeps titles containing q (trimmed, case-insensitive, at
-// most 100 characters, wildcards literal); ?trashed=1 lists the caller's own
-// trashed documents instead, most recently trashed first.
-func (s *Server) listDocuments(w http.ResponseWriter, r *http.Request) {
-	u := userFrom(r.Context())
-	query := r.URL.Query()
-	var trashed bool
-	switch query.Get("trashed") {
-	case "", "0", "false":
-	case "1", "true":
-		trashed = true
-	default:
-		writeError(w, http.StatusBadRequest, "trashed must be 1 or 0")
-		return
-	}
-	q := strings.TrimSpace(query.Get("q"))
-	if utf8.RuneCountInString(q) > maxSearch {
-		writeError(w, http.StatusBadRequest, "search is limited to 100 characters")
-		return
-	}
-	where := `(d.owner_id = $1 OR m.user_id IS NOT NULL) AND d.trashed_at IS NULL`
-	order := `d.updated_at DESC, d.created_at DESC, d.id`
-	if trashed {
-		where = `d.owner_id = $1 AND d.trashed_at IS NOT NULL`
-		order = `d.trashed_at DESC, d.id`
-	}
-	args := []any{u.ID, u.ID}
-	if q != "" {
-		where += ` AND d.title ILIKE '%' || $3 || '%' ESCAPE '\'`
-		args = append(args, likeEscaper.Replace(q))
-	}
-	rows, err := s.DB.Query(r.Context(),
-		`SELECT `+docColumns+` `+docFrom+` WHERE `+where+` ORDER BY `+order, args...)
-	if err != nil {
-		internalError(w, r, err)
-		return
-	}
-	docs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (documentJSON, error) {
-		return scanDocument(row)
-	})
-	if err != nil {
-		internalError(w, r, err)
-		return
-	}
-	if docs == nil {
-		docs = []documentJSON{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"documents": docs})
-}
-
 type titleRequest struct {
 	Title string `json:"title"`
 }
