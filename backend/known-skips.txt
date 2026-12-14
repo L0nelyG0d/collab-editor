@@ -141,3 +141,7 @@ TestLoginLimitSharedAcrossServers
 TestPurgeRunsOncePerClusterHour
 TestPurgeSkipsLockedRateLimitRows
 TestRegisterLimitSharedAcrossServers
+TestAIActionDisabledWithoutKey
+TestAIAction
+TestAIActionErrors
+TestAIActionRateLimit

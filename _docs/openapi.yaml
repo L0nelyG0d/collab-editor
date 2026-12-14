@@ -867,6 +867,90 @@
               "properties":
                 "username":
                   "type": "string"
+  "/api/documents/{id}/ai":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "post":
+      "operationId": "aiAction"
+      "summary": "AI action on text: summarize or improve"
+      "responses":
+        "200":
+          "description": "The model's answer as plain text"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "text"
+                "properties":
+                  "text":
+                    "type": "string"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "The AI service could not process this text"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "429":
+          "description": "Too many requests; Retry-After says when to try again"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "503":
+          "description": "AI actions are off or the AI service is unavailable"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "action"
+                - "text"
+              "properties":
+                "action":
+                  "type": "string"
+                  "enum":
+                    - "summarize"
+                    - "improve"
+                "text":
+                  "type": "string"
+                  "minLength": 1
+                  "maxLength": 20000
   "/api/documents/{id}/versions":
     "parameters":
       -
