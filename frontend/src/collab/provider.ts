@@ -90,6 +90,7 @@ type CollabProviderEvents = {
 const OPEN = 1
 const DEFAULT_BACKOFF = { baseMs: 500, maxMs: 30_000 }
 const DEFAULT_COALESCE_MS = 300
+const DEFAULT_LEAVE_TIMEOUT_MS = 2000
 /** Frame bytes around an UPDATE payload: type u8 + message id u32. */
 const UPDATE_OVERHEAD = 1 + 4
 
@@ -140,6 +141,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private stoppedReason: StopReason | null = null
   private lastStatusKey = ''
   private destroyed = false
+  private leaving = false
+  private leavePromise: Promise<boolean> | null = null
+  private settleLeave: ((saved: boolean) => void) | null = null
   /** Our own awareness state as we last set it; restored if a remote update overwrites it. */
   private ownAwareness: Record<string, unknown> | null = null
   /** Local changes of the current window, not sent yet. */
@@ -211,7 +215,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   }
 
   connect() {
-    if (this.destroyed || this.stoppedReason === 'incompatible') return
+    if (this.destroyed || this.leaving || this.stoppedReason === 'incompatible') return
     this.wantConnection = true
     this.stoppedReason = null
     this.cancelRetry()
@@ -221,7 +225,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
 
   /** Reconnect now, forgetting backoff and any stop reason (except 'incompatible'). */
   reconnect() {
-    if (this.stoppedReason === 'incompatible') return
+    if (this.destroyed || this.leaving || this.stoppedReason === 'incompatible') return
     this.attempt = 0
     this.closeSocket()
     this.connect()
@@ -245,8 +249,44 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.emitStatus()
   }
 
+  /**
+   * Flushes the coalescing window and waits for ACKs before leaving the room.
+   * A drop or timeout cannot tell us what the server stored, so keep the
+   * unsynced mark unless all local changes are known to have been saved.
+   */
+  leave(timeoutMs = DEFAULT_LEAVE_TIMEOUT_MS): Promise<boolean> {
+    if (this.leavePromise) return this.leavePromise
+    if (this.destroyed) return Promise.resolve(false)
+
+    this.leaving = true
+    this.wantConnection = false
+    this.cancelRetry()
+    this.doc.off('update', this.onDocUpdate)
+    this.flushNow()
+    this.leavePromise = new Promise((resolve) => {
+      const timeout = this.timers.setTimeout(() => {
+        this.settleLeave?.(false)
+        this.destroy()
+      }, timeoutMs)
+      this.settleLeave = (saved) => {
+        this.timers.clearTimeout(timeout)
+        this.settleLeave = null
+        resolve(saved)
+      }
+    })
+    this.finishLeaveIfDrained()
+    return this.leavePromise
+  }
+
+  private finishLeaveIfDrained = () => {
+    if (!this.settleLeave || (this.ws && (this.pending.size > 0 || this.buffered.length > 0))) return
+    this.settleLeave(!this.hasUnsavedChanges)
+    this.destroy()
+  }
+
   override destroy() {
     if (this.destroyed) return
+    this.settleLeave?.(false)
     this.disconnect()
     this.destroyed = true
     this.doc.off('update', this.onDocUpdate)
@@ -402,13 +442,19 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private send(msg: ClientMessage): boolean {
     const ws = this.ws
     if (!ws || ws.readyState !== OPEN) return false
-    ws.send(encodeClientMessage(msg))
-    return true
+    const frame = encodeClientMessage(msg)
+    try {
+      ws.send(frame)
+      return true
+    } catch {
+      return false
+    }
   }
 
   // ---- incoming ----
 
   private handleMessage(msg: ServerMessage) {
+    if (this.leaving && msg.type !== MsgType.ACK) return
     switch (msg.type) {
       case MsgType.STATE:
         if (this.synced) return this.failProtocol()
@@ -432,27 +478,29 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
         this.emitStatus()
         return
       case MsgType.AWARENESS:
-        try {
-          const known = new Set(this.awareness.getStates().keys())
-          applyAwarenessUpdate(this.awareness, msg.update, this)
-          // The server never stores awareness, so a client that just arrived
-          // knows nothing about us until we say so. Introduce ourselves once
-          // per newcomer; they already know us after that, so no echo loop.
-          const arrived = [...this.awareness.getStates().keys()].some(
-            (id) => id !== this.doc.clientID && !known.has(id),
-          )
-          if (arrived && this.awareness.getLocalState() !== null) {
-            this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) })
-          }
-        } catch {
-          // Another client's garbage must not take our connection down.
-        }
+        this.handleAwareness(msg.update)
         return
       case MsgType.COMPACT_REQUEST:
         if (this.readOnly) return
         this.deferredCompactSeq = msg.seq
         this.maybeCompact()
         return
+    }
+  }
+
+  private handleAwareness(update: Uint8Array) {
+    try {
+      const known = new Set(this.awareness.getStates().keys())
+      applyAwarenessUpdate(this.awareness, update, this)
+      // The server never stores awareness, so a client that just arrived
+      // knows nothing about us until we say so. Introduce ourselves once
+      // per newcomer; they already know us after that, so no echo loop.
+      const arrived = [...this.awareness.getStates().keys()].some((id) => id !== this.doc.clientID && !known.has(id))
+      if (arrived && this.awareness.getLocalState() !== null) {
+        this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, [this.doc.clientID]) })
+      }
+    } catch {
+      // Another client's garbage must not take our connection down.
     }
   }
 
@@ -503,7 +551,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
    */
   private maybeCompact() {
     const seq = this.deferredCompactSeq
-    if (seq === null || !this.synced || this.knownSeq < seq || this.readOnly) return
+    if (seq === null || this.leaving || !this.synced || this.knownSeq < seq || this.readOnly) return
     this.deferredCompactSeq = null
     // Buffered changes go first, as UPDATE frames, so the log stays in order.
     this.flushNow()
@@ -624,6 +672,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
   ) => {
+    if (this.leaving) return
     const me = this.doc.clientID
     if (origin === this) {
       // A remote update must never replace our own entry (y-protocols applies
@@ -654,6 +703,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private sendOwnAwarenessRemoval() {
     if (this.opened && this.awareness.getLocalState() !== null) {
       removeAwarenessStates(this.awareness, [this.doc.clientID], 'local')
+      if (this.leaving) this.awarenessChanged.add(this.doc.clientID)
       this.flushAwareness()
     }
   }
@@ -692,6 +742,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
 
   /** Emits 'status' when the status or "has unsaved changes" changes. */
   private emitStatus() {
+    // Let the current flush enqueue all of its frames before deciding whether
+    // the connection drained. Test transports may acknowledge during send().
+    if (this.settleLeave) queueMicrotask(this.finishLeaveIfDrained)
     const status = this.status
     const key = `${status}:${this.hasUnsavedChanges}:${this.stoppedReason}`
     if (key === this.lastStatusKey) return

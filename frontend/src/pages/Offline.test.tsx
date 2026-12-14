@@ -6,6 +6,7 @@ import { editorBox, syncStatus } from '../test/editorSetup'
 import { FakeApi } from '../test/fakeApi'
 import { FakeSyncServer, FakeWebSocket } from '../test/fakeSync'
 import type { LocalDocHandle, LocalDocStore } from '../collab/localStore'
+import { MsgType } from '../collab/protocol'
 import { MemoryDocStore } from '../test/memoryDocStore'
 import { renderApp } from '../test/renderApp'
 
@@ -84,6 +85,30 @@ const unsyncedMarks = () => Object.keys(localStorage).filter((k) => k.startsWith
 const editorOf = async (title = 'Field notes') => ((await editorBox(title)) as unknown as { editor: Editor }).editor
 
 describe('offline', () => {
+  it('closes a draining editor on logout before clearing the local copy', async () => {
+    const d = device()
+    const opened = d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    const socket = [...d.server.conns][0].ws
+    const receive = socket.receive.bind(socket)
+    socket.receive = (message) => {
+      if (message instanceof Uint8Array || message.type !== MsgType.ACK) receive(message)
+    }
+    act(() => {
+      ed.commands.insertContent('Waiting for an ACK')
+      opened.unmount()
+    })
+    expect(socket.closedByClient).toBeNull()
+
+    const { user } = d.load('/')
+    await user.click(await screen.findByRole('button', { name: 'Log out' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete them and log out' }))
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
+    expect(socket.closedByClient).toEqual({ code: 1000 })
+    expect(d.store.data.size).toBe(0)
+  })
+
   it('reloads offline with the last state, keeps editing, and merges on reconnect', async () => {
     const d = device()
     const first = d.load()

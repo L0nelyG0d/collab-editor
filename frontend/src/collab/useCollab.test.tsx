@@ -93,6 +93,140 @@ describe('useCollabSession: the unsynced mark', () => {
   const DOC = 'doc-1'
   const mark = `collab:unsynced:${USER}:${DOC}`
 
+  async function editInsideWindow() {
+    localStorage.removeItem(mark)
+    const store = new MemoryDocStore()
+    const server = new FakeSyncServer()
+    const socket = new FakeWebSocket('ws://test/api/documents/doc-1/ws')
+    const createSocket = () => socket
+    const { result, unmount } = renderHook(() =>
+      useCollabSession(DOC, USER, createSocket, store, false),
+    )
+    // Open the connection and let the local copy settle before typing.
+    server.accept(socket)
+    act(() => server.flush())
+    await waitFor(() => expect(result.current.local.ready).toBe(true))
+    const { doc, provider } = result.current.session!
+    expect(provider.isSynced).toBe(true)
+
+    act(() => doc.getText('t').insert(0, 'before leaving'))
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    expect(server.log).toHaveLength(0)
+    return { doc, server, socket, store, unmount }
+  }
+
+  it('clears an unsynced mark after an edit flushed on leave is acknowledged (#227)', async () => {
+    const { server, unmount } = await editInsideWindow()
+    unmount()
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    server.flush()
+
+    await waitFor(() => expect(localStorage.getItem(mark)).toBeNull())
+    const stored = server.storedDoc()
+    expect(stored.getText('t').toString()).toBe('before leaving')
+    stored.destroy()
+  })
+
+  it('keeps an unsynced mark and the local edit when the connection drops during leave (#227)', async () => {
+    const { server, socket, store, unmount } = await editInsideWindow()
+    unmount()
+    // The client must still be waiting for an ACK when the connection drops.
+    expect(socket.closedByClient).toBeNull()
+    server.closeAll(1006)
+    server.flush()
+
+    expect(server.log).toHaveLength(0)
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    const savedCopy = new Y.Doc()
+    const handle = store.open(USER, DOC, savedCopy)
+    await handle.whenLoaded
+    expect(savedCopy.getText('t').toString()).toBe('before leaving')
+    handle.destroy()
+    savedCopy.destroy()
+  })
+
+  it('does not clear a reopened session’s newer unsynced mark when leave completes (#227)', async () => {
+    const { server, socket, store, unmount } = await editInsideWindow()
+    unmount()
+    expect(socket.closedByClient).toBeNull()
+
+    // Reopen without connecting the newer socket, so the old ACK cannot
+    // acknowledge the new session's edit.
+    const createSocket = (url: string) => new FakeWebSocket(url)
+    const newer = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+    await waitFor(() => expect(newer.result.current.local.ready).toBe(true))
+    act(() => newer.result.current.session!.doc.getText('t').insert(0, 'new unsynced edit'))
+    await act(async () => server.flush())
+
+    expect(socket.closedByClient).toEqual({ code: 1000 })
+    const stored = server.storedDoc()
+    expect(stored.getText('t').toString()).toBe('before leaving')
+    stored.destroy()
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    newer.unmount()
+  })
+
+  it('keeps the shared mark when a different editor holds an unacked edit', async () => {
+    localStorage.removeItem(mark)
+    const store = new MemoryDocStore()
+    const server = new FakeSyncServer()
+    const open = () => {
+      const socket = new FakeWebSocket('ws://test/api/documents/doc-1/ws')
+      const createSocket = () => socket
+      const hook = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+      server.accept(socket)
+      act(() => server.flush())
+      return hook
+    }
+    const older = open()
+    const newer = open()
+    await waitFor(() => {
+      expect(older.result.current.local.ready).toBe(true)
+      expect(newer.result.current.local.ready).toBe(true)
+    })
+
+    // Both editors loaded the local copy before either edit. LocalStorage
+    // events are not delivered here, and the older edit never leaves its buffer.
+    act(() => older.result.current.session!.doc.getText('older').insert(0, 'still pending'))
+    act(() => newer.result.current.session!.doc.getText('newer').insert(0, 'already acked'))
+    newer.unmount()
+    await act(async () => server.flush())
+
+    const stored = server.storedDoc()
+    expect(stored.getText('newer').toString()).toBe('already acked')
+    expect(stored.getText('older').toString()).toBe('')
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    stored.destroy()
+    older.unmount()
+    await act(async () => server.flush())
+  })
+
+  it('ends an earlier drain before discarding this document’s local copy', async () => {
+    const { socket, store, unmount } = await editInsideWindow()
+    unmount()
+    expect(socket.closedByClient).toBeNull()
+
+    const createSocket = (url: string) => new FakeWebSocket(url)
+    const reopened = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+    await act(async () => reopened.result.current.discardLocal())
+    expect(socket.closedByClient).toEqual({ code: 1000 })
+    reopened.unmount()
+  })
+
+  it('detaches the local copy as soon as leave starts', async () => {
+    const { doc, server, store, unmount } = await editInsideWindow()
+    unmount()
+    const storedUpdates = [...store.data.get(`${USER}:${DOC}`)!]
+    // Simulate a leftover editor callback while the socket still waits for its ACK.
+    doc.getText('t').insert(0, 'late update')
+    expect(store.data.get(`${USER}:${DOC}`)).toEqual(storedUpdates)
+    await act(async () => server.flush())
+
+    const stored = server.storedDoc()
+    expect(stored.getText('t').toString()).toBe('before leaving')
+    stored.destroy()
+  })
+
   it('keeps the mark of offline edits loaded while read-only until a sync sends them, also when the role becomes editor without a reconnect (#95)', async () => {
     localStorage.clear()
     // The device holds an offline edit the server lacks, and remembers that.
@@ -137,7 +271,7 @@ describe('useCollabSession: the unsynced mark', () => {
     await waitFor(() => expect(result.current.local.ready).toBe(true))
     const { doc, provider } = result.current.session!
     expect(doc.getText('t').toString()).toBe('Offline only')
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
 
     // The role becomes editor on the same connection: the stored edit is
     // still unsent, so an acked new edit must not clear the mark.
@@ -147,7 +281,7 @@ describe('useCollabSession: the unsynced mark', () => {
     await waitFor(() => expect(serverText()).toContain('New. '))
     await waitFor(() => expect(provider.hasUnsavedChanges).toBe(false))
     expect(serverText()).not.toContain('Offline only')
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
 
     // The next sync as an editor sends it; only then is the mark cleared.
     act(() => provider.reconnect())
