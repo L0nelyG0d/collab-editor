@@ -66,11 +66,24 @@ Configuration is read from the environment, never from committed files.
 | `STATIC_DIR` | backend | Folder of the built frontend to serve (the image sets it) |
 | `MAX_DOCUMENTS_PER_USER`, `MAX_VERSIONS_PER_DOCUMENT`, `MAX_STORAGE_MB_PER_USER` | backend | Storage limits; default 100, 50 and 200 |
 | `DB_MAX_CONNS`, `DB_MIN_CONNS`, `DB_MAX_CONN_LIFETIME`, `DB_MAX_CONN_IDLE_TIME` | backend | Database pool of each pod; default 10, 1, `30m` (with a tenth of it as jitter) and `5m`. Durations use Go syntax (`90s`, `1h`). An invalid value, a maximum below 1 or a minimum above the maximum stops the start. A variable that is set wins over the matching `pool_max_conns`, `pool_min_conns`, `pool_max_conn_lifetime` or `pool_max_conn_idle_time` parameter of `DATABASE_URL`; without the variable the URL parameter is kept, and without both the default applies. Helm: `db.*` in `values.yaml` |
+| `SYNC_MAX_JOINS`, `SYNC_MAX_JOIN_MB`, `SYNC_MAX_QUEUED_MB`, `SYNC_CLOSE_WINDOW` | backend | Sync memory of each pod; default 32, 64, 8 and `5s`. See [Sync memory](#sync-memory). Ranges: joins 1-10000, join MB 1-4096, queued MB 2-1024, window `0s`-`20s`; a value outside stops the start. Helm: `sync.*` in `values.yaml` |
+| `GOMEMLIMIT` | backend (Go runtime) | Soft heap limit; the chart sets `goMemLimit` (200MiB, about 80% of the 256Mi pod limit; 150MiB in dev) |
 | `API_PROXY_TARGET` | Vite dev and preview | Where `/api` (HTTP and WebSocket) and `/healthz` go; default `http://localhost:8080`, and `make dev` sets it from `PORT` |
 | `PGTEST_PORT` | scripts, Makefile | Port of the local test cluster (default 54330) |
 | `APP_PORT`, `POSTGRES_PASSWORD` | Docker Compose | Published port, and the database password created in `.env` by `make up` |
 
 `GET /healthz` answers 200 while the database is reachable, else 503. In the image, `/app/server healthcheck` runs that check.
+
+### Sync memory
+
+When a pod drains, its clients reconnect to the other pods within about a second, and each join queues the document's whole stored state (snapshot up to 8 MiB plus the log). Four limits keep one pod's memory bounded (#182):
+
+- **Joins in progress** (`SYNC_MAX_JOINS`, 32): a join holds a slot from loading the state until its `SYNC_DONE` is written to the socket. Further joins wait; the client sees a slower open, not an error.
+- **Opening state in flight** (`SYNC_MAX_JOIN_MB`, 64): the bytes of all joins in progress, estimated from the stored sizes before the state is loaded and returned once it is written. A document larger than the whole budget still opens, alone.
+- **Live queue per client** (`SYNC_MAX_QUEUED_MB`, 8, eight of the largest live frames; was 64): a client with more unread live updates is dropped and resyncs on reconnect. Broadcast frames are shared by the room's clients, so this is a per-client ceiling, not a per-client cost.
+- **Close window** (`SYNC_CLOSE_WINDOW`, `5s`): on shutdown the joined sockets close with 1001 in random batches (at least 10 sockets, at most 50 batches) spread over the window with jitter, so the other pods see a ramp instead of one wave. The server waits for the last batch, the window plus 5 s at most (at least 10 s), which must stay below the pod's `terminationGracePeriodSeconds` (30 s); hence the 20 s maximum. `0s` closes everything at once.
+
+Sizing, per pod (estimates until #175 measures them): a baseline for the runtime, the database pool and buffers; up to `SYNC_MAX_JOIN_MB` of opening state plus the rows being read; about 50 KB per idle socket (#176); and the live queues of slow clients. `TestSyncJoinWaveMemoryBounded` opens 200 sockets at once to 1 MiB documents with slow readers: the heap grows by about 40-60 MiB with the defaults, against more than 220 MiB without the limits. The defaults fit today's 256Mi limit with `GOMEMLIMIT` at 200MiB. For about 1,700 sockets per pod (the 100K tier, #189) plan on 384Mi requested and a 768Mi limit, `goMemLimit` about 600MiB, and `SYNC_MAX_JOIN_MB` up to 128.
 
 ## Architecture
 

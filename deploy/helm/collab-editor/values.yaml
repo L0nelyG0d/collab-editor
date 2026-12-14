@@ -33,6 +33,23 @@ resources:
   limits:
     memory: 256Mi
 
+# Soft heap limit of the Go runtime (GOMEMLIMIT): the GC works harder before
+# the pod reaches resources.limits.memory. Keep it near 80% of that limit.
+goMemLimit: 200MiB
+
+# Sync memory of each pod (#182): SYNC_MAX_JOINS, SYNC_MAX_JOIN_MB,
+# SYNC_MAX_QUEUED_MB, SYNC_CLOSE_WINDOW. Joins over maxJoins, or over
+# maxJoinMB of opening state in flight, wait (a slower open, not an error).
+# A client with more than maxQueuedMB of live updates unread is dropped and
+# resyncs. Shutdown closes the sockets over closeWindow (at most 20s, below
+# terminationGracePeriodSeconds of 30 s). The defaults fit the 256Mi limit;
+# README "Sync memory" has the sizing.
+sync:
+  maxJoins: 32
+  maxJoinMB: 64
+  maxQueuedMB: 8
+  closeWindow: 5s
+
 # Storage limits (temporary values, #33). RDS starts at 20 GB.
 limits:
   documentsPerUser: 100
