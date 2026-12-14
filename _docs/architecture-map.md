@@ -60,7 +60,7 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | New endpoint | `plan.md` and `openapi.yaml` (a test compares them), `server.go`, handler, test; then `services/api.ts`, `types.ts`, `test/fakeApi.ts` |
 | Access rule | `roleSQL` and `effectiveRole` in `documents.go`, the role checks inside write queries, the hub's close calls |
 | Sync protocol | `plan.md`, `sync.go`, `protocol.ts`, `provider.ts`, `test/fakeSync.ts`; both sides deploy together, but open tabs stay on the old client |
-| Table or column | `schema.sql`: idempotent and additive, because the old pod still runs during a deploy; `plan.md` |
+| Table or column | `schema.sql`: idempotent and additive, because the old pod still runs during a deploy; raise `-- schema-version` by one and add its hash to `schemaPins` in `schema_pin_test.go` (#216); `plan.md` |
 | Formatting option | `formatting.ts`, `extensions.ts`, `Toolbar.tsx`, `exportDoc.ts` |
 | Environment variable | `main.go` (`configFromEnv`; storage limits in `limits.go`, database pool `DB_*` in `pool.go`), README, `deployment.yaml` and the values files |
 | AWS resource | `infra/`; read `rules.md` first, needs approval |
