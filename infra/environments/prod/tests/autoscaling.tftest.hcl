@@ -17,6 +17,7 @@ mock_provider "aws" {
     values = { partition = "aws" }
   }
 }
+
 mock_provider "random" {}
 mock_provider "archive" {}
 mock_provider "tls" {
@@ -136,6 +137,27 @@ run "write_actions_reach_only_this_node_group" {
       if anytrue([for a in flatten([s.Action]) : can(regex("\\*", a))])
     ]) == 0
     error_message = "No wildcard actions."
+  }
+
+  # #253: the cap holds only while the role cannot change the Auto Scaling
+  # group (UpdateAutoScalingGroup raises MaxSize; CreateOrUpdateTags,
+  # launch templates, RunInstances or PassRole reach further). Pin the exact
+  # set of actions that are not Describe/Get.
+  assert {
+    condition = join(",", sort(distinct(flatten([
+      for s in jsondecode(aws_iam_role_policy.cluster_autoscaler.policy).Statement : [
+        for a in flatten([s.Action]) : a if !can(regex("^(autoscaling|ec2|eks):(Describe|Get)", a))
+      ]
+    ])))) == "autoscaling:SetDesiredCapacity,autoscaling:TerminateInstanceInAutoScalingGroup"
+    error_message = "The only write actions may be autoscaling:SetDesiredCapacity and autoscaling:TerminateInstanceInAutoScalingGroup (#253)."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_role_policy.cluster_autoscaler.policy).Statement :
+      s.Effect == "Allow" && can(s.Action) && can(s.Resource) && !can(s.NotAction) && !can(s.NotResource)
+    ])
+    error_message = "Every statement must be a plain Allow of Action on Resource (no NotAction or NotResource, which grant everything else)."
   }
 
   assert {
