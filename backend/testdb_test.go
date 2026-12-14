@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"os"
 	"strings"
 	"sync"
@@ -25,6 +27,16 @@ var (
 
 func TestMain(m *testing.M) {
 	bcryptCost = bcrypt.MinCost // hashing speed is not under test
+	// Every Server gets its own rate-limit keys on the shared test database,
+	// as it had its own counters when they lived in memory; a test that wants
+	// two servers to share them copies one prefix to the other.
+	newLimiterPrefix = func() string {
+		b := make([]byte, 8)
+		if _, err := rand.Read(b); err != nil {
+			panic(err)
+		}
+		return "test-" + hex.EncodeToString(b) + "|"
+	}
 	code := m.Run()
 	if sharedPool != nil {
 		sharedPool.Close()

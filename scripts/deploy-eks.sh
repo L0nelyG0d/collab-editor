@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Deploy one image to the EKS cluster created by infra/environments/prod.
 #
-#   scripts/deploy-eks.sh <git-sha> [namespace] [values-file]
+#   scripts/deploy-eks.sh <git-sha> [namespace] [values-file ...]
 #
-# The image <ecr-repo>:<git-sha> must already be in ECR.
+# The image <ecr-repo>:<git-sha> must already be in ECR. Several values files
+# are layered in order (helm -f), for example values-dev.yaml and then the
+# load-test overlay values-loadtest.yaml. The load-test overlay raises the
+# login and register limits (#183) and is refused for collab-prod.
 #
 # Two callers:
 #   - a cluster admin's laptop (AWS profile): also sets up the cluster-scoped
@@ -31,15 +34,30 @@
 # shell variables into `kubectl apply`.
 set -euo pipefail
 
-sha="${1:?usage: deploy-eks.sh <git-sha> [namespace] [values-file]}"
+sha="${1:?usage: deploy-eks.sh <git-sha> [namespace] [values-file ...]}"
 namespace="${2:-collab-prod}"
-values="${3:-deploy/helm/collab-editor/values-prod.yaml}"
+shift $(( $# < 2 ? $# : 2 ))
+values=("$@")
+[[ ${#values[@]} -gt 0 ]] || values=(deploy/helm/collab-editor/values-prod.yaml)
 region="ap-southeast-2"
 traefik_chart_version="43.1.0"
 dev_parameter="/collab-editor/dev/runtime"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# Before anything touches AWS: raised load-test limits never reach production,
+# whether the overlay is named values-loadtest*.yaml or sets loadTest: true.
+values_args=()
+for f in "${values[@]}"; do
+  [[ -f "$f" ]] || { echo "values file $f not found" >&2; exit 1; }
+  if [[ "$namespace" == "collab-prod" ]] \
+    && { [[ "$(basename "$f")" == values-loadtest*.yaml ]] || grep -Eq '^loadTest:[[:space:]]*true' "$f"; }; then
+    echo "deploy: $f raises the login and register limits for load tests and must not be deployed to collab-prod" >&2
+    exit 1
+  fi
+  values_args+=(-f "$f")
+done
 
 tf_out() { terraform -chdir=infra/environments/prod output -raw "$1"; }
 cluster="${CLUSTER_NAME:-$(tf_out eks_cluster_name)}"
@@ -103,7 +121,7 @@ fi
 unset runtime_json
 
 helm upgrade --install collab-editor deploy/helm/collab-editor \
-  --namespace "$namespace" -f "$values" \
+  --namespace "$namespace" "${values_args[@]}" \
   --set image.repository="$repo" --set image.tag="$sha" \
   --set pgbouncer.enabled="$([[ "$route" == "pgbouncer" ]] && echo true || echo false)" \
   --rollback-on-failure --wait --timeout 10m

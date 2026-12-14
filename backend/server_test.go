@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -93,6 +94,10 @@ func TestConfigFromEnv(t *testing.T) {
 				TrustedProxies: []netip.Prefix{netip.MustParsePrefix("2a00::/16"), netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fd00::/8")}}, false},
 		{"IPv4-mapped prefix shorter than /96 is refused (#134)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "TRUSTED_PROXIES": "::ffff:0.0.0.0/95"}, config{}, true},
 		{"IPv6 prefix that spans the IPv4-mapped range is refused (#134)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "TRUSTED_PROXIES": "::fffe:0:0/95"}, config{}, true},
+		{"rate limits (#183)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "REGISTER_LIMIT_PER_IP": "5000", "RATE_LIMIT_WINDOW": "1m"},
+			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true,
+				RateLimits: rateLimits{Window: time.Minute, LoginPerUserIP: 5, LoginPerIP: 30, LoginPerUser: 10, RegisterPerIP: 5000}}, false},
+		{"invalid rate limit is refused (#183)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "LOGIN_LIMIT_PER_IP": "0"}, config{}, true},
 		{"database url required", map[string]string{"JWT_SECRET": secret32}, config{}, true},
 		{"jwt secret required", map[string]string{"DATABASE_URL": "postgres://x"}, config{}, true},
 		{"jwt secret too short", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32[:31]}, config{}, true},
@@ -104,8 +109,12 @@ func TestConfigFromEnv(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
-			if !tt.wantErr && !reflect.DeepEqual(got, tt.want) {
-				t.Fatalf("config = %+v, want %+v", got, tt.want)
+			want := tt.want
+			if want.RateLimits == (rateLimits{}) {
+				want.RateLimits = defaultRateLimits // unset variables keep the defaults
+			}
+			if !tt.wantErr && !reflect.DeepEqual(got, want) {
+				t.Fatalf("config = %+v, want %+v", got, want)
 			}
 		})
 	}

@@ -137,7 +137,12 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, status int
 
 // register handles POST /api/register.
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	if wait := s.limiter.take([]string{"register\x00" + clientIP(r, s.TrustedProxies)}, []int{registerPerIP}); wait > 0 {
+	wait, err := s.limiter.take(r.Context(), []string{registerKey(clientIP(r, s.TrustedProxies))}, []int{s.RateLimits.RegisterPerIP})
+	if err != nil {
+		limiterDown(w, r, err)
+		return
+	}
+	if wait > 0 {
 		tooMany(w, wait)
 		return
 	}
@@ -188,15 +193,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	knownDevice := s.isKnownDevice(r, req.Username)
-	keys, limits := loginKeys(clientIP(r, s.TrustedProxies), req.Username, knownDevice)
-	if wait := s.limiter.take(keys, limits); wait > 0 {
+	keys, limits := s.RateLimits.loginKeys(clientIP(r, s.TrustedProxies), req.Username, knownDevice)
+	wait, err := s.limiter.take(r.Context(), keys, limits)
+	if err != nil {
+		limiterDown(w, r, err)
+		return
+	}
+	if wait > 0 {
 		tooMany(w, wait)
 		return
 	}
 	id, hash, err := userForLogin(r.Context(), s.DB, req.Username)
 	found := err == nil
 	if err != nil && !errors.Is(err, errNotFound) {
-		s.limiter.giveBack(keys...)
+		if gerr := s.limiter.giveBack(r.Context(), keys...); gerr != nil {
+			requestLogger(r.Context()).Warn("rate limiter: give back", slog.Any("error", gerr))
+		}
 		internalError(w, r, err)
 		return
 	}
@@ -208,9 +220,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Success: the IP and the username get this attempt back, and the
-	// user's failures from this IP are forgotten.
-	s.limiter.giveBack(keys[1:]...)
-	s.limiter.forget(keys[0])
+	// user's failures from this IP are forgotten (one statement). If that
+	// fails the counts stay higher than needed: the login still succeeds.
+	if err := s.limiter.settle(r.Context(), keys[1:], keys[:1]); err != nil {
+		requestLogger(r.Context()).Warn("rate limiter: give back", slog.Any("error", err))
+	}
 	s.setKnownDeviceCookie(w, req.Username)
 	s.startSession(w, r, http.StatusOK, userJSON{ID: id, Username: req.Username})
 }
