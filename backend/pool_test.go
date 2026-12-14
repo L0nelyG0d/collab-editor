@@ -25,7 +25,6 @@ func TestPoolSettingsFromEnvRejects(t *testing.T) {
 		{"min negative", map[string]string{"DB_MIN_CONNS": "-1"}, "DB_MIN_CONNS"},
 		{"min text", map[string]string{"DB_MIN_CONNS": "one"}, "DB_MIN_CONNS"},
 		{"min above max", map[string]string{"DB_MAX_CONNS": "5", "DB_MIN_CONNS": "6"}, "DB_MIN_CONNS"},
-		{"min above the default max", map[string]string{"DB_MIN_CONNS": "11"}, "DB_MIN_CONNS"},
 		{"lifetime text", map[string]string{"DB_MAX_CONN_LIFETIME": "half an hour"}, "DB_MAX_CONN_LIFETIME"},
 		{"lifetime without unit", map[string]string{"DB_MAX_CONN_LIFETIME": "30"}, "DB_MAX_CONN_LIFETIME"},
 		{"lifetime zero", map[string]string{"DB_MAX_CONN_LIFETIME": "0s"}, "DB_MAX_CONN_LIFETIME"},
@@ -111,10 +110,17 @@ func TestPoolConfigRejectsMinAboveMax(t *testing.T) {
 		name string
 		url  string
 		env  map[string]string
+		// sources: where the message must say each value came from.
+		sources []string
 	}{
-		{"variable min above URL max", poolTestURL + "&pool_max_conns=4", map[string]string{"DB_MIN_CONNS": "5"}},
-		{"URL min above variable max", poolTestURL + "&pool_min_conns=9", map[string]string{"DB_MAX_CONNS": "8"}},
-		{"URL min above the default max", poolTestURL + "&pool_min_conns=11", nil},
+		{"variable min above URL max", poolTestURL + "&pool_max_conns=4", map[string]string{"DB_MIN_CONNS": "5"},
+			[]string{"5 (DB_MIN_CONNS)", "4 (pool_max_conns in DATABASE_URL)"}},
+		{"URL min above variable max", poolTestURL + "&pool_min_conns=9", map[string]string{"DB_MAX_CONNS": "8"},
+			[]string{"9 (pool_min_conns in DATABASE_URL)", "8 (DB_MAX_CONNS)"}},
+		{"URL min above the default max", poolTestURL + "&pool_min_conns=11", nil,
+			[]string{"11 (pool_min_conns in DATABASE_URL)", "10 (the default)"}},
+		{"variable min above the default max", poolTestURL, map[string]string{"DB_MIN_CONNS": "11"},
+			[]string{"11 (DB_MIN_CONNS)", "10 (the default)"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,8 +129,14 @@ func TestPoolConfigRejectsMinAboveMax(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := poolConfig(tt.url, s); err == nil || !strings.Contains(err.Error(), "DB_MIN_CONNS") {
+			_, err = poolConfig(tt.url, s)
+			if err == nil || !strings.Contains(err.Error(), "DB_MIN_CONNS") {
 				t.Fatalf("err = %v, want an error naming DB_MIN_CONNS", err)
+			}
+			for _, src := range tt.sources {
+				if !strings.Contains(err.Error(), src) {
+					t.Fatalf("err = %v, want it to name %q", err, src)
+				}
 			}
 		})
 	}
