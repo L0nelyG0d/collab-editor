@@ -412,6 +412,18 @@ resource "aws_lb_listener" "http" {
   }
 }
 
+# Public DNS for the registered domain (#11). The registrar (Porkbun) delegates
+# to the name_servers output. Kept on purpose: deleting the zone would break the
+# delegation, and a new zone gets new name servers.
+resource "aws_route53_zone" "main" {
+  count = var.hosted_zone_name == null ? 0 : 1
+
+  name    = var.hosted_zone_name
+  comment = "collab-editor public DNS (#11)"
+
+  lifecycle { prevent_destroy = true }
+}
+
 resource "aws_acm_certificate" "app" {
   count = var.domain_name == null ? 0 : 1
 
@@ -430,7 +442,7 @@ resource "aws_route53_record" "certificate" {
     }
   }
 
-  zone_id = var.route53_zone_id
+  zone_id = aws_route53_zone.main[0].zone_id
   name    = each.value.name
   type    = each.value.type
   ttl     = 60
@@ -462,7 +474,7 @@ resource "aws_lb_listener" "https" {
 resource "aws_route53_record" "app" {
   count = var.domain_name == null ? 0 : 1
 
-  zone_id = var.route53_zone_id
+  zone_id = aws_route53_zone.main[0].zone_id
   name    = var.domain_name
   type    = "A"
 

@@ -15,7 +15,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 |---|---|---|---|---|---|
 | P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
+| P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | in progress: HTTPS live, branch to merge | `issue-11-domain` |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
@@ -40,9 +40,14 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 ### P-03 The public endpoint is plain HTTP, for testing only
 - **Decision (2026-12-10):** the `.kz` domain and HTTPS are postponed. Until then the HTTP endpoint is a test environment: no real users, no real passwords, no private documents.
+- **Decision (2026-12-14):** resumed. The instructor allowed a `.com` domain instead of `.kz`, so the `.kz` hosting rules do not apply. `domain_name` now accepts any lowercase hostname.
 - **Where:** `values-prod.yaml` (`appEnv: development`), `PROD_URL` in `deploy.yml`. Terraform already has the HTTPS listener and certificate, enabled by `domain_name`.
 - **Effect:** passwords and session cookies travel unencrypted.
-- **Left, when resumed:** register the domain, set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
+- **Done:** `collabeditor.com` registered at Porkbun (2026-12-14). Terraform manages its Route 53 zone (`dns.auto.tfvars`, `_docs/deploy.md`, "Domain and HTTPS").
+- **Done (2026-12-14):** zone applied and delegated from Porkbun; the A record `collabeditor.com` → ALB exists, so the domain serves the app over plain HTTP.
+- **Correction (2026-12-14):** the SCP is a region restriction, not a KMS ban: simulated with `aws:RequestedRegion=ap-southeast-2`, `kms:Encrypt` and `CreateListener` are allowed. What fails is calls from the CLI credentials of `aws login` (profile `collab`) that make AWS act on our behalf with KMS: ACM `RequestCertificate` and ELB `CreateListener` with a certificate both fail with AccessDenied "An unknown error occurred", while the same role in the console succeeds. The first apply had switched the HTTP listener to redirect before the certificate failed, so prod was down for about 3 minutes until it was set back to forward.
+- **Done (2026-12-14):** the certificate and the HTTPS listener were created in the console (the CLI calls failed as above) and imported into Terraform; Terraform added the validation record, the tags and the HTTP → HTTPS redirect. `https://collabeditor.com` answers (`/healthz` 200, `/api/me` 401, Amazon RSA 2048 certificate until 2027-06-30, renewed by ACM); the targeted plan shows no changes.
+- **Left:** merge `issue-11-domain` soon: until then the prod smoke test on `main` calls the old HTTP URL, which now answers 301, so a prod deploy fails its smoke test; the running app still has `appEnv: development` (session cookie without `Secure`). Not done yet: HSTS (no proxy or app sets `Strict-Transport-Security`), the `api.`, `dev.` and `obs.` hostnames, the Ingress host (#250), SSL Labs check.
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch

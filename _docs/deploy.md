@@ -2,7 +2,7 @@
 
 How the app reaches AWS, how to roll back, and what to check when it fails. Rules and approvals are in `rules.md`. Anything here that changes AWS resources needs the user's approval first.
 
-The public endpoint is plain HTTP and **for testing only**: the domain and HTTPS are postponed (#11). Its address is `PROD_URL` in `.github/workflows/deploy.yml`.
+Production is served on https://collabeditor.com (#11); plain HTTP redirects to it. The deploy smoke test uses `PROD_URL` in `.github/workflows/deploy.yml`.
 
 ## Normal deploy
 
@@ -19,6 +19,18 @@ Needs the AWS profile `collab`, Terraform, Helm 4, kubectl, jq and Docker.
 3. In GitHub, set the secrets `AWS_DEPLOY_DEV_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (outputs `github_deploy_dev_role_arn` and `github_deploy_role_arn`) and required reviewers on the `production` environment.
 4. Push an image to ECR, then run `AWS_PROFILE=collab scripts/deploy-eks.sh <sha> collab-prod` once as a cluster admin. This also creates the namespaces, the CI permissions and Traefik, which the workflow cannot do.
 5. Run `AWS_PROFILE=collab scripts/setup-dev-db.sh` once. It creates the dev database and its user `collab_dev`, which cannot connect to the prod database.
+
+## Domain and HTTPS
+
+`collabeditor.com` is registered at Porkbun (2026-12-14, one year, auto-renew off); the account belongs to the user. Terraform manages its Route 53 zone; the values are in `infra/environments/prod/dns.auto.tfvars`. Each step is a plan, an approval, then an apply.
+
+1. With `hosted_zone_name` set, apply and read `terraform output name_servers`. In Porkbun, Domain Management, replace the authoritative name servers with those four.
+2. Wait until `dig +short NS collabeditor.com` returns them.
+3. Set `domain_name`, then apply again: it adds the ACM certificate, its validation records, the HTTPS listener (HTTP then redirects) and the A record to the ALB.
+
+The certificate and the HTTPS listener were created in the console and imported (`terraform import`), because ACM `RequestCertificate` and ELB `CreateListener` with a certificate fail with the CLI credentials of `aws login`. Never apply the HTTP redirect before the HTTPS listener answers: the redirect alone takes prod down.
+
+The zone has `prevent_destroy`: a new zone gets new name servers, so the registrar would have to be changed again.
 
 ## Roll back
 
