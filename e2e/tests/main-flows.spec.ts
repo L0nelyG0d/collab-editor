@@ -6,14 +6,16 @@ const password = 'correct-horse-battery-staple'
 const uniqueName = (role: string) => `e2e-${role}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
 /** The document's own text: collaborators' carets put their names inside the paragraphs. */
-async function expectText(editor: Locator, text: string) {
+async function expectText(editor: Locator, text: string, timeout?: number) {
   await expect
-    .poll(() =>
-      editor.evaluate((el) => {
-        const copy = el.cloneNode(true) as HTMLElement
-        copy.querySelectorAll('.collaboration-carets__caret').forEach((caret) => caret.remove())
-        return copy.textContent
-      }),
+    .poll(
+      () =>
+        editor.evaluate((el) => {
+          const copy = el.cloneNode(true) as HTMLElement
+          copy.querySelectorAll('.collaboration-carets__caret').forEach((caret) => caret.remove())
+          return copy.textContent
+        }),
+      { timeout },
     )
     .toBe(text)
 }
@@ -85,13 +87,14 @@ test('two signed-in users co-edit the same document over WebSocket', async ({ br
     await expect(ownerEditor).toHaveAttribute('contenteditable', 'true')
     await expect(guestEditor).toHaveAttribute('contenteditable', 'true')
 
+    // A collaborator's edit shows within 1 s, coalescing window (300 ms, #181) included.
     await ownerEditor.fill('Owner writes first.')
-    await expectText(guestEditor, 'Owner writes first.')
+    await expectText(guestEditor, 'Owner writes first.', 1000)
     // End of the document: plain End does not move the caret on macOS.
     await guestEditor.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End')
     await guestEditor.pressSequentially(' Guest writes live.')
 
-    await expectText(ownerEditor, 'Owner writes first. Guest writes live.')
+    await expectText(ownerEditor, 'Owner writes first. Guest writes live.', 1000)
     await expectText(guestEditor, 'Owner writes first. Guest writes live.')
     await expect(owner.page.getByText('Saved', { exact: true })).toBeVisible()
     await expect(guest.page.getByText('Saved', { exact: true })).toBeVisible()

@@ -65,8 +65,14 @@ export interface CollabProviderOptions {
   random?: () => number
   /** Reconnect delays: base * 2^attempt, capped, with jitter. */
   backoff?: { baseMs: number; maxMs: number }
-  /** Where to listen for online/offline/pagehide/pageshow; null to skip. */
+  /** Where to listen for online/offline/pagehide/pageshow/visibilitychange; null to skip. */
   windowTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null
+  /**
+   * How long local changes and awareness are collected before they are sent
+   * as one UPDATE (Y.mergeUpdates) and one AWARENESS frame (default 300 ms).
+   * 0 sends each change at once.
+   */
+  coalesceMs?: number
   /** Start connecting immediately (default true). */
   connect?: boolean
 }
@@ -83,6 +89,9 @@ type CollabProviderEvents = {
 
 const OPEN = 1
 const DEFAULT_BACKOFF = { baseMs: 500, maxMs: 30_000 }
+const DEFAULT_COALESCE_MS = 300
+/** Frame bytes around an UPDATE payload: type u8 + message id u32. */
+const UPDATE_OVERHEAD = 1 + 4
 
 /**
  * Yjs provider for the collab-editor sync protocol (_docs/plan.md).
@@ -91,6 +100,13 @@ const DEFAULT_BACKOFF = { baseMs: 500, maxMs: 30_000 }
  * server lacks (offline edits) as one UPDATE -> live UPDATE/ACK/AWARENESS.
  * Any drop clears the per-connection state; the next SYNC_DONE diff covers
  * edits that were never acked.
+ *
+ * Live changes are coalesced (#181): the first local change starts a window
+ * (coalesceMs); everything changed in it goes out as one merged UPDATE, and
+ * the awareness changes as one AWARENESS frame with the latest state. The
+ * window is cut short when the buffer would pass the frame limit, when the
+ * page is hidden or goes away, before a COMPACT and before a deliberate
+ * disconnect. A drop discards the buffer; the next SYNC_DONE diff covers it.
  */
 export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   readonly doc: Y.Doc
@@ -103,6 +119,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private readonly random: () => number
   private readonly backoff: { baseMs: number; maxMs: number }
   private readonly windowTarget: CollabProviderOptions['windowTarget']
+  private readonly coalesceMs: number
 
   private ws: WebSocketLike | null = null
   private opened = false
@@ -125,6 +142,12 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private destroyed = false
   /** Our own awareness state as we last set it; restored if a remote update overwrites it. */
   private ownAwareness: Record<string, unknown> | null = null
+  /** Local changes of the current window, not sent yet. */
+  private buffered: Uint8Array[] = []
+  private bufferedBytes = 0
+  /** Awareness client ids changed in the current window; sent with their latest state. */
+  private awarenessChanged = new Set<number>()
+  private flushHandle: unknown = null
 
   constructor(options: CollabProviderOptions) {
     super()
@@ -139,6 +162,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.random = options.random ?? Math.random
     this.backoff = options.backoff ?? DEFAULT_BACKOFF
     this.windowTarget = options.windowTarget === undefined ? (typeof window === 'undefined' ? null : window) : options.windowTarget
+    this.coalesceMs = options.coalesceMs ?? DEFAULT_COALESCE_MS
     this.awareness = new Awareness(this.doc)
 
     this.doc.on('update', this.onDocUpdate)
@@ -148,6 +172,8 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     // pagehide, not beforeunload: a leave prompt can still be cancelled after beforeunload.
     this.windowTarget?.addEventListener('pagehide', this.onPageHide)
     this.windowTarget?.addEventListener('pageshow', this.onPageShow)
+    // Fired at the document; it bubbles to the window.
+    this.windowTarget?.addEventListener('visibilitychange', this.onVisibilityChange)
 
     if (options.connect !== false) this.connect()
   }
@@ -155,16 +181,16 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   // ---- public API ----
 
   get status(): SyncStatus {
-    if (this.synced && this.opened) return this.pending.size === 0 && !this.unsentLocal ? 'saved' : 'syncing'
+    if (this.synced && this.opened) return this.hasUnsavedChanges ? 'syncing' : 'saved'
     if (this.opened) return 'syncing'
     // Still on the very first attempt: say syncing rather than alarm people with "offline".
     if (this.wantConnection && !this.everOpened && this.attempt === 0 && this.stoppedReason === null) return 'syncing'
     return 'offline'
   }
 
-  /** True when some local change has not been acked by the server yet. */
+  /** True when some local change has not been acked by the server yet (buffered ones included). */
   get hasUnsavedChanges(): boolean {
-    return this.pending.size > 0 || this.unsentLocal
+    return this.pending.size > 0 || this.unsentLocal || this.buffered.length > 0
   }
 
   get stopReason(): StopReason | null {
@@ -212,6 +238,8 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   disconnect() {
     this.wantConnection = false
     this.cancelRetry()
+    // Deliberate: the socket still works, so send what the window holds first.
+    this.flushNow()
     this.sendOwnAwarenessRemoval()
     this.closeSocket()
     this.emitStatus()
@@ -227,6 +255,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.windowTarget?.removeEventListener('offline', this.onOffline)
     this.windowTarget?.removeEventListener('pagehide', this.onPageHide)
     this.windowTarget?.removeEventListener('pageshow', this.onPageShow)
+    this.windowTarget?.removeEventListener('visibilitychange', this.onVisibilityChange)
     this.awareness.destroy()
     super.destroy()
   }
@@ -355,6 +384,12 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     // Unacked updates may or may not have been committed; the next SYNC_DONE diff settles it.
     if (this.pending.size > 0) this.unsentLocal = true
     this.pending.clear()
+    // Buffered changes were never sent: the next SYNC_DONE diff carries them too.
+    if (this.buffered.length > 0) this.unsentLocal = true
+    this.buffered = []
+    this.bufferedBytes = 0
+    this.awarenessChanged.clear()
+    this.cancelFlush()
   }
 
   private failProtocol() {
@@ -470,6 +505,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     const seq = this.deferredCompactSeq
     if (seq === null || !this.synced || this.knownSeq < seq || this.readOnly) return
     this.deferredCompactSeq = null
+    // Buffered changes go first, as UPDATE frames, so the log stays in order.
+    this.flushNow()
+    if (!this.ws) return // stopped while flushing (change too large)
     const state = Y.encodeStateAsUpdate(this.doc)
     if (1 + 8 + state.byteLength > MAX_COMPACT_FRAME_BYTES) return // the server keeps the log; nothing is lost
     this.send({ type: MsgType.COMPACT, seq, update: state })
@@ -485,11 +523,87 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
       this.emitStatus()
       return
     }
-    this.sendUpdate(update)
+    if (this.coalesceMs <= 0) {
+      this.sendUpdate(update)
+      return
+    }
+    this.buffered.push(update)
+    this.bufferedBytes += update.byteLength
+    // Cut the window short rather than build a frame the server would refuse.
+    if (UPDATE_OVERHEAD + this.bufferedBytes > MAX_FRAME_BYTES) this.flushNow()
+    else this.scheduleFlush()
+    this.emitStatus()
+  }
+
+  private scheduleFlush() {
+    if (this.flushHandle !== null) return
+    this.flushHandle = this.timers.setTimeout(() => {
+      this.flushHandle = null
+      this.flushNow()
+    }, this.coalesceMs)
+  }
+
+  private cancelFlush() {
+    if (this.flushHandle !== null) {
+      this.timers.clearTimeout(this.flushHandle)
+      this.flushHandle = null
+    }
+  }
+
+  /** Sends what the current window holds: local changes first, then awareness. */
+  private flushNow() {
+    this.cancelFlush()
+    this.flushUpdates()
+    this.flushAwareness()
+  }
+
+  private flushUpdates() {
+    const parts = this.buffered
+    if (parts.length === 0) return
+    this.buffered = []
+    this.bufferedBytes = 0
+    if (this.readOnly) {
+      // Lost the right to edit inside the window: keep the changes locally, never call them saved.
+      this.unsentLocal = true
+      this.emitStatus()
+      return
+    }
+    // Greedy groups whose raw sizes fit one frame; a single oversized change stays alone.
+    let group: Uint8Array[] = []
+    let size = 0
+    for (const part of parts) {
+      if (group.length > 0 && UPDATE_OVERHEAD + size + part.byteLength > MAX_FRAME_BYTES) {
+        if (!this.sendMerged(group)) return
+        group = []
+        size = 0
+      }
+      group.push(part)
+      size += part.byteLength
+    }
+    this.sendMerged(group)
+  }
+
+  /** Sends changes as one merged UPDATE, split in halves if the merge does not fit. False once stopped. */
+  private sendMerged(group: Uint8Array[]): boolean {
+    if (!this.ws) {
+      this.unsentLocal = true
+      return false
+    }
+    if (group.length === 1) {
+      this.sendUpdate(group[0])
+      return this.ws !== null
+    }
+    const merged = Y.mergeUpdates(group)
+    if (UPDATE_OVERHEAD + merged.byteLength > MAX_FRAME_BYTES) {
+      const half = Math.ceil(group.length / 2)
+      return this.sendMerged(group.slice(0, half)) && this.sendMerged(group.slice(half))
+    }
+    this.sendUpdate(merged)
+    return this.ws !== null
   }
 
   private sendUpdate(update: Uint8Array) {
-    if (1 + 4 + update.byteLength > MAX_FRAME_BYTES) {
+    if (UPDATE_OVERHEAD + update.byteLength > MAX_FRAME_BYTES) {
       // The server would close with 1009. Keep the edit locally and stop until the person undoes it.
       this.unsentLocal = true
       this.stop('too-large')
@@ -522,12 +636,25 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     if (added.includes(me) || updated.includes(me)) this.ownAwareness = this.awareness.getLocalState()
     const changed = added.concat(updated, removed)
     if (changed.length === 0 || !this.opened) return
+    for (const id of changed) this.awarenessChanged.add(id)
+    if (this.coalesceMs <= 0) this.flushAwareness()
+    else this.scheduleFlush()
+  }
+
+  /** Sends the latest state of every client id changed in the window (last state wins). */
+  private flushAwareness() {
+    if (this.awarenessChanged.size === 0) return
+    const changed = [...this.awarenessChanged]
+    this.awarenessChanged.clear()
+    if (!this.opened) return
     this.send({ type: MsgType.AWARENESS, update: encodeAwarenessUpdate(this.awareness, changed) })
   }
 
+  /** Leaves the room's cursors at once: the socket is about to close or the page to go away. */
   private sendOwnAwarenessRemoval() {
     if (this.opened && this.awareness.getLocalState() !== null) {
       removeAwarenessStates(this.awareness, [this.doc.clientID], 'local')
+      this.flushAwareness()
     }
   }
 
@@ -547,7 +674,14 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   }
 
   private onPageHide = () => {
+    // The page may be closing: do not leave the window's edits to a timer that never fires.
+    this.flushNow()
     this.sendOwnAwarenessRemoval()
+  }
+
+  /** A hidden tab may be frozen or discarded without another event: send the window now. */
+  private onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') this.flushNow()
   }
 
   /** Back from the back/forward cache: show ourselves to the room again. */

@@ -94,6 +94,62 @@ Raise the cap for the window and lower it after: `terraform apply -var node_max_
 | `kubectl top` says Metrics API not available | `kubectl -n kube-system get pods -l app.kubernetes.io/name=metrics-server` and `aws eks describe-addon --cluster-name collab-editor-prod --addon-name metrics-server` |
 | The app restarted on its own after a deploy | Expected while it has one replica: the autoscaler moved it off a node it removed. #189 (2+ replicas and a PDB) ends this |
 
+## PgBouncer
+
+An in-cluster PgBouncer (`deploy/helm/pgbouncer`, #186) can sit between the app and RDS, so RDS sees a fixed number of connections however many app pods run: 40 for `collab-prod` (2 replicas x 20), 10 for `collab-dev` (1 replica). It is **off by default**; while it is off the only changes in the cluster are that the runtime Secret also holds `DATABASE_LISTEN_URL` (the direct URL) and the app's pod template carries the annotation `collab-editor/database-route: "direct"` (the first deploy rolls the pods anyway, for the new image tag).
+
+How it works:
+
+- One release named `pgbouncer` per app namespace, image `edoburu/pgbouncer` (Docker Hub) pinned by digest in `values.yaml`, scanned with Trivy by the PgBouncer workflow (accepted findings with reasons and an expiry of 2027-03-01, never a CRITICAL: `.github/quality/pgbouncer-trivy.rego`).
+- **Transaction pooling.** The app's pool (`DATABASE_URL`) goes through the Service `pgbouncer.<namespace>.svc.cluster.local:6432` in plain TCP (the pod network stays in the VPC's private subnets) with `default_query_exec_mode=cache_describe`. PgBouncer connects to RDS with TLS (`sslmode=require`, like the app did).
+- **Session connections stay direct.** `DATABASE_LISTEN_URL` is always the direct RDS URL. Whatever needs one server session (the `LISTEN` connection of #184, a session-level advisory lock, a plain `SET`, a temporary table) must use it, never `DATABASE_URL`. Today's locks are transaction-scoped (`pg_advisory_xact_lock` for the schema, `pg_try_advisory_xact_lock` for the trash purge) and work through PgBouncer. Count one direct connection per app pod on top of the pools.
+- **Password.** PgBouncer reads user, password, host and database from `DATABASE_LISTEN_URL` in the namespace's runtime Secret at pod start and writes its userlist into memory (`files/start.sh`). No password is in git, values, the ConfigMap or the logs. After a password change, re-run the deploy, then `kubectl -n <namespace> rollout restart deployment/pgbouncer`.
+- **A PgBouncer pod that stops** (a rollout, a node drain, an eviction) lets running transactions finish, but the app keeps its pooled connections to that pod until then, and pgx does not retry: the next query on each of them fails once (`FATAL: server shutting down`, SQLSTATE 08P01), so up to app pods x `DB_MAX_CONNS` requests or sync writes fail per stopped PgBouncer pod (`db.maxConns` is 10 today). New connections go to the other replica within a second. Restart or upgrade PgBouncer at a quiet time; a retry in the app is #234.
+- **Budget.** RDS `max_connections` on `db.t4g.micro` is about 80-110 (check: `SHOW max_connections`). 40 + 10 + one `LISTEN` per app pod (up to 10 + 2) + admin stays below it. Change `serverConnections` in `values-<env>.yaml`, a multiple of `replicaCount`.
+
+### Switch it on (owner step)
+
+1. Try dev first: set `enabled: true` in `deploy/helm/pgbouncer/values-dev.yaml` and merge. The Deploy workflow's `scripts/deploy-eks.sh` then applies the runtime Secret with the direct URL, installs PgBouncer and waits for it, points `DATABASE_URL` at it and rolls the app (the pod annotation `collab-editor/database-route` changes to `pgbouncer`). The log line `deploy: database route pgbouncer` confirms it.
+2. Check it (commands below): `SHOW POOLS` lists the app's database; the app's `/healthz` is green; the smoke test passes.
+3. Practise the rollback once on dev (below), then switch it on again.
+4. Do the same with `values-prod.yaml` for `collab-prod`.
+
+### Check it
+
+```sh
+ns=collab-prod   # or collab-dev
+# Pools and clients. The password comes from the pod's own environment and is never printed.
+kubectl -n $ns exec deploy/pgbouncer -- sh -c \
+  'a="${PGBOUNCER_UPSTREAM_URL#*://}"; a="${a%%@*}"; PGPASSWORD="${a#*:}" psql -h 127.0.0.1 -p 6432 -U "${a%%:*}" pgbouncer -c "SHOW POOLS" -c "SHOW STATS"'
+# Server connections per database on RDS (through PgBouncer, one transaction).
+kubectl -n $ns exec deploy/pgbouncer -- sh -c \
+  'a="${PGBOUNCER_UPSTREAM_URL#*://}"; d="${a#*/}"; a="${a%%@*}"; PGPASSWORD="${a#*:}" psql -h 127.0.0.1 -p 6432 -U "${a%%:*}" -d "${d%%\?*}" -c "SELECT datname, count(*) FROM pg_stat_activity WHERE datname IS NOT NULL GROUP BY 1"'
+```
+
+`sv_active + sv_idle` per pod stays at or below its pool (20 prod, 10 dev); `cl_waiting` above 0 for long means the pool is too small for the load.
+
+### Roll back to direct RDS
+
+- **Automatically, when the switch-on fails:** if the app's rollout fails after `DATABASE_URL` was pointed at PgBouncer (for example PgBouncer listens but cannot log in to RDS: its probes only check the port, #232), `deploy-eks.sh` puts the direct URL back, restarts the app and fails the deploy. PgBouncer stays installed; fix it, then deploy again.
+- **With a deploy:** set `enabled: false` in `values-<env>.yaml` and deploy (merge, or re-run the Deploy workflow). `deploy-eks.sh` puts the direct URL back into `DATABASE_URL`, rolls the app, and then uninstalls the `pgbouncer` release.
+- **Right now, without a deploy** (PgBouncer is broken): copy the direct URL over the pooled one and restart the app. Nothing is printed:
+
+  ```sh
+  kubectl -n $ns get secret collab-editor-runtime -o json \
+    | jq '.data.DATABASE_URL = .data.DATABASE_LISTEN_URL
+          | del(.metadata.annotations, .metadata.managedFields, .metadata.resourceVersion,
+                .metadata.uid, .metadata.creationTimestamp)' \
+    | kubectl apply -f - >/dev/null
+  kubectl -n $ns rollout restart deployment/collab-editor
+  kubectl -n $ns rollout status deployment/collab-editor
+  ```
+
+  Then set `enabled: false` in git too, or the next deploy switches PgBouncer back on.
+
+### Local test
+
+`make test-pgbouncer` (or `scripts/pgbouncer-test.sh`) runs the backend suite through the pinned image in transaction mode in front of a local PostgreSQL, checks the chart, the runtime Secret builder, the Trivy policy and `deploy-eks.sh`'s fallback to direct RDS after a failed app rollout (stubbed tools), and checks that `LISTEN` on the direct URL receives a `NOTIFY` sent through PgBouncer. The PgBouncer workflow runs the same in CI with a SCRAM password.
+
 ## Troubleshooting
 
 | Symptom | Look at |
@@ -103,7 +159,11 @@ Raise the cap for the window and lower it after: `terraform apply -var node_max_
 | Trivy fails the build | A fixable HIGH or CRITICAL finding: update the base image or the dependency |
 | `DATABASE_URL does not point to collab_dev` | The SSM parameter `/collab-editor/dev/runtime` is wrong; it comes from Terraform. Dev was not deployed |
 | Dev only: `password authentication failed` | Run `scripts/setup-dev-db.sh` again; the password in SSM changed |
-| Pod runs but is not ready | `/healthz` pings the database: `kubectl -n collab-prod logs deploy/collab-editor`, then the RDS status |
+| Pod runs but is not ready | `/healthz` pings the database: `kubectl -n collab-prod logs deploy/collab-editor`, then the RDS status. With PgBouncer on, also `kubectl -n collab-prod logs deploy/pgbouncer` and `SHOW POOLS` (section PgBouncer) |
+| `pgbouncer start: ...` in the PgBouncer log | `DATABASE_LISTEN_URL` is missing from the runtime Secret or malformed; the message names the part, never the value. Re-run the deploy |
+| PgBouncer log: `server login failed` | The database password changed: re-run the deploy, then `kubectl rollout restart deployment/pgbouncer` |
+| `no more connections allowed (max_client_conn)` or clients waiting | More app pods x `DB_MAX_CONNS` than `maxClientConn`, or a pool too small: `SHOW POOLS`, then `serverConnections` / `maxClientConn` in `deploy/helm/pgbouncer/values*.yaml` |
+| `prepared statement ... does not exist` or `... already in use` | The pooled `DATABASE_URL` lost `default_query_exec_mode=cache_describe` (written by `scripts/runtime-secret.sh`) |
 | Pod restarts | `kubectl -n collab-prod describe pod`: `OOMKilled` means the memory limit in `values.yaml` |
 | 502 or 503 from the address | Traefik (`kubectl -n traefik get pods`), then the ALB target health |
 | 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml`. Login limits: `backend/ratelimit.go` |
