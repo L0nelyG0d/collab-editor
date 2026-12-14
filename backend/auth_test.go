@@ -78,7 +78,7 @@ func TestRegisterValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env.clock.Advance(limitWindow) // stay clear of the register rate limit
+			env.expireRateLimits() // stay clear of the register rate limit
 			r := env.client().do("POST", "/api/register", tt.body, tt.hdr...)
 			if r.Code != tt.wantCode || r.Body["error"] == nil {
 				t.Fatalf("register = %d %s, want %d with error", r.Code, r.Raw, tt.wantCode)
@@ -181,7 +181,7 @@ func TestLoginRateLimit(t *testing.T) {
 		t.Fatalf("Retry-After = %q", r.Header.Get("Retry-After"))
 	}
 
-	env.clock.Advance(limitWindow)
+	env.expireRateLimits()
 	if r := env.client().do("POST", "/api/login", right); r.Code != 200 {
 		t.Fatalf("login after the window = %d %s, want 200", r.Code, r.Raw)
 	}
@@ -226,7 +226,7 @@ func TestRegisterRateLimit(t *testing.T) {
 	if r := env.client().do("POST", "/api/register", body); r.Code != http.StatusTooManyRequests || r.Header.Get("Retry-After") == "" {
 		t.Fatalf("register over the limit = %d %s, want 429 with Retry-After", r.Code, r.Raw)
 	}
-	env.clock.Advance(limitWindow)
+	env.expireRateLimits()
 	if r := env.client().do("POST", "/api/register", body); r.Code != http.StatusCreated {
 		t.Fatalf("register after the window = %d %s, want 201", r.Code, r.Raw)
 	}

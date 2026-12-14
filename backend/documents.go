@@ -449,7 +449,7 @@ func purgeOnce(ctx context.Context, db *pgxpool.Pool) (ran bool, deleted int64, 
 	// would lock expired rows in heap order, so the two could deadlock. A row
 	// an attempt holds is left for the next hour.
 	if _, err := tx.Exec(ctx, `DELETE FROM rate_limits WHERE key IN (
-		SELECT key FROM rate_limits WHERE reset_at <= now() FOR UPDATE SKIP LOCKED)`); err != nil {
+		SELECT key FROM rate_limits WHERE reset_at <= statement_timestamp() FOR UPDATE SKIP LOCKED)`); err != nil {
 		return false, 0, err
 	}
 	return true, deleted, tx.Commit(ctx)
