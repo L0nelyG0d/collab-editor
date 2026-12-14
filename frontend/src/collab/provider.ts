@@ -225,7 +225,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
 
   /** Reconnect now, forgetting backoff and any stop reason (except 'incompatible'). */
   reconnect() {
-    if (this.leaving || this.stoppedReason === 'incompatible') return
+    if (this.destroyed || this.leaving || this.stoppedReason === 'incompatible') return
     this.attempt = 0
     this.closeSocket()
     this.connect()
@@ -261,6 +261,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.leaving = true
     this.wantConnection = false
     this.cancelRetry()
+    this.doc.off('update', this.onDocUpdate)
     this.flushNow()
     this.leavePromise = new Promise((resolve) => {
       const timeout = this.timers.setTimeout(() => {
@@ -453,6 +454,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   // ---- incoming ----
 
   private handleMessage(msg: ServerMessage) {
+    if (this.leaving && msg.type !== MsgType.ACK) return
     switch (msg.type) {
       case MsgType.STATE:
         if (this.synced) return this.failProtocol()
@@ -547,7 +549,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
    */
   private maybeCompact() {
     const seq = this.deferredCompactSeq
-    if (seq === null || !this.synced || this.knownSeq < seq || this.readOnly) return
+    if (seq === null || this.leaving || !this.synced || this.knownSeq < seq || this.readOnly) return
     this.deferredCompactSeq = null
     // Buffered changes go first, as UPDATE frames, so the log stays in order.
     this.flushNow()
@@ -668,6 +670,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
   ) => {
+    if (this.leaving) return
     const me = this.doc.clientID
     if (origin === this) {
       // A remote update must never replace our own entry (y-protocols applies
@@ -698,6 +701,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private sendOwnAwarenessRemoval() {
     if (this.opened && this.awareness.getLocalState() !== null) {
       removeAwarenessStates(this.awareness, [this.doc.clientID], 'local')
+      if (this.leaving) this.awarenessChanged.add(this.doc.clientID)
       this.flushAwareness()
     }
   }

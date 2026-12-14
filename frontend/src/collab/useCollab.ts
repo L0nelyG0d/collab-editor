@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
+import { fromBase64, toBase64 } from '../lib/base64'
 import { offlineProfile } from '../lib/offlineProfile'
+import { cancelDrains, registerDrain } from './drainingSessions'
 import { isAwarenessUser } from './inks'
 import type { LocalDocStore } from './localStore'
 import { CollabProvider, documentSocketUrl, type StopReason, type SyncStatus, type WebSocketFactory } from './provider'
@@ -11,9 +13,19 @@ export interface CollabSession {
   provider: CollabProvider
 }
 
-// A leave can finish after another editor for the same document has opened in
-// this tab. The departing session must then leave the shared mark to that editor.
-const noteOwners = new Map<string, symbol>()
+/** State vectors alone do not cover deletions; compare both halves of a Yjs snapshot. */
+function coversRevision(saved: Y.Snapshot, proof: string): boolean {
+  try {
+    const edited = Y.decodeSnapshot(fromBase64(proof))
+    for (const [client, clock] of edited.sv) {
+      if ((saved.sv.get(client) ?? 0) < clock) return false
+    }
+    return Y.equalDeleteSets(saved.ds, Y.mergeDeleteSets([saved.ds, edited.ds]))
+  } catch {
+    // An unreadable mark cannot prove the corresponding edit was saved.
+    return false
+  }
+}
 
 interface LocalCopy {
   /** The device's stored copy has been applied (or there was none). */
@@ -58,46 +70,39 @@ export function useCollabSession(
     //   never load when IndexedDB fails), only a note this session set is
     //   cleared, and only when there was none at the start: the device then
     //   held no edits the server lacks (#96).
-    const noteKey = `${userId}:${docId}`
-    const noteOwner = Symbol()
-    noteOwners.set(noteKey, noteOwner)
-    const ownsNote = () => noteOwners.get(noteKey) === noteOwner
     const notedAtStart = offlineProfile.isUnsynced(userId, docId)
+    const legacyAtStart = offlineProfile.legacyUnsynced(userId, docId)
     let loaded = false
     let offered = false
-    let noted: boolean | null = null
-    let mayClearOnLeave = false
-    const mayClear = () => provider.isSynced && offered && (loaded || (!notedAtStart && noted === true))
-    // The note is one key per user and document, shared by every tab, so
-    // another tab that has synced may clear it while this one still holds
-    // unacked edits (#88). Each edit here, and each change of the key by
-    // another tab, therefore writes the note again if it is gone while this
-    // tab has unacked edits.
-    const noteUnsynced = (reassert = false) => {
+    let revision: string | null = null
+    let cancelLeave: (() => void) | null = null
+    const mayClear = () => provider.isSynced && offered && (loaded || (!notedAtStart && revision !== null))
+    const acknowledge = (legacy: string | null, saved = Y.snapshot(doc)) => {
+      offlineProfile.acknowledgeUnsynced(userId, docId, (proof, key) =>
+        (loaded || key === revision) && coversRevision(saved, proof), legacy,
+      )
+      revision = null
+    }
+    const noteUnsynced = (edited = false) => {
       if (provider.isReadOnly) offered = false
-      const unsynced = provider.hasUnsavedChanges
-      if (reassert && unsynced && noted === true && !offlineProfile.isUnsynced(userId, docId)) {
-        offlineProfile.setUnsynced(userId, docId, true)
-        return
+      if (provider.hasUnsavedChanges) {
+        if (edited || revision === null) {
+          revision = offlineProfile.recordUnsynced(userId, docId, toBase64(Y.encodeSnapshot(Y.snapshot(doc))), revision)
+        }
+      } else if (mayClear()) {
+        acknowledge(loaded ? legacyAtStart : null)
       }
-      if (unsynced === noted || (!unsynced && !mayClear())) return
-      noted = unsynced
-      offlineProfile.setUnsynced(userId, docId, unsynced)
     }
     const onStatus = () => noteUnsynced()
-    const onLocalEdit = () => {
-      if (alive) noteUnsynced(true)
+    const onLocalEdit = (_update: Uint8Array, origin: unknown) => {
+      if (origin !== provider) noteUnsynced(true)
     }
     const onStorage = (e: StorageEvent) => {
-      // A whole clear (e.key null) is a log out elsewhere: leave it alone.
-      if (e.key === null) {
-        mayClearOnLeave = false
-      } else if (offlineProfile.isUnsyncedKey(e.key, userId, docId)) {
-        if (alive) noteUnsynced(true)
-        else if (e.newValue !== null) mayClearOnLeave = false
-        else if (ownsNote() && noted === true && provider.hasUnsavedChanges && !offlineProfile.isUnsynced(userId, docId)) {
-          offlineProfile.setUnsynced(userId, docId, true)
-        }
+      if (e.key === null || (offlineProfile.isProfileKey(e.key) && e.newValue === null)) {
+        cancelLeave?.()
+      } else if (alive && offlineProfile.isUnsyncedKey(e.key, userId, docId) && e.newValue === null &&
+        provider.hasUnsavedChanges) {
+        offlineProfile.reassertUnsynced(userId, docId)
       }
     }
     const onSynced = () => {
@@ -125,26 +130,35 @@ export function useCollabSession(
     const teardown = (discard: boolean) => {
       if (!alive) return
       alive = false
-      mayClearOnLeave = !provider.isReadOnly && mayClear()
+      const leavingState = !provider.isReadOnly && mayClear() ? Y.snapshot(doc) : null
       provider.off('status', onStatus)
       provider.off('synced', onSynced)
       doc.off('update', onLocalEdit)
+      // Once the editor leaves, neither remote frames nor a late local load
+      // should be able to refill a copy that logout or discard is deleting.
+      copy.destroy()
       setSession(null)
       setLocal({ ready: false, hasContent: false })
 
+      let unregister = () => {}
+      let finished = false
       const finish = (saved: boolean) => {
+        if (finished) return
+        finished = true
+        unregister()
         window.removeEventListener('storage', onStorage)
-        if (ownsNote()) {
-          noteOwners.delete(noteKey)
-          if (saved && mayClearOnLeave) offlineProfile.setUnsynced(userId, docId, false)
-        }
-        copy.destroy()
+        if (saved && leavingState) acknowledge(null, leavingState)
         doc.destroy()
       }
-      if (discard) {
+      const cancel = () => {
         provider.destroy()
         finish(false)
+      }
+      if (discard) {
+        cancel()
       } else {
+        cancelLeave = cancel
+        unregister = registerDrain(userId, docId, cancel)
         void provider.leave().then(finish)
       }
     }
@@ -160,6 +174,7 @@ export function useCollabSession(
    */
   const discardLocal = useCallback(async () => {
     if (!docId) return
+    cancelDrains(userId, docId)
     teardownRef.current?.()
     await localStore.clear(userId, docId).catch(() => undefined)
     offlineProfile.setUnsynced(userId, docId, false)

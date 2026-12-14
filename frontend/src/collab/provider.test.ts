@@ -92,6 +92,7 @@ it('accepts only ACKs during a leave drain', async () => {
   const { provider, doc, sockets } = setup()
   const ws = sockets.last
   sync(ws)
+  ws.receive({ type: MsgType.COMPACT_REQUEST, seq: 1 })
   doc.getText('t').insert(0, 'local')
   const leaving = provider.leave()
   const sent = updates(ws)[0]
@@ -106,6 +107,7 @@ it('accepts only ACKs during a leave drain', async () => {
   expect(ws.closedByClient).toBeNull()
   ws.receive({ type: MsgType.ACK, messageId: sent.messageId, seq: 1 })
   await expect(leaving).resolves.toBe(true)
+  expect(compacts(ws)).toHaveLength(0)
   remote.doc.destroy()
 })
 

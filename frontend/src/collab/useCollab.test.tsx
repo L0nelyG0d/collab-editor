@@ -110,15 +110,15 @@ describe('useCollabSession: the unsynced mark', () => {
     expect(provider.isSynced).toBe(true)
 
     act(() => doc.getText('t').insert(0, 'before leaving'))
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
     expect(server.log).toHaveLength(0)
-    return { server, socket, store, unmount }
+    return { doc, server, socket, store, unmount }
   }
 
   it('clears an unsynced mark after an edit flushed on leave is acknowledged (#227)', async () => {
     const { server, unmount } = await editInsideWindow()
     unmount()
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
     server.flush()
 
     await waitFor(() => expect(localStorage.getItem(mark)).toBeNull())
@@ -136,7 +136,7 @@ describe('useCollabSession: the unsynced mark', () => {
     server.flush()
 
     expect(server.log).toHaveLength(0)
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
     const savedCopy = new Y.Doc()
     const handle = store.open(USER, DOC, savedCopy)
     await handle.whenLoaded
@@ -162,7 +162,7 @@ describe('useCollabSession: the unsynced mark', () => {
     const stored = server.storedDoc()
     expect(stored.getText('t').toString()).toBe('before leaving')
     stored.destroy()
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
     newer.unmount()
   })
 
@@ -213,6 +213,20 @@ describe('useCollabSession: the unsynced mark', () => {
     reopened.unmount()
   })
 
+  it('detaches the local copy as soon as leave starts', async () => {
+    const { doc, server, store, unmount } = await editInsideWindow()
+    unmount()
+    const storedUpdates = [...store.data.get(`${USER}:${DOC}`)!]
+    // Simulate a leftover editor callback while the socket still waits for its ACK.
+    doc.getText('t').insert(0, 'late update')
+    expect(store.data.get(`${USER}:${DOC}`)).toEqual(storedUpdates)
+    await act(async () => server.flush())
+
+    const stored = server.storedDoc()
+    expect(stored.getText('t').toString()).toBe('before leaving')
+    stored.destroy()
+  })
+
   it('keeps the mark of offline edits loaded while read-only until a sync sends them, also when the role becomes editor without a reconnect (#95)', async () => {
     localStorage.clear()
     // The device holds an offline edit the server lacks, and remembers that.
@@ -257,7 +271,7 @@ describe('useCollabSession: the unsynced mark', () => {
     await waitFor(() => expect(result.current.local.ready).toBe(true))
     const { doc, provider } = result.current.session!
     expect(doc.getText('t').toString()).toBe('Offline only')
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
 
     // The role becomes editor on the same connection: the stored edit is
     // still unsent, so an acked new edit must not clear the mark.
@@ -267,7 +281,7 @@ describe('useCollabSession: the unsynced mark', () => {
     await waitFor(() => expect(serverText()).toContain('New. '))
     await waitFor(() => expect(provider.hasUnsavedChanges).toBe(false))
     expect(serverText()).not.toContain('Offline only')
-    expect(localStorage.getItem(mark)).toBe('1')
+    expect(localStorage.getItem(mark)).not.toBeNull()
 
     // The next sync as an editor sends it; only then is the mark cleared.
     act(() => provider.reconnect())
