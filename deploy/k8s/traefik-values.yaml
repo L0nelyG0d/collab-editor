@@ -22,8 +22,10 @@
 # capacity" has the full count): the second replica is the 9th of 11 pods,
 # and the node's requests grow from about 575m / 556Mi to about 725m /
 # 1004Mi of about 1.9 vCPU / 1.4 GiB allocatable. The rollout below replaces
-# one pod at a time without a surge pod, so a Traefik rollout never needs a
-# 12th slot. Topology spread is ScheduleAnyway: both replicas may share the
+# one pod at a time without a surge pod, but the old pod keeps its slot while
+# it drains (up to 35 s), so a Traefik rollout during the rollouts of both
+# apps needs a 12th slot: upgrade Traefik only when no app rolls
+# (_docs/deploy.md, section Traefik). Topology spread is ScheduleAnyway: both replicas may share the
 # one node today and spread once #188 adds nodes.
 deployment:
   replicas: 2
