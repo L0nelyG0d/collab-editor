@@ -15,7 +15,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 |---|---|---|---|---|---|
 | P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | blocked: an SCP denies ACM's KMS use | `issue-11-domain` |
+| P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | in progress: certificate issued, HTTPS listener left | `issue-11-domain` |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
@@ -45,8 +45,9 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Effect:** passwords and session cookies travel unencrypted.
 - **Done:** `collabeditor.com` registered at Porkbun (2026-12-14). Terraform manages its Route 53 zone (`dns.auto.tfvars`, `_docs/deploy.md`, "Domain and HTTPS").
 - **Done (2026-12-14):** zone applied and delegated from Porkbun; the A record `collabeditor.com` → ALB exists, so the domain serves the app over plain HTTP.
-- **Blocked (2026-12-14):** ACM `RequestCertificate` is denied: an Organizations SCP from the management account explicitly denies `kms:Encrypt`, which ACM needs on the `aws/acm` key (`iam simulate-principal-policy`: `explicitDeny`, `AllowedByOrganizations: False`). The member account's AdministratorAccess cannot override it. The partial apply had already switched the HTTP listener to redirect, so prod was down for about 3 minutes until the listener was set back to forward. **Do not apply with `domain_name` set** until a certificate can be issued: it would switch HTTP to redirect again.
-- **Left:** the management account's owner allows `kms:Encrypt` when `kms:ViaService` is `acm.ap-southeast-2.amazonaws.com` (or the team picks another TLS path); then apply the certificate and HTTPS, and merge `issue-11-domain` (`appEnv: production`, `PROD_URL`).
+- **Correction (2026-12-14):** the SCP is a region restriction, not a KMS ban: simulated with `aws:RequestedRegion=ap-southeast-2`, `kms:Encrypt` and `CreateListener` are allowed. What fails is calls from the CLI credentials of `aws login` (profile `collab`) that make AWS act on our behalf with KMS: ACM `RequestCertificate` and ELB `CreateListener` with a certificate both fail with AccessDenied "An unknown error occurred", while the same role in the console succeeds. The first apply had switched the HTTP listener to redirect before the certificate failed, so prod was down for about 3 minutes until it was set back to forward.
+- **Done (2026-12-14):** the certificate was requested in the console and imported into Terraform (`aws_acm_certificate.app[0]`); Terraform created the validation record and the certificate is ISSUED.
+- **Left:** the HTTPS listener (console, then `terraform import`); only after HTTPS answers, apply the HTTP redirect; merge `issue-11-domain` (`appEnv: production`, `PROD_URL`). **Do not apply `aws_lb_listener.http` with `domain_name` set before the HTTPS listener exists.**
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch
