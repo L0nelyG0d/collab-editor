@@ -69,9 +69,9 @@ type hub struct {
 	// (tests use it to hold a frame).
 	onWrite func(frame []byte)
 
-	// joinGrace and joinMinRate (bytes per second) set the deadline of a
-	// join's opening state: joinGrace plus its size at joinMinRate
-	// (syncjoin.go; tests shorten them).
+	// joinGrace is how long a join keeps its slot while other joins wait;
+	// joinMinRate (bytes per second) sets how long one write of the
+	// opening state may take (syncjoin.go; tests change them).
 	joinGrace   time.Duration
 	joinMinRate int64
 
@@ -311,14 +311,13 @@ func (rm *room) join(c *syncConn) {
 	defer cancel()
 	js := &joinStream{hub: rm.hub, gate: rm.hub.joins, docID: rm.id}
 	var snapshotLen *int64
-	var logBytes int64
 	var role *string
 	var memberRole string
-	err := rm.hub.db.QueryRow(ctx, `SELECT d.snapshot_seq, octet_length(d.snapshot), d.last_seq, d.log_bytes, `+roleSQL("$2")+`,
+	err := rm.hub.db.QueryRow(ctx, `SELECT d.snapshot_seq, octet_length(d.snapshot), d.last_seq, `+roleSQL("$2")+`,
 			COALESCE(m.role, '')
 		FROM documents d LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $2
 		WHERE d.id = $1::uuid AND d.trashed_at IS NULL`, rm.id, c.userID).
-		Scan(&js.snapshotSeq, &snapshotLen, &js.lastSeq, &logBytes, &role, &memberRole)
+		Scan(&js.snapshotSeq, &snapshotLen, &js.lastSeq, &role, &memberRole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		rm.gone = true
@@ -337,7 +336,6 @@ func (rm *room) join(c *syncConn) {
 	if snapshotLen != nil {
 		js.snapshotLen = *snapshotLen
 	}
-	js.deadline = rm.hub.joinDeadline(max(js.snapshotLen, 0) + logBytes)
 	if len(rm.conns) > 0 && js.lastSeq != rm.seq {
 		rm.resync() // the others miss rows that c is about to be sent
 	}
@@ -618,11 +616,17 @@ type syncConn struct {
 	ticket *joinTicket
 	// join is the opening state the writer still has to stream.
 	join *joinStream
+	// stop ends when the connection begins to close (closeWith), is
+	// dropped, or its writer ends; a join waiting at the gate stops then.
+	stop       context.Context
+	cancelStop context.CancelFunc
 }
 
 func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syncConn {
+	stop, cancelStop := context.WithCancel(context.Background())
 	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer,
-		maxQueued: defaultSyncLimits.MaxQueued, wake: make(chan struct{}, 1), log: slog.Default()}
+		maxQueued: defaultSyncLimits.MaxQueued, wake: make(chan struct{}, 1), log: slog.Default(),
+		stop: stop, cancelStop: cancelStop}
 }
 
 // setTicket records the join's admission. The writer releases it, or
@@ -660,6 +664,7 @@ func (c *syncConn) send(frame []byte) {
 	}
 	if c.queued+len(frame) > c.maxQueued {
 		c.dead = true
+		c.cancelStop()
 		c.ws.CloseNow() //nolint:errcheck // dropping a stuck client
 		return
 	}
@@ -676,6 +681,7 @@ func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
 	if c.closing == nil {
 		c.closing = &closeInfo{code, reason}
 	}
+	c.cancelStop()
 	c.signal()
 }
 
@@ -684,6 +690,7 @@ func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
 // end of the connection.
 func (c *syncConn) writeLoop() {
 	defer c.releaseTicket()
+	defer c.cancelStop()
 	for range c.wake {
 		if js := c.takeJoin(); js != nil && !c.finishJoin(js) {
 			return

@@ -17,23 +17,30 @@ import (
 // the room goroutine (#226). A join holds at most joinShare bytes of the
 // join budget, and that much memory, however large the document, so a
 // join that reads slowly holds only its share and never the whole budget
-// (#225). Its slot it holds until SYNC_DONE is written, at most until its
-// deadline: joinGrace plus its size at joinMinRate; a client slower than
-// that is dropped (#225).
+// (#225). Its slot it holds until SYNC_DONE is written. A join that has
+// held its slot for joinGrace and sees another join wait for a slot gives
+// its slot up at its next frame or piece and queues again behind it
+// (#237), so a slow join delays the others by about joinGrace, however
+// large its document; while no join waits it keeps its slot, so a slow
+// client on an idle pod still opens its document (#238). Only a single
+// write that is too slow drops the client (writeTimeout).
 
 const (
-	// joinGrace is the deadline of an empty document's state, as long as
-	// one write may take (syncWriteTimeout).
+	// joinGrace is how long a join keeps its slot while other joins wait
+	// for one: as long as one write may take (syncWriteTimeout).
 	joinGrace = syncWriteTimeout
-	// joinMinRate, 128 KiB/s (about 1 Mbit/s), is the slowest a client may
-	// read its opening state: a 1 MiB document must open within 18 s, an
-	// 8 MiB one within 74 s.
+	// joinMinRate, 128 KiB/s (about 1 Mbit/s): one write of n bytes of the
+	// opening state may take syncWriteTimeout plus n at this rate. Large
+	// values are written in 64 KiB fragments (joinFragment), so a client
+	// that reads a snapshot at 16 KiB/s still opens it; a log row up to a
+	// piece is one frame and needs about n / 12 s.
 	joinMinRate = 128 << 10
 )
 
-// joinDeadline is when a join of size bytes, starting now, must be done.
-func (h *hub) joinDeadline(size int64) time.Time {
-	return time.Now().Add(h.joinGrace + time.Duration(float64(size)/float64(h.joinMinRate)*float64(time.Second)))
+// writeTimeout is how long one write of n bytes of the opening state may
+// take.
+func (h *hub) writeTimeout(n int64) time.Duration {
+	return syncWriteTimeout + time.Duration(float64(n)/float64(h.joinMinRate)*float64(time.Second))
 }
 
 // joinPiece is the most opening-state bytes a join reads from the database
@@ -41,6 +48,12 @@ func (h *hub) joinDeadline(size int64) time.Time {
 // sent as fragments of one WebSocket message. It is just under 256 KiB, so
 // pgx reads it into a 256 KiB buffer (its buffers are powers of two).
 const joinPiece = 256<<10 - 1<<10
+
+// joinFragment is the most bytes of a piece written as one WebSocket
+// frame: a ping waits behind at most one fragment, so a slow reader still
+// answers it in time (syncPingInterval), and each fragment has its own
+// write timeout.
+const joinFragment = 64 << 10
 
 // joinShare is what a join reserves from the join budget while it holds a
 // piece: the piece, the 9-byte headers of a batch's frames, and the
@@ -57,9 +70,11 @@ type joinStream struct {
 	snapshotSeq int64
 	snapshotLen int64
 	lastSeq     int64
-	// deadline: the join is dropped when its SYNC_DONE is not written by
-	// then.
-	deadline time.Time
+	// stop ends when the connection begins to close or the hub shuts down.
+	stop context.Context
+	// leaseEnd: from then on the join gives its slot to a join that waits
+	// for one (yieldSlot).
+	leaseEnd time.Time
 }
 
 // errMoved: rows the join still had to send were compacted into a newer
@@ -73,7 +88,8 @@ var errJoinStopped = errors.New("join stopped")
 // socket failed; the connection is dropped without a close handshake.
 var errJoinAbort = errors.New("join aborted")
 
-// errJoinTooSlow: the join passed its deadline; the client is dropped.
+// errJoinTooSlow: one write of the state took too long; the client is
+// dropped.
 var errJoinTooSlow = fmt.Errorf("%w: too slow", errJoinAbort)
 
 // joinCloseError ends the join by closing the connection with code.
@@ -110,6 +126,7 @@ const (
 func (c *syncConn) startJoin(js *joinStream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	js.stop = c.stop
 	c.join = js
 	c.signal()
 }
@@ -132,12 +149,13 @@ func (c *syncConn) stopping() bool {
 // goroutine only.
 func (c *syncConn) streamJoin(js *joinStream) error {
 	cursor, snap := js.snapshotSeq, js.snapshotLen
+	js.leaseEnd = time.Now().Add(js.hub.joinGrace)
 	for {
 		if c.stopping() {
 			return errJoinStopped
 		}
-		if !time.Now().Before(js.deadline) {
-			return errJoinTooSlow
+		if err := c.yieldSlot(js); err != nil {
+			return err
 		}
 		var err error
 		switch {
@@ -158,38 +176,64 @@ func (c *syncConn) streamJoin(js *joinStream) error {
 	}
 }
 
+// waitContext is for waiting at the gate: it ends when the connection
+// begins to close or the hub shuts down.
+func (js *joinStream) waitContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(js.hub.ctx)
+	if js.stop != nil {
+		stop := context.AfterFunc(js.stop, cancel)
+		return ctx, func() { stop(); cancel() }
+	}
+	return ctx, cancel
+}
+
+// mustYield: the join has held its slot for its lease and another join
+// waits for a slot, or for one of this user's.
+func (js *joinStream) mustYield(user int64) bool {
+	return !time.Now().Before(js.leaseEnd) && js.gate.contended(user)
+}
+
+// yieldSlot gives the join's slot to a waiting join once its lease is over
+// (mustYield), then waits for a slot again, behind the joins already
+// waiting, and starts a new lease. Writer goroutine only, holding no share
+// of the budget. A shutdown meanwhile closes the connection with 1001.
+func (c *syncConn) yieldSlot(js *joinStream) error {
+	if !js.mustYield(c.userID) {
+		return nil
+	}
+	c.releaseTicket()
+	ctx, cancel := js.waitContext()
+	defer cancel()
+	t, err := js.gate.admit(ctx, c.userID)
+	if err != nil {
+		if js.hub.ctx.Err() != nil {
+			c.closeWith(websocket.StatusGoingAway, "server shutting down")
+		}
+		return errJoinStopped
+	}
+	c.setTicket(t)
+	js.leaseEnd = time.Now().Add(js.hub.joinGrace)
+	return nil
+}
+
 // reserve takes one share of the join budget; it waits while the budget is
-// taken by other joins' pieces.
+// taken by other joins' pieces, each written within its write timeout.
 func (js *joinStream) reserve() error {
-	ctx, cancel := context.WithDeadline(js.hub.ctx, js.deadline)
+	ctx, cancel := js.waitContext()
 	defer cancel()
 	if err := js.gate.bytes.Acquire(ctx, joinShare); err != nil {
-		if js.hub.ctx.Err() != nil {
-			return errJoinStopped // shutting down
-		}
-		return errJoinTooSlow
+		return errJoinStopped // closing or shutting down
 	}
 	return nil
 }
 
-// writeError is the error of a failed write: errJoinTooSlow when the
-// deadline has passed.
-func (js *joinStream) writeError() error {
-	if !time.Now().Before(js.deadline) {
+// joinWriteError is the error of a write under ctx: errJoinTooSlow when ctx
+// ended (the write timed out).
+func joinWriteError(ctx context.Context) error {
+	if ctx.Err() != nil {
 		return errJoinTooSlow
 	}
 	return errJoinAbort
-}
-
-// writeContext bounds a write of n bytes: the time one write may take
-// (syncWriteTimeout) plus n at the minimum rate, and the join's deadline.
-func (js *joinStream) writeContext(n int64) (context.Context, context.CancelFunc) {
-	d := syncWriteTimeout + time.Duration(float64(n)/float64(js.hub.joinMinRate)*float64(time.Second))
-	at := time.Now().Add(d)
-	if js.deadline.Before(at) {
-		at = js.deadline
-	}
-	return context.WithDeadline(context.Background(), at)
 }
 
 func (js *joinStream) unreserve() { js.gate.bytes.Release(joinShare) }
@@ -214,6 +258,9 @@ func (c *syncConn) sendRows(js *joinStream, cursor int64) (int64, error) {
 	}
 	defer js.unreserve()
 	for i, f := range frames {
+		if i > 0 && js.mustYield(c.userID) {
+			break // the rest is read again after yieldSlot
+		}
 		if err := c.writeJoinFrame(js, f); err != nil {
 			return cursor, err
 		}
@@ -273,50 +320,103 @@ func (js *joinStream) readPiece(query string, seq, off, count int64) (piece []by
 // row at seq, length bytes) as one STATE message, written in pieces of at
 // most joinPiece bytes as they are read. errMoved when it is gone before
 // the first piece; once part of the message is written, the join can only
-// be aborted.
+// be aborted. The join may yield its slot between pieces.
 func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) error {
-	var w io.WriteCloser
+	mw := newMessageWriter(c, js)
+	defer mw.cancel()
 	abort := func(err error) error {
-		if w != nil && !errors.Is(err, errJoinAbort) {
+		if mw.w != nil && !errors.Is(err, errJoinAbort) {
 			return errJoinAbort
 		}
 		return err
 	}
-	ctx, cancel := js.writeContext(length)
-	defer cancel()
 	for off := int64(0); off == 0 || off < length; off += joinPiece {
-		if c.stopping() {
-			return abort(errJoinStopped)
-		}
-		if err := js.reserve(); err != nil {
+		if err := c.nextPiece(js, off); err != nil {
 			return abort(err)
 		}
 		piece, ok, err := js.readPiece(query, seq, off, min(joinPiece, length-off))
-		if err != nil || !ok {
-			js.unreserve()
-			if err != nil {
-				return abort(err)
-			}
-			return abort(errMoved)
+		if err == nil && !ok {
+			err = errMoved
 		}
-		if w == nil {
-			piece = seqFrame(msgState, uint64(seq), piece)
-			if c.onWrite != nil {
-				c.onWrite(piece)
-			}
-			if w, err = c.ws.Writer(ctx, websocket.MessageBinary); err != nil {
-				js.unreserve()
-				return js.writeError()
-			}
+		if err == nil {
+			err = mw.write(seq, piece)
 		}
-		_, err = w.Write(piece)
 		js.unreserve()
 		if err != nil {
-			return js.writeError()
+			return abort(err)
 		}
 	}
-	if err := w.Close(); err != nil {
-		return js.writeError()
+	return mw.timed(mw.w.Close, 0)
+}
+
+// nextPiece prepares the piece at off of a large value: the connection is
+// not closing, the join yields its slot if it must (between pieces only),
+// and it takes a share of the budget.
+func (c *syncConn) nextPiece(js *joinStream, off int64) error {
+	if c.stopping() {
+		return errJoinStopped
+	}
+	if off > 0 {
+		if err := c.yieldSlot(js); err != nil {
+			return err
+		}
+	}
+	return js.reserve()
+}
+
+// messageWriter writes one STATE message in fragments of at most
+// joinFragment bytes, each within its write timeout. The message's writer
+// keeps the context it was opened with, so a timer that runs only during
+// a write cancels it.
+type messageWriter struct {
+	c      *syncConn
+	js     *joinStream
+	w      io.WriteCloser
+	ctx    context.Context
+	cancel context.CancelFunc
+	timer  *time.Timer
+}
+
+func newMessageWriter(c *syncConn, js *joinStream) *messageWriter {
+	mw := &messageWriter{c: c, js: js}
+	mw.ctx, mw.cancel = context.WithCancel(context.Background())
+	mw.timer = time.AfterFunc(time.Hour, mw.cancel)
+	mw.timer.Stop()
+	return mw
+}
+
+// timed runs the write f of n bytes within its write timeout.
+func (mw *messageWriter) timed(f func() error, n int64) error {
+	mw.timer.Reset(mw.js.hub.writeTimeout(n))
+	err := f()
+	if !mw.timer.Stop() || err != nil {
+		return joinWriteError(mw.ctx)
+	}
+	return nil
+}
+
+// write writes the next piece of the value at seq; the first opens the
+// message with its header.
+func (mw *messageWriter) write(seq int64, piece []byte) error {
+	if mw.w == nil {
+		piece = seqFrame(msgState, uint64(seq), piece)
+		if mw.c.onWrite != nil {
+			mw.c.onWrite(piece)
+		}
+		open := func() (err error) {
+			mw.w, err = mw.c.ws.Writer(mw.ctx, websocket.MessageBinary)
+			return err
+		}
+		if err := mw.timed(open, 0); err != nil {
+			return err
+		}
+	}
+	for len(piece) > 0 {
+		f := piece[:min(len(piece), joinFragment)]
+		if err := mw.timed(func() error { _, err := mw.w.Write(f); return err }, int64(len(f))); err != nil {
+			return err
+		}
+		piece = piece[len(f):]
 	}
 	return nil
 }
@@ -326,10 +426,10 @@ func (c *syncConn) writeJoinFrame(js *joinStream, f []byte) error {
 	if c.onWrite != nil {
 		c.onWrite(f)
 	}
-	ctx, cancel := js.writeContext(int64(len(f)))
+	ctx, cancel := context.WithTimeout(context.Background(), js.hub.writeTimeout(int64(len(f))))
 	defer cancel()
 	if err := c.ws.Write(ctx, websocket.MessageBinary, f); err != nil {
-		return js.writeError()
+		return joinWriteError(ctx)
 	}
 	return nil
 }

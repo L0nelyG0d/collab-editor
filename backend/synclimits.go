@@ -98,12 +98,17 @@ type joinGate struct {
 
 	mu    sync.Mutex
 	users map[int64]*userJoins
+	// waiting counts the joins waiting for a slot of the pod (under mu).
+	waiting int
 }
 
 // userJoins are one user's joins at the gate: admitted or waiting.
 type userJoins struct {
 	slots *semaphore.Weighted
 	refs  int
+	// waiting counts the user's joins waiting for one of the user's slots
+	// (under the gate's mu).
+	waiting int
 }
 
 // joinsPerUser is one user's share of the join slots: a quarter, so that
@@ -130,16 +135,45 @@ type joinTicket struct {
 // returns ctx's error when ctx ends first.
 func (g *joinGate) admit(ctx context.Context, user int64) (*joinTicket, error) {
 	u := g.userJoins(user)
-	if err := u.slots.Acquire(ctx, 1); err != nil {
+	if err := g.acquire(ctx, u.slots, &u.waiting); err != nil {
 		g.forget(user)
 		return nil, err
 	}
-	if err := g.slots.Acquire(ctx, 1); err != nil {
+	if err := g.acquire(ctx, g.slots, &g.waiting); err != nil {
 		u.slots.Release(1)
 		g.forget(user)
 		return nil, err
 	}
 	return &joinTicket{gate: g, user: user}, nil
+}
+
+// acquire takes one slot of s, counted in *waiting while it waits.
+func (g *joinGate) acquire(ctx context.Context, s *semaphore.Weighted, waiting *int) error {
+	if s.TryAcquire(1) {
+		return nil
+	}
+	g.mu.Lock()
+	*waiting++
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		*waiting--
+		g.mu.Unlock()
+	}()
+	return s.Acquire(ctx, 1)
+}
+
+// contended: a join waits for a slot of the pod, or for one of user's.
+// An admitted join that has held its slot long enough then yields it
+// (syncjoin.go, yieldSlot).
+func (g *joinGate) contended(user int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.waiting > 0 {
+		return true
+	}
+	u := g.users[user]
+	return u != nil && u.waiting > 0
 }
 
 func (g *joinGate) userJoins(user int64) *userJoins {

@@ -367,20 +367,20 @@ func TestSyncJoinContinuesAfterCompaction(t *testing.T) {
 	}
 }
 
-// #225: a join must finish by its deadline, its grace plus its size at the
-// minimum rate; a client that reads more slowly is dropped and its slot
-// goes to the next join. Here: 0.5 s plus 16 MiB at 4 MiB/s, a client
-// reading 1 MiB a second, one slot.
-func TestSyncSlowJoinDroppedAtDeadline(t *testing.T) {
+// #225, #237: a slow join keeps its only slot for its grace, then gives it
+// to a join that waits, also in the middle of a message, and goes on after
+// it. Here: a 0.5 s grace, a 4 MiB log of 1 MiB rows (each one message in
+// four pieces), read at about 1 MiB/s, and one slot.
+func TestSyncSlowJoinYieldsItsSlot(t *testing.T) {
 	env := newTestEnv(t)
 	l := defaultSyncLimits
 	l.MaxJoins = 1
 	env.srv.hub.setLimits(l)
-	env.srv.hub.joinGrace, env.srv.hub.joinMinRate = 500*time.Millisecond, 4<<20
+	env.srv.hub.joinGrace = 500 * time.Millisecond
 	ts := slowServer(env)
 	slow, _ := env.registered()
 	big := slow.createDoc("Big")["id"].(string)
-	fillLog(t, env, big, 16, 1<<20)
+	fillLog(t, env, big, 4, 1<<20)
 	conn, err := dialSlow(env, ts.URL, slow, big)
 	if err != nil {
 		t.Fatal(err)
@@ -389,28 +389,32 @@ func TestSyncSlowJoinDroppedAtDeadline(t *testing.T) {
 	var read atomic.Int32
 	slowDone := make(chan error, 1)
 	go func() { slowDone <- trickle(conn, time.Second, &read) }()
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(700 * time.Millisecond) // past the slow join's grace
 
 	c, _ := env.registered()
 	w, res, err := env.dial(c, c.createDoc("Small")["id"].(string))
 	if err != nil {
 		t.Fatalf("dial: %v (response %v)", err, res)
 	}
-	if !readFrames(w).untilSyncDone(t, 10*time.Second) {
-		t.Fatal("the next join did not open within 10 s")
+	waited := time.Now()
+	if !readFrames(w).untilSyncDone(t, 3*time.Second) {
+		t.Fatal("the next join did not open within 3 s while a slow join past its grace held the only slot")
 	}
-	opened := time.Since(start)
+	t.Logf("the next join opened in %v, the slow join had read %d frames", time.Since(waited).Round(time.Millisecond), read.Load())
+	if read.Load() >= 4 {
+		t.Fatal("the slow join had read every row before the next join opened; the test proves nothing")
+	}
 	select {
 	case err := <-slowDone:
-		if err == nil {
-			t.Fatal("the slow client got SYNC_DONE, want it dropped at the deadline")
+		if err != nil {
+			t.Fatalf("the slow join was dropped after %d frames: %v", read.Load(), err)
 		}
-		t.Logf("slow client dropped after %d frames (%v); the next join opened at +%v", read.Load(), err, opened.Round(time.Millisecond))
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the slow client was not dropped, read %d frames", read.Load())
-	}
-	if opened < 3*time.Second {
-		t.Errorf("the next join opened at +%v, want it to wait for the only slot until the deadline (4.5 s)", opened)
+		if n := read.Load(); n != 5 {
+			t.Fatalf("the slow join read %d frames, want 4 rows and SYNC_DONE", n)
+		}
+		t.Logf("the slow join finished at +%v", time.Since(start).Round(time.Millisecond))
+	case <-time.After(15 * time.Second):
+		t.Fatalf("the slow join did not finish, read %d frames", read.Load())
 	}
 }
 
@@ -434,6 +438,30 @@ func TestJoinGateUserShare(t *testing.T) {
 	b, err := g.admit(ctx, 2)
 	if err != nil {
 		t.Fatalf("user 2: %v", err)
+	}
+	if g.contended(1) || g.contended(2) {
+		t.Error("the gate reports a waiting join while none waits")
+	}
+	// A third join of user 1 waits for one of user 1's slots: user 1's
+	// joins must yield, user 2's need not.
+	waiting, stopWaiting := context.WithCancel(ctx)
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		if tk, err := g.admit(waiting, 1); err == nil {
+			tk.release()
+		}
+	}()
+	for !g.contended(1) {
+		time.Sleep(time.Millisecond)
+	}
+	if g.contended(2) {
+		t.Error("user 2's joins must yield while only user 1's join waits for user 1's slot")
+	}
+	stopWaiting()
+	<-waited
+	if g.contended(1) {
+		t.Error("the gate still counts a join that stopped waiting")
 	}
 	for _, tk := range []*joinTicket{a1, a2, b, a1} { // a second release is a no-op
 		tk.release()
