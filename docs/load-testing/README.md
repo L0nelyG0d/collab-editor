@@ -307,11 +307,16 @@ one address, so:
   subnet: trusting a private range changes nothing, and trusting public AWS
   addresses, which are reassigned once an instance stops, would let whoever
   gets one next choose their own login rate-limit key if the entry were
-  left behind. Production runs above smoke therefore wait for the raised,
-  time-boxed load-test limits of #183 (app, shared and configurable limits)
-  and #187 (ingress overlay); a 1K run already starts about 17 sessions a
-  minute from one address. Until both are merged and deployed for the
-  test window, the paid tiers cannot run.
+  left behind. Production runs above smoke therefore wait for raised,
+  time-boxed limits; a 1K run already starts about 17 sessions a minute
+  from one address. #183 made the app limits shared and configurable
+  (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`, `REGISTER_LIMIT_PER_IP`; Helm
+  overlay `deploy/helm/collab-editor/values-loadtest.yaml`), but
+  `scripts/deploy-eks.sh` and the chart refuse that overlay for
+  `collab-prod`, so raised limits can be deployed to `collab-dev` only.
+  How a production run gets them is still to be decided, together with the
+  ingress overlay of #187; until then the paid tiers cannot run against
+  production.
 
 ## Load generators
 

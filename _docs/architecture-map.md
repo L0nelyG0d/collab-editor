@@ -2,16 +2,16 @@
 
 Where things are and where to make a change. Behaviour and contracts are in `plan.md`, the flow through the layers in `e2e.md`, known defects in `problems.md`. Update this file in the same branch when a module is added, moved or changes its responsibility.
 
-One Go process serves the REST API, the sync WebSocket and the built React app, with PostgreSQL behind it. Production is one image on EKS with **one replica**: sync rooms and rate limits live in process memory.
+One Go process serves the REST API, the sync WebSocket and the built React app, with PostgreSQL behind it. Production is one image on EKS with **one replica**: sync rooms live in process memory; the login and register limits are shared in PostgreSQL (`rate_limits`, #183).
 
 ## Backend (`backend/`, one Go package `main`)
 
 | File | Responsibility | Depends on |
 |---|---|---|
-| `main.go` | Environment config, start, hourly trash purge, graceful shutdown, `healthcheck` subcommand | `server.go`, `store.go` |
+| `main.go` | Environment config, start, hourly purge (`purgeOnce` in `documents.go`: one pod per hour via `pg_try_advisory_xact_lock` and `job_runs`), graceful shutdown, `healthcheck` subcommand | `server.go`, `store.go` |
 | `server.go` | `Server`, **all routes** (`Handler`), CSRF guard (`guardWrites`, `sameOrigin`), JSON helpers, `/healthz` | every handler file |
 | `auth.go` | Register, log in, log out, JWT cookie, `requireAuth` | `ratelimit.go`, `store.go` |
-| `ratelimit.go` | In-memory limits, `clientIP`, known-device cookie | - |
+| `ratelimit.go` | Login and register limits in the `rate_limits` table (one upsert per attempt, 503 when the database is down), limit variables, `clientIP`, known-device cookie | `db/schema.sql` |
 | `documents.go` | Document CRUD, search, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
