@@ -21,6 +21,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
+| P-12 | P1 | One slow sync join holds the join gate, so no document opens on the pod | #225 | in review | `issue-182-sync-memory`, PR #219 |
+| P-13 | P2 | The sync join budget does not bound memory for large logs or snapshots | #226 | in review | `issue-182-sync-memory`, PR #219 |
 
 ## Details
 
@@ -66,6 +68,18 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `aws_db_instance.main` in `infra/environments/prod/main.tf`. The Semgrep triage (#62) identified the missing PostgreSQL log export.
 - **Done:** the issue branch enables the export after Terraform creates a seven-day log group. [Alerts runbook](alerts.md#runbook) documents the logs and their cost.
 - **Left:** QA and review, owner approval of the plan and cost before any apply (#11), and verification that PostgreSQL log lines arrive in CloudWatch after deployment.
+
+### P-12 One slow sync join holds the join gate
+- **Where:** the join gate in `backend/synclimits.go`, the join in `backend/sync.go`
+- **Cause:** a join held its whole share of the byte budget (all of it for a document over 64 MiB) and its slot until `SYNC_DONE` was written, and only each frame's write had a timeout, so a client reading slowly held them for as long as it trickled.
+- **Done:** joins stream their state in 512 KiB shares (`backend/syncjoin.go`), a deadline per join (10 s plus its size at 128 KiB/s), a quarter of the slots per user. `test: reproduce #225`, `test: reproduce #226`, then one `fix: #225 #226`.
+- **Left:** QA, red-team and review. Eight trickling sockets from each of four accounts can still hold the slots up to the deadline (README, "Sync memory").
+
+### P-13 The sync join budget does not bound memory
+- **Where:** `room.join` in `backend/sync.go`
+- **Cause:** a join queued its whole state at once, and loading a snapshot copied it two or three times outside the budget.
+- **Done:** the writer streams the state in pieces of at most 255 KiB, each reserved with the driver's read buffer. `test: reproduce #226` then `fix: #225 #226`.
+- **Left:** QA, red-team and review.
 
 ## Solved
 
