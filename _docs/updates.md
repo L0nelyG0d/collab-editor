@@ -12,7 +12,7 @@ Not defects, but `final-project-requirements.md` asks for them by 17 December 20
 |---|---|---|
 | Observability (§3.5): traces, metrics, JSON logs, dashboards, phone alerts | The server writes plain `log.Printf` lines; no metrics or traces | Backend and cost; OpenTelemetry packages are not pre-approved |
 | Load tests from 1K to 100K users (§2.6) | Nothing yet | Tool, budget, where to run |
-| Several replicas, HPA and PDB (§3.4) | The chart has them switched off; rooms and limits are in process memory | Architecture: Redis or PostgreSQL `LISTEN/NOTIFY` between pods |
+| Several replicas, HPA and PDB (§3.4) | The chart has them switched off; sync rooms are in process memory (the login and register limits are shared in PostgreSQL since #183) | Architecture: Redis or PostgreSQL `LISTEN/NOTIFY` between pods |
 | Redis or an async queue (`rules.md` §5) | None | Architecture and cost; can share the choice above |
 | Three external APIs (§2.5) | None | Which ones |
 | Migrations as a pre-deploy job (`rules.md` §5, #11) | `schema.sql` runs at server start under a lock | How to run it before the rollout: a Helm `pre-upgrade` hook with a `migrate` subcommand, or a Kubernetes Job started by `scripts/deploy-eks.sh` |

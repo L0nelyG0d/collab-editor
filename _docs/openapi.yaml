@@ -64,6 +64,12 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "503":
+          "description": "Rate limiter cannot reach the database; the attempt is refused before any password work"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
       "security": []
       "requestBody":
         "required": true
@@ -104,6 +110,12 @@
                 "$ref": "#/components/schemas/Error"
         "429":
           "description": "Rate limited"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "503":
+          "description": "Rate limiter cannot reach the database; the attempt is refused before any password work"
           "content":
             "application/json":
               "schema":
