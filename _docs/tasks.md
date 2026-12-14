@@ -49,3 +49,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 262 | Skills inventory: 10+ GitHub skills and 3 custom skills (course §2.2) | - | documentation, feature, ci-cd, ai-agent, skills |
 | 264 | External API 1/3: Gemini AI actions with timeout, retries and circuit breaker (course §2.5) | - | feature, backend |
 | 268 | Specs and ADRs: docs/specs and docs/adr | - | documentation, spec |
+| 289 | Subdomains api., dev. and obs.collabeditor.com on HTTPS, explicit prod Ingress hosts (also the route side of #250) | 11 | feature, infra, security |

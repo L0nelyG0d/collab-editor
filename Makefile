@@ -50,7 +50,7 @@ test-frontend:
 test-scripts:
 	scripts/test-scripts.sh
 
-# Renders the app chart with helm and checks it (HSTS, #277).
+# Renders the app chart with helm and checks it (HSTS #277, hosts and route check #250 #289).
 test-chart:
 	scripts/test-chart.sh
 
