@@ -35,7 +35,8 @@
 # Schema (#295): the chart's pre-install/pre-upgrade hook Job runs
 # `server migrate` on direct RDS before the Deployment changes; `helm
 # --wait` blocks on it, a failure stops the deploy with the old pods serving
-# (--rollback-on-failure), and the Job's logs are printed below.
+# (--rollback-on-failure). The Job's logs are printed only outside GitHub
+# Actions (#299).
 #
 # No secret value is printed: Secrets Manager JSON goes through pipes and
 # shell variables into `kubectl apply`.
@@ -162,12 +163,21 @@ if ! helm upgrade --install collab-editor deploy/helm/collab-editor \
   --set pgbouncer.enabled="$([[ "$route" == "pgbouncer" ]] && echo true || echo false)" \
   --rollback-on-failure --wait --timeout 10m \
   || ! kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m; then
-  # A failed migrate hook Job (#295) is kept (hook-succeeded only deletes a
-  # good one) and `helm --wait` stopped before the Deployment changed: show why.
+  # A failed migrate hook Job (#295) is kept until the next deploy
+  # (hook-succeeded only deletes a good one) and `helm --wait` stopped before
+  # the Deployment changed: show why. In GitHub Actions the log is public and
+  # the migrate error names the database host and may quote rows (#299), so
+  # only the state and the reason are printed there, never `kubectl logs`.
   if kubectl -n "$namespace" get job/collab-editor-migrate >/dev/null 2>&1; then
-    echo "deploy: migrate Job state and logs:" >&2
+    echo "deploy: migrate Job failed or did not finish:" >&2
     kubectl -n "$namespace" get job/collab-editor-migrate >&2 || true
-    kubectl -n "$namespace" logs job/collab-editor-migrate --all-containers --tail=100 >&2 || true
+    kubectl -n "$namespace" get job/collab-editor-migrate \
+      -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' >&2 || true
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+      echo "deploy: read the Job logs with cluster access: kubectl -n $namespace logs job/collab-editor-migrate" >&2
+    else
+      kubectl -n "$namespace" logs job/collab-editor-migrate --all-containers --tail=100 >&2 || true
+    fi
   fi
   # PgBouncer is Ready as soon as it listens, even when it cannot log in to
   # RDS (#232), so a failed app rollout may be the pooled route. Helm has

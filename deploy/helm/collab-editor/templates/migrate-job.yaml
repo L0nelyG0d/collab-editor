@@ -20,14 +20,13 @@ metadata:
     helm.sh/hook: pre-install,pre-upgrade
     # Lower than any other hook; it runs first.
     helm.sh/hook-weight: "-10"
-    # A failed Job is kept so its logs can be read (deploy-eks.sh prints them);
+    # A failed Job is kept (no TTL) so its logs can be read with kubectl;
     # the next deploy replaces it.
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   backoffLimit: 1
   # A little above migrateTimeout (5 min) in backend/main.go.
   activeDeadlineSeconds: 360
-  ttlSecondsAfterFinished: 600
   template:
     metadata:
       labels: {{- include "collab.labels" . | nindent 8 }}
