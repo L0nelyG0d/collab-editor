@@ -25,6 +25,10 @@
 //	              (IPv4 /8 or narrower, IPv6 /16 or narrower apart from
 //	              fc00::/7 and fd00::/8, IPv4-mapped /96 or narrower);
 //	              only they may name the client in X-Forwarded-For (optional)
+//	RATE_LIMIT_WINDOW, LOGIN_LIMIT_PER_USER_IP, LOGIN_LIMIT_PER_IP,
+//	LOGIN_LIMIT_PER_USER, REGISTER_LIMIT_PER_IP  login and register limits
+//	              shared by every pod (defaults 15m, 5, 30, 10, 10 in
+//	              ratelimit.go)
 //
 // "server healthcheck" exits 0 when GET /healthz on PORT answers 200; the
 // container image has no shell or curl, so its health check runs this.
@@ -58,6 +62,8 @@ type config struct {
 	TrustedProxies []netip.Prefix
 	// DBPool: the DB_* variables, see pool.go.
 	DBPool poolSettings
+	// RateLimits: the login and register limits, see ratelimit.go.
+	RateLimits rateLimits
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -82,6 +88,9 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	if c.DBPool, err = poolSettingsFromEnv(getenv); err != nil {
+		return c, err
+	}
+	if c.RateLimits, err = rateLimitsFromEnv(getenv); err != nil {
 		return c, err
 	}
 	return c, nil
@@ -158,7 +167,8 @@ func run() error {
 		return err
 	}
 
-	// Trashed documents older than 30 days: purged now and every hour.
+	// Trashed documents older than 30 days and expired rate-limit rows:
+	// purged now and every hour, by one pod of the cluster per hour.
 	go purgeTrashLoop(ctx, pool)
 
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
@@ -166,6 +176,7 @@ func run() error {
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies
 	srv.hub.setLimits(syncLim)
+	srv.RateLimits = cfg.RateLimits
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),
 		Handler:           srv.Handler(),

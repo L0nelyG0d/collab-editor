@@ -79,7 +79,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** the join gate in `backend/synclimits.go`, the join in `backend/sync.go`
 - **Cause:** a join held its whole share of the byte budget (all of it for a document over 64 MiB) and its slot until `SYNC_DONE` was written, and only each frame's write had a timeout, so a client reading slowly held them for as long as it trickled.
 - **Done:** joins stream their state in 512 KiB shares (`backend/syncjoin.go`), a quarter of the slots per user. `test: reproduce #225`, `test: reproduce #226`, then one `fix: #225 #226`. The per-join deadline dropped slow clients on an idle pod (#238) and let joins just above its rate hold every slot for minutes (#237); it is replaced by a 10 s slot lease: past it, a join yields its slot to a waiting join and queues again. `test: reproduce #237 #238`, then `fix: #237 #238`.
-- **Left:** QA, red-team and review. With k accounts of 8 trickling sockets, a new join waits about k/4 rounds of 10 s (README, "Sync memory"); a per-address limit needs #183. #239 (test of a compaction past the joiner's last seq) is open.
+- **Left:** QA, red-team and review. With k accounts of 8 trickling sockets, a new join waits about k/4 rounds of 10 s (README, "Sync memory"); no limit per address applies to sockets. #239 (test of a compaction past the joiner's last seq) is open.
 
 ### P-14 The sync join budget does not bound memory
 - **Where:** `room.join` in `backend/sync.go`

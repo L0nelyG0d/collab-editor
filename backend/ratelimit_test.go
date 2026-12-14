@@ -33,46 +33,69 @@ func TestClientIP(t *testing.T) {
 	}
 }
 
+// takeAttempt calls l.take and fails the test on a database error.
+func takeAttempt(t *testing.T, l *limiter, keys []string, limits []int) time.Duration {
+	t.Helper()
+	w, err := l.take(t.Context(), keys, limits)
+	if err != nil {
+		t.Fatalf("take %v: %v", keys, err)
+	}
+	return w
+}
+
+// The counters live in the database now (#183): there is no key cap and no
+// eviction, so a blocking entry stays blocking however many other keys are
+// counted, and an expired entry starts a new window.
 func TestLimiterEvictionKeepsBlockingEntries(t *testing.T) {
 	t.Parallel()
-	clock := newFakeClock()
-
-	// Every slot holds a blocking entry: a new key is refused, none is evicted.
-	l := newLimiter(clock.Now)
-	l.maxKeys = 3
+	env := newTestEnv(t)
+	l := env.srv.limiter
 	for _, k := range []string{"A", "B", "C"} {
-		if w := l.take([]string{k}, []int{1}); w != 0 {
+		if w := takeAttempt(t, l, []string{k}, []int{1}); w != 0 {
 			t.Fatalf("first attempt for %s refused", k)
 		}
 	}
-	if w := l.take([]string{"D"}, []int{1}); w <= 0 {
-		t.Fatal("new key admitted although that meant evicting a blocking entry")
+	for i := range 50 {
+		if w := takeAttempt(t, l, []string{fmt.Sprintf("other-%d", i)}, []int{5}); w != 0 {
+			t.Fatalf("new key %d refused", i)
+		}
 	}
 	for _, k := range []string{"A", "B", "C"} {
-		if w := l.take([]string{k}, []int{1}); w <= 0 {
-			t.Fatalf("%s is no longer blocked: it was evicted", k)
+		if w := takeAttempt(t, l, []string{k}, []int{1}); w <= 0 || w > limitWindow {
+			t.Fatalf("%s: wait %v, want blocked for at most the window", k, w)
 		}
 	}
-
-	// A non-blocking entry is evicted to make room; blocking ones stay.
-	l = newLimiter(clock.Now)
-	l.maxKeys = 3
-	l.take([]string{"A"}, []int{1})
-	l.take([]string{"B"}, []int{5}) // 1 of 5: not blocking
-	l.take([]string{"C"}, []int{1})
-	if w := l.take([]string{"D"}, []int{1}); w != 0 {
-		t.Fatal("new key refused although a non-blocking entry could be evicted")
+	// Expired entries start a new window.
+	env.clock.Advance(limitWindow)
+	if w := takeAttempt(t, l, []string{"A"}, []int{1}); w != 0 {
+		t.Fatal("expired entry still blocking")
 	}
-	for _, k := range []string{"A", "C"} {
-		if w := l.take([]string{k}, []int{1}); w <= 0 {
-			t.Fatalf("blocking entry %s was evicted", k)
+}
+
+// A refused attempt leaves none of its keys counted, and giveBack frees one
+// attempt of a key.
+func TestLimiterAllOrNothingAndGiveBack(t *testing.T) {
+	t.Parallel()
+	l := newTestEnv(t).srv.limiter
+	takeAttempt(t, l, []string{"A"}, []int{1})
+	if w := takeAttempt(t, l, []string{"E", "A"}, []int{1, 1}); w <= 0 {
+		t.Fatal("attempt with a blocking key admitted")
+	}
+	if w := takeAttempt(t, l, []string{"E"}, []int{1}); w != 0 {
+		t.Fatal("E was counted by the refused attempt")
+	}
+
+	takeAttempt(t, l, []string{"B5"}, []int{5})
+	if err := l.giveBack(t.Context(), "B5"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		if w := takeAttempt(t, l, []string{"B5"}, []int{5}); w != 0 {
+			t.Fatalf("attempt %d of 5 after a give-back refused", i+1)
 		}
 	}
-
-	// Expired entries free their slots.
-	clock.Advance(limitWindow)
-	if w := l.take([]string{"E"}, []int{1}); w != 0 {
-		t.Fatal("expired entries did not free a slot")
+	if w := takeAttempt(t, l, []string{"B5"}, []int{5}); w <= 0 {
+		t.Fatal("sixth attempt admitted")
 	}
 }
 
