@@ -148,10 +148,11 @@ grep -A4 'name: DATABASE_URL$' <<<"$job" | grep -q 'key: DATABASE_LISTEN_URL' ||
 grep -q 'name: collab-editor-runtime' <<<"$job" || fail "the migrate Job does not use the runtime Secret"
 pooled="$(render_ns collab-prod --set pgbouncer.enabled=true | template migrate-job.yaml)"
 grep -A4 'name: DATABASE_URL$' <<<"$pooled" | grep -q 'key: DATABASE_LISTEN_URL' || fail "with PgBouncer on, the migrate Job does not use the direct URL"
-for want in 'restartPolicy: Never' 'backoffLimit: 1' 'activeDeadlineSeconds: 360' 'ttlSecondsAfterFinished: 600' \
+for want in 'restartPolicy: Never' 'backoffLimit: 1' 'activeDeadlineSeconds: 360' \
 	'runAsNonRoot: true' 'allowPrivilegeEscalation: false' 'readOnlyRootFilesystem: true' 'drop: \["ALL"\]' 'requests:' 'limits:'; do
 	grep -Eq "$want" <<<"$job" || fail "the migrate Job lacks '$want'"
 done
+! grep -q ttlSecondsAfterFinished <<<"$job" || fail "the migrate Job has a TTL: a failed Job must stay until the next deploy replaces it (#300)"
 off="$(render_ns collab-prod --set migrate.enabled=false)"
 [[ -z "$(template migrate-job.yaml <<<"$off")" ]] || fail "migrate.enabled=false still renders the Job"
 grep -q 'kind: Deployment' <<<"$off" || fail "migrate.enabled=false removed the Deployment"
