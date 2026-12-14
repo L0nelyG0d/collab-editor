@@ -76,6 +76,10 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+      - name: Test the bundle budget script
+        run: node --test scripts/bundle-budget.test.mjs
+      - name: Bundle budget (gzip sizes of the first visit and the lazy chunks, #192)
+        run: node scripts/bundle-budget.mjs frontend/dist --report
 
   openapi:
     runs-on: ubuntu-latest
