@@ -43,7 +43,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Decision (2026-12-14):** resumed. The instructor allowed a `.com` domain instead of `.kz`, so the `.kz` hosting rules do not apply. `domain_name` now accepts any lowercase hostname.
 - **Where:** `values-prod.yaml` (`appEnv: development`), `PROD_URL` in `deploy.yml`. Terraform already has the HTTPS listener and certificate, enabled by `domain_name`.
 - **Effect:** passwords and session cookies travel unencrypted.
-- **Left:** register the domain (the user), set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
+- **Done:** `collabeditor.com` registered at Porkbun (2026-12-14). Terraform manages its Route 53 zone (`dns.auto.tfvars`, `_docs/deploy.md`, "Domain and HTTPS").
+- **Left:** apply the zone after approval and set its name servers at Porkbun; then set `domain_name` and apply the certificate and HTTPS; set `appEnv: production` and the ingress host, update `PROD_URL`.
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch
