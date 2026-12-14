@@ -1,0 +1,12 @@
+{{- if .Values.enabled }}
+# The start script only: no host, user or password. Those come from the
+# runtime Secret at pod start (files/start.sh).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pgbouncer.name" . }}
+  labels: {{- include "pgbouncer.labels" . | nindent 4 }}
+data:
+  start.sh: |-
+{{ .Files.Get "files/start.sh" | indent 4 }}
+{{- end }}

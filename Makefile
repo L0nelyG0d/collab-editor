@@ -7,6 +7,8 @@
 #   make e2e     run the browser flows (Playwright) against the throwaway database
 #   make testdb-stop / testdb-reset  stop or wipe the local cluster
 #   make test-scripts  test the scripts above (uses its own cluster on port 54339)
+#   make test-pgbouncer  backend tests through PgBouncer in transaction mode
+#                      (Docker, Helm; scripts/pgbouncer-test.sh, #186)
 #   make up / down     run the app image and PostgreSQL with docker compose
 #                      (.env with random secrets is created on first use)
 #   make image   build the container image collab-editor:local
@@ -19,7 +21,7 @@ PGTEST_PORT ?= 54330
 export PGTEST_PORT
 TEST_DATABASE_URL ?= postgres://test@localhost:$(PGTEST_PORT)/collab?sslmode=disable
 
-.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts e2e dev up down image
+.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts test-pgbouncer e2e dev up down image
 
 setup:
 	cd backend && go mod download
@@ -47,6 +49,12 @@ test-frontend:
 
 test-scripts:
 	scripts/test-scripts.sh
+
+# The local cluster trusts local connections, so any password works; PgBouncer
+# still needs one to check the client.
+test-pgbouncer: testdb
+	PGBOUNCER_TEST_UPSTREAM_URL="postgres://test:$$(openssl rand -hex 12)@127.0.0.1:$(PGTEST_PORT)/collab?sslmode=disable" \
+		scripts/pgbouncer-test.sh all
 
 e2e:
 	cd e2e && npm ci && npx playwright install chromium && npm test

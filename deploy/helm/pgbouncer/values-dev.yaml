@@ -1,0 +1,10 @@
+# collab-dev: 10 server connections to RDS. One replica keeps the dev pod
+# count down on the single node (#127); a rollout surges to a second pod for
+# a moment (up to 20 dev connections) instead of leaving dev without a
+# pooler.
+enabled: false
+replicaCount: 1
+serverConnections: 10
+rollout:
+  maxSurge: 1
+  maxUnavailable: 0

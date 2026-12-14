@@ -22,6 +22,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
 | P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | open | - |
+| P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
 
 ## Details
 
@@ -72,6 +73,12 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `validTitle` in `backend/documents.go`; the `{username}` path values and the transfer body in `backend/members.go` and `backend/access.go`
 - **Cause:** PostgreSQL text refuses NUL and invalid UTF-8 (SQLSTATE 22021), and these inputs reach SQL unchecked. Found while fixing #208, which covered only `?q=` (#179).
 - **Left:** everything: 400 for such a title, "not found" for such a username, with regression tests.
+
+### P-15 Every pod start locks `documents` and `doc_updates` with the schema DDL
+- **Where:** `applySchema` in `backend/store.go`, called by `run` in `backend/main.go`; `backend/db/schema.sql`
+- **Cause:** every start ran all of `schema.sql`; its `ALTER TABLE`, `DROP/CREATE TRIGGER` and `CREATE INDEX IF NOT EXISTS` lock the tables before checking whether anything changes, so a start waits for open writes and every later write queues behind it. With the HPA on (#176) this would happen at each scale-out, at peak traffic.
+- **Done:** `schema_version` holds the version (`-- schema-version: N` in the file) and hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it records the same version and hash or a newer version, otherwise takes the advisory lock, re-checks, applies and records both. An older file is never applied, so the old pods of a rollout or a rollback neither lock the tables again nor replace newer function bodies (#204). An apply first takes ACCESS EXCLUSIVE on every existing table, so the file's statements wait for nothing (#215). It asks for its first table (the one the last attempt failed on, else the first by name) while it holds none of the app's and waits up to 2 s for it: that wait cannot make anyone a deadlock victim, so it outwaits transactions up to 2 s on the busiest table and cancels a blocking autovacuum after `deadlock_timeout` (#240). Every later table waits only until less than half of `deadlock_timeout` (499 ms by default; at most 2 s) has passed since that first request, then `NOWAIT`, so a request that waits for the apply finds it holding everything or nothing by the time its deadlock check runs and is not the victim (#220). A failed attempt rolls back, holding nothing, so reads and writes of a table never queue behind one attempt for more than 2 s (#205). It retries after half to all of `deadlock_timeout` when a later table was busy, beginning with that table, and with a 1 s backoff doubling to 8 s when the first table stayed busy for 2 s, until the start (30 s) or `server migrate` (5 min) gives up and exits non-zero. Limits: a request can still be the deadlock victim (a) when it had already waited more than half of `deadlock_timeout` for another transaction when the attempt began and that transaction then waits for a table the apply holds (#241; the app's request paths do not hold a lock that long, so it needs a stalled client or a new path), and (b) in the last 10 s before the start or `migrate` gives up, where later tables wait up to 2 s as before #220, because traffic that always holds `users` and `documents` in both orders leaves no other way through (#240). `server migrate` applies the schema and exits.
+- **Left:** QA and review. Running `migrate` as a job before the rollout is #11. A rollback to an image from before #178 runs its file without recording a version; its file equals version 1, so nothing is downgraded today.
 
 ## Solved
 
