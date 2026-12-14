@@ -13,7 +13,12 @@
 #      values; a lower limit is allowed
 #   4. deploy-eks.sh refuses the same for collab-prod before any cloud call,
 #      and layers the overlay for another namespace
-#   5. Traefik (deploy/k8s/traefik-values.yaml, #187): 2 replicas, the PDB,
+#   5. a load test never gets production traffic or secrets (#242): outside
+#      collab-prod a route needs a host, a load test (loadTest: true or a
+#      raised edge limit) a loadtest.* host that collab-prod refuses, and
+#      deploy-eks.sh gives a namespace other than collab-dev and collab-prod
+#      only its own runtime secret, on its own database
+#   6. Traefik (deploy/k8s/traefik-values.yaml, #187): 2 replicas, the PDB,
 #      the resources, the topology spread, no surge pod, graceful shutdown.
 #      Needs the traefik chart: TRAEFIK_CHART (a .tgz or a directory), or it
 #      is pulled from https://traefik.github.io/charts. Skipped if neither
@@ -64,9 +69,10 @@ grep -q '^    average: 50$' <<<"$mw" || fail "prod edge average is not 50: $mw"
 grep -q '^    burst: 100$' <<<"$mw" || fail "prod edge burst is not 100: $mw"
 echo "ok 1 - the app chart lints and renders; prod edge limit 50 / 100"
 
-# 2. The overlay outside collab-prod (dev has no route by default, so turn it on)
+# 2. The overlay outside collab-prod (dev has no route by default, so turn it
+# on, with a load-test host of its own: #242)
 mw="$(render -n collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest-edge.yaml" \
-	--set ingress.enabled=true | doc Middleware)"
+	--set ingress.enabled=true --set ingress.host=loadtest.collab.invalid | doc Middleware)"
 grep -q '^    average: 2000$' <<<"$mw" || fail "overlay did not raise the average: $mw"
 grep -q '^    burst: 4000$' <<<"$mw" || fail "overlay did not raise the burst: $mw"
 echo "ok 2 - values-loadtest-edge.yaml raises the edge limit outside collab-prod"
@@ -133,7 +139,76 @@ grep -q -- "--namespace collab-prod -f $chart/values-prod.yaml " "$base/calls" \
 	|| fail "deploy-eks.sh did not default to values-prod.yaml: $(cat "$base/calls")"
 echo "ok 4 - deploy-eks.sh keeps raised edge limits out of collab-prod before any cloud call"
 
-# 5. Traefik
+# 5. Load tests stay off the production route and secret (#242)
+lt=(-n collab-loadtest -f "$chart/values-prod.yaml")
+for overlay in "$chart/values-loadtest-edge.yaml" "$chart/values-loadtest.yaml" "$base/edge-unflagged.yaml"; do
+	expect_refused "needs its own host" "${lt[@]}" -f "$overlay"
+	expect_refused "must start with loadtest" "${lt[@]}" -f "$overlay" --set ingress.host=collab.invalid
+	expect_refused "must start with loadtest" "${lt[@]}" -f "$overlay" --set 'ingress.host=*.collab.invalid'
+done
+expect_refused "needs its own host" -n collab-dev -f "$chart/values-dev.yaml" --set ingress.enabled=true
+expect_refused "is for load tests and must not be deployed to collab-prod" \
+	-n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=loadtest.collab.invalid
+ing="$(render "${lt[@]}" -f "$chart/values-loadtest-edge.yaml" --set ingress.host=loadtest.collab.invalid | doc Ingress)"
+grep -q '^      host: "loadtest.collab.invalid"$' <<<"$ing" || fail "the load-test Ingress lacks its own host: $ing"
+render -n collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest.yaml" >/dev/null \
+	|| fail "the app-limit overlay without a route no longer renders for collab-dev"
+render -n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=collab.invalid >/dev/null \
+	|| fail "a production host no longer renders for collab-prod"
+
+# deploy-eks.sh: refused before any cloud call without a load-test host or a
+# secret of the namespace's own; never the production secret or database.
+printf 'ingress:\n  host: loadtest.collab.invalid\n' >"$base/lt-host.yaml"
+lt_files=("$chart/values-prod.yaml" "$chart/values-loadtest-edge.yaml")
+if deploy collab-loadtest "${lt_files[@]}"; then
+	fail "deploy-eks.sh deployed the overlay to collab-loadtest without a host"
+fi
+grep -q "needs its own host" "$base/deploy.log" || fail "no host: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/calls" ] || fail "no host: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+if deploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"; then
+	fail "deploy-eks.sh deployed to collab-loadtest without a runtime secret of its own"
+fi
+grep -q "NAMESPACE_RUNTIME_SECRET_ID" "$base/deploy.log" || fail "no secret: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/calls" ] || fail "no secret: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+if NAMESPACE_RUNTIME_SECRET_ID=s deploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"; then
+	fail "deploy-eks.sh deployed to collab-loadtest with the production secret id"
+fi
+grep -q "is the production runtime secret" "$base/deploy.log" || fail "prod secret id: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/calls" ] || fail "prod secret id: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+
+# The secret's content: aws prints a runtime JSON, jq is real, kubectl keeps
+# what it is given.
+sstubs="$base/sstubs"
+mkdir -p "$sstubs"
+cp "$stubs/terraform" "$stubs/helm" "$sstubs/"
+printf '#!/bin/sh\necho "aws $*" >>"%s/calls"\ncase "$*" in *get-secret-value*) cat "%s/runtime.json" ;; esac\n' \
+	"$base" "$base" >"$sstubs/aws"
+printf '#!/bin/sh\necho "kubectl $*" >>"%s/calls"\ncase "$*" in *apply*) cat >>"%s/applied" ;; esac\n' \
+	"$base" "$base" >"$sstubs/kubectl"
+chmod +x "$sstubs/aws" "$sstubs/kubectl"
+sdeploy() {
+	rm -f "$base/calls" "$base/applied"
+	PATH="$sstubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s DEPLOY_APP_ONLY=1 \
+		NAMESPACE_RUNTIME_SECRET_ID=lt-secret scripts/deploy-eks.sh 0000000 "$@" >"$base/deploy.log" 2>&1
+}
+printf '{"DATABASE_URL":"postgres://collab:pw@db.invalid:5432/collab?sslmode=require","JWT_SECRET":"x"}' >"$base/runtime.json"
+if sdeploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"; then
+	fail "deploy-eks.sh deployed to collab-loadtest on the production database"
+fi
+grep -q "DATABASE_URL does not point to collab_loadtest" "$base/deploy.log" \
+	|| fail "prod database: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/applied" ] || fail "prod database: deploy-eks.sh applied the runtime secret"
+if grep -q "helm upgrade" "$base/calls"; then fail "prod database: deploy-eks.sh ran helm upgrade"; fi
+printf '{"DATABASE_URL":"postgres://collab_loadtest:pw@db.invalid:5432/collab_loadtest?sslmode=require","JWT_SECRET":"x"}' >"$base/runtime.json"
+sdeploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml" \
+	|| fail "deploy-eks.sh refused collab-loadtest with its own host and secret: $(cat "$base/deploy.log")"
+grep -q -- "--secret-id lt-secret " "$base/calls" || fail "deploy-eks.sh did not read the namespace's own secret: $(cat "$base/calls")"
+if grep -q -- "--secret-id s " "$base/calls"; then fail "deploy-eks.sh read the production secret for collab-loadtest"; fi
+grep -q '"namespace": "collab-loadtest"' "$base/applied" || fail "the runtime secret was not applied in collab-loadtest: $(cat "$base/applied")"
+grep -q -- "-f $base/lt-host.yaml" "$base/calls" || fail "deploy-eks.sh did not layer the host file: $(cat "$base/calls")"
+echo "ok 5 - a load test needs its own loadtest.* host and runtime secret, never production's"
+
+# 6. Traefik
 traefik_version="$(sed -n 's/^traefik_chart_version="\(.*\)"$/\1/p' scripts/deploy-eks.sh)"
 traefik_chart="${TRAEFIK_CHART:-}"
 if [ -z "$traefik_chart" ] \
@@ -142,7 +217,7 @@ if [ -z "$traefik_chart" ] \
 fi
 if [ -z "$traefik_chart" ]; then
 	[ "${REQUIRE_TRAEFIK_CHART:-0}" != "1" ] || fail "traefik chart $traefik_version could not be pulled"
-	echo "ok 5 # SKIP traefik chart $traefik_version not available (set TRAEFIK_CHART)"
+	echo "ok 6 # SKIP traefik chart $traefik_version not available (set TRAEFIK_CHART)"
 	exit 0
 fi
 helm template traefik "$traefik_chart" -n traefik -f deploy/k8s/traefik-values.yaml >"$base/traefik.yaml"
@@ -158,4 +233,4 @@ for want in '^  replicas: 2$' '^      maxSurge: 0$' '^      maxUnavailable: 1$' 
 	grep -Eq -- "$want" <<<"$dep" || fail "traefik Deployment lacks $want"
 done
 grep -q '^  maxUnavailable: 1$' <<<"$pdb" || fail "traefik PodDisruptionBudget missing or not maxUnavailable 1: $pdb"
-echo "ok 5 - traefik $traefik_version renders 2 replicas, the PDB, the resources and graceful shutdown"
+echo "ok 6 - traefik $traefik_version renders 2 replicas, the PDB, the resources and graceful shutdown"
