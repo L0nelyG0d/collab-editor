@@ -151,3 +151,9 @@ resource "aws_cloudwatch_dashboard" "red" {
 }
 
 output "red_dashboard_name" { value = aws_cloudwatch_dashboard.red.dashboard_name }
+
+# Target of the obs.<domain> redirect (#289): obs.redirectURL in the chart's
+# values-prod.yaml must stay equal to this.
+output "red_dashboard_url" {
+  value = "https://${var.aws_region}.console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards/dashboard/${aws_cloudwatch_dashboard.red.dashboard_name}"
+}
