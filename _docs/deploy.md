@@ -8,7 +8,8 @@ Production is served on https://collabeditor.com (#11); plain HTTP redirects to 
 
 1. Merge to `main`. After a green CI, the Deploy workflow builds and scans the image, pushes it to ECR under the commit SHA and deploys it to `collab-dev`.
 2. A reviewer approves the `production` environment in GitHub. The same image goes to `collab-prod`, followed by a smoke test.
-3. Check the running version: `kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spec.containers[0].image}'` ends with the merge commit.
+3. Stale runs (#281): only approve the newest run. A run waiting for approval is cancelled automatically when a newer run reaches the approval gate (the `supersede` job). If an old one is still there (`gh run list --workflow deploy.yml --status waiting`; its commit is not the head of `main`), cancel it: `gh run cancel <id>`. If it is approved anyway, `deploy-prod` fails at "Refuse a stale run" before AWS or Helm are touched. A rollout that is already running is never cancelled.
+4. Check the running version: `kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spec.containers[0].image}'` ends with the merge commit.
 
 ## First setup
 

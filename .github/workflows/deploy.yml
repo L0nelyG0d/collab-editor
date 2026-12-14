@@ -22,9 +22,21 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy
-  cancel-in-progress: false
+# Concurrency (#281). The old workflow-level group "deploy" was held by a run
+# whose deploy-prod job waited days for the production approval (a job waiting
+# on an environment still holds its concurrency group), so every newer run
+# queued behind it, and approving the stale run rolled prod back. Now:
+#   - no workflow-level group; deploy-dev and deploy-prod each serialise
+#     themselves with a job-level group and cancel-in-progress: false, so a
+#     rollout (helm upgrade) already running is never cancelled;
+#   - the supersede job cancels older runs only while their status is
+#     "waiting" (parked at the approval gate, nothing rolling), so a newer run
+#     is never blocked by a stale waiting one;
+#   - deploy-prod re-checks, right after the approval and before any AWS
+#     access, that its SHA is still the head of main (scripts/deploy-guard.sh),
+#     which also covers an approval that races the cancellation.
+# Left: a stale run is cancelled only when a newer run reaches the gate; until
+# then it can wait, and the guard is the safety net.
 
 env:
   AWS_REGION: ap-southeast-2
@@ -105,6 +117,9 @@ jobs:
   deploy-dev:
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -143,9 +158,33 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/me)" = 401
           echo "dev smoke test passed"
 
-  deploy-prod:
+  # Frees the approval gate for this run: cancels older runs of this workflow
+  # that are only waiting for the production approval. A run that is rolling
+  # out has status in_progress, not waiting, and is left alone.
+  supersede:
     needs: [build, deploy-dev]
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Cancel older runs waiting for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?status=waiting&per_page=100" \
+            --jq ".workflow_runs[] | select(.id < $GITHUB_RUN_ID) | .id" |
+          while read -r id; do
+            echo "Cancelling run $id: waiting for approval and older than this run"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null || echo "::warning::could not cancel run $id"
+          done
+
+  deploy-prod:
+    needs: [build, deploy-dev, supersede]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
     environment:
       name: production
       url: ${{ env.PROD_URL }}
@@ -167,6 +206,13 @@ jobs:
         with:
           ref: ${{ needs.build.outputs.sha }}
           persist-credentials: false
+      - name: Refuse a stale run (not the head of main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          scripts/deploy-guard.sh "${{ needs.build.outputs.sha }}" "$head" \
+            || { echo "::error::Stale run: ${{ needs.build.outputs.sha }} is not the head of main ($head). Nothing was changed. Cancel this run."; exit 1; }
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
