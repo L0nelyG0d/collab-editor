@@ -82,7 +82,8 @@ ingress:
   # name once DNS and TLS exist. Only collab-prod may leave it empty: the
   # chart refuses an empty host for a route in any other namespace, and a
   # load test needs a host starting with loadtest, which collab-prod refuses
-  # (templates/_helpers.tpl, #242).
+  # (templates/_helpers.tpl, #242). Outside collab-prod any host must be
+  # dev.<domain> or loadtest*.<domain>, never production's (#250).
   host: ""
   # Per-client-IP rate limit at the edge (Traefik middleware): requests per
   # second on average, and the burst. Counted in memory by each Traefik

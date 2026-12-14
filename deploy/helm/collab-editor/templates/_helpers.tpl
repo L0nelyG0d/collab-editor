@@ -62,6 +62,12 @@ traffic. Outside collab-prod a route therefore needs a host, and a load test
 a host of its own whose first label starts with "loadtest"
 (loadtest.<domain>). collab-prod refuses such a host, so a load-test host can
 never be production's.
+Any other release's host is also checked against the host production is
+served on (#250): a host-less production Ingress loses to any Ingress naming
+that host (the ALB DNS name today, the .kz domain later). So outside
+collab-prod a host's first label must be "dev" or start with "loadtest"
+(lower case, no wildcard, no trailing dot), and collab-prod refuses both, so
+the two sets never meet.
 */}}
 {{- define "collab.route.check" -}}
 {{- $host := toString (.Values.ingress.host | default "") -}}
@@ -69,12 +75,18 @@ never be production's.
 {{- if regexMatch "^(?i)loadtest" $host -}}
 {{- fail (printf "ingress.host=%s is for load tests and must not be deployed to collab-prod" $host) -}}
 {{- end -}}
+{{- if regexMatch "^(?i)dev\\." $host -}}
+{{- fail (printf "ingress.host=%s is for other namespaces and must not be deployed to collab-prod" $host) -}}
+{{- end -}}
 {{- else if .Values.ingress.enabled -}}
 {{- if not $host -}}
 {{- fail (printf "ingress.host is empty: outside collab-prod a route needs its own host, or the release in %s shares production's route (an empty host matches every request). Set ingress.host (dev.<domain>, or loadtest.<domain> for a load test) or ingress.enabled: false" .Release.Namespace) -}}
 {{- end -}}
 {{- if and (eq (include "collab.isLoadTest" .) "true") (not (regexMatch "^loadtest[a-z0-9-]*\\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $host)) -}}
 {{- fail (printf "ingress.host=%s: a load test (loadTest: true or a raised ingress.rateLimit) with a route needs its own host, and its first label must start with loadtest (loadtest.<domain>), which collab-prod refuses" $host) -}}
+{{- end -}}
+{{- if not (regexMatch "^(dev|loadtest[a-z0-9-]*)\\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $host) -}}
+{{- fail (printf "ingress.host=%s: outside collab-prod a host's first label must be dev or start with loadtest (dev.<domain>, loadtest.<domain>), which collab-prod refuses, so no other release takes production's host (the ALB name or the domain)" $host) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
