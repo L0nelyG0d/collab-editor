@@ -17,11 +17,12 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | table | columns |
 |---|---|
 | users | id bigserial pk, username text unique, password_hash text, created_at |
-| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, log_bytes bigint default 0, link_role text null in ('viewer','editor'), trashed_at null, created_at, updated_at |
+| documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, log_bytes bigint default 0, version_bytes bigint default 0, link_role text null in ('viewer','editor'), trashed_at null, created_at, updated_at |
 | doc_updates | doc_id fk documents on delete cascade, seq bigint, data bytea, pk (doc_id, seq) |
 | doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
 | access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |
 | doc_versions | id bigserial pk, doc_id fk cascade, name text, state bytea, author_id fk users, created_at |
+| user_usage | user_id pk fk users on delete cascade, docs_count bigint default 0, stored_bytes bigint default 0 |
 
 The owner is `documents.owner_id`; `doc_members` holds everyone else.
 
@@ -37,7 +38,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 - A pending request is dropped when the requester becomes a member (invite, role change) or the owner. Approving a request of someone who is already the owner or a member answers 409 and changes nothing.
 - Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour.
 - Duplicating is open to anyone who can read a document: the copy belongs to the caller, is titled "Copy of <title>" (cut to 200 characters), is restricted, and takes the snapshot and update rows as they are (no members, versions or requests).
-- Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits. Deleting a version frees its count and bytes at once (usage is counted from the rows). A version saved while a transfer runs waits for it and is judged by the owner who then stores it.
+- Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits. Deleting a version frees its count and bytes at once. Usage is read from per-owner counters (`user_usage`, with `documents.log_bytes` and `version_bytes`) that database triggers keep equal to a recount of the rows. A live write re-checks the writer's editing role and is refused with 4403 when it is gone. A version saved while a transfer runs waits for it and is judged by the owner who then stores it.
 - Editors are trusted (#46). The server relays awareness and Yjs updates without interpreting them, so any member with the editor role can change the cursor name or colour shown to others, change comment authors, or store a malformed update or compaction that breaks the document. Viewers cannot write. Grant editing rights only to trusted people and use version history and restore to recover document content.
 - Errors are `{"error":"<message>"}`.
 - Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.

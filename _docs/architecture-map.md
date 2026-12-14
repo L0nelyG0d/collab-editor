@@ -15,7 +15,8 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `documents.go` | Document CRUD, search, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
-| `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction | `documents.go` (`roleSQL`) |
+| `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction; a live write is one statement (`storeUpdateSQL`: owner lock, role re-check, O(1) storage check) | `documents.go` (`roleSQL`), `limits.go` |
+| `limits.go`, `db/schema.sql` | Storage limits; per-owner counters `user_usage` kept by triggers (lock order: users, documents, user_usage) | - |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
 | `store.go`, `db/schema.sql` | Schema applied at every start under an advisory lock, user queries | - |
 
