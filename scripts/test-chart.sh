@@ -4,7 +4,8 @@
 #   1. prod sends Strict-Transport-Security from the edge (#277): a Traefik
 #      headers Middleware with a one-year max-age and forceSTSHeader (TLS ends
 #      at the ALB, so Traefik sees plain HTTP), referenced by the Ingress
-#   2. includeSubDomains and preload stay off until the subdomains serve HTTPS
+#   2. includeSubDomains is on (every subdomain is HTTPS only, #289); preload
+#      stays off
 #   3. ingress.hsts.enabled=false removes the Middleware and its reference
 #   4. a release outside collab-prod cannot take production's traffic (#250):
 #      no Ingress without a host, no production host (collabeditor.com, api.,
@@ -36,9 +37,9 @@ grep -q 'router.middlewares:.*collab-prod-collab-editor-hsts@kubernetescrd' <<<"
 grep -q 'router.middlewares:.*collab-prod-collab-editor-ratelimit@kubernetescrd' <<<"$out" || fail "the Ingress lost the rate limit middleware"
 echo "ok 1 - prod sends HSTS through a Traefik middleware"
 
-grep -q 'stsIncludeSubdomains: false' <<<"$out" || fail "includeSubDomains is not off by default"
+grep -q 'stsIncludeSubdomains: true' <<<"$out" || fail "includeSubDomains is not on"
 grep -q 'stsPreload: false' <<<"$out" || fail "preload is not off by default"
-echo "ok 2 - includeSubDomains and preload are off"
+echo "ok 2 - includeSubDomains is on, preload is off"
 
 off="$(render --set ingress.hsts.enabled=false)"
 ! grep -q 'stsSeconds' <<<"$off" || fail "hsts.enabled=false still renders the middleware"

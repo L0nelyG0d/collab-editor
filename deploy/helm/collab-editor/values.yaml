@@ -91,14 +91,15 @@ ingress:
   rateLimit:
     average: 50
     burst: 100
-  # Strict-Transport-Security from the edge (#277). Only the HTTPS hostname
-  # collabeditor.com is served, so it is on by default; dev has no Ingress.
-  # includeSubDomains stays off until the subdomains (api., dev., obs.) serve
-  # HTTPS too: browsers would otherwise refuse them. Turn it on then.
+  # Strict-Transport-Security from the edge (#277). Every hostname
+  # (collabeditor.com, api., dev., obs.) is HTTPS only: the ALB redirects
+  # HTTP and its certificate covers *.collabeditor.com (#289), so
+  # includeSubDomains is on. A new subdomain must serve HTTPS from the start.
+  # preload stays off: the preload list is hard to leave.
   hsts:
     enabled: true
     maxAge: 31536000
-    includeSubDomains: false
+    includeSubDomains: true
     preload: false
 
 # obs.<domain> (#289): a 302 to the observability dashboard, whose own login
