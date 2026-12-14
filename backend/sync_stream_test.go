@@ -445,3 +445,80 @@ func TestJoinGateUserShare(t *testing.T) {
 		t.Error("the slots were not all returned")
 	}
 }
+
+// #238: on an idle pod, a client that reads its opening state slowly still
+// opens the document: nothing waits for its slot, so nothing takes it away.
+// Here a 2 MiB log of 64 KiB rows, read through a 16 KiB socket at a few
+// hundred KiB/s (about 8 s locally), against a grace of 0.5 s and a
+// minimum rate of 1 MiB/s (2.5 s for this size).
+func TestSyncSlowClientOpensOnIdlePod(t *testing.T) {
+	env := newTestEnv(t)
+	env.srv.hub.joinGrace, env.srv.hub.joinMinRate = 500*time.Millisecond, 1<<20
+	ts := slowServer(env)
+	c, _ := env.registered()
+	id := c.createDoc("Big")["id"].(string)
+	fillLog(t, env, id, 32, 64<<10)
+	conn, err := dialSlow(env, ts.URL, c, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	var read atomic.Int32
+	if err := trickle(conn, 60*time.Millisecond, &read); err != nil {
+		t.Fatalf("the slow client was dropped on an idle pod after %d of 33 frames, at +%v: %v",
+			read.Load(), time.Since(start).Round(time.Millisecond), err)
+	}
+	t.Logf("the slow client opened the 2 MiB log in %v (%d frames)", time.Since(start).Round(time.Millisecond), read.Load())
+}
+
+// #237: joins that read just above the minimum rate, and so are never
+// dropped, must not keep another user's join waiting for the whole of
+// theirs. Four accounts (one slot each of 4) read a 2 MiB log through
+// 16 KiB sockets at a few hundred KiB/s (about 8 s locally), above the
+// minimum of 128 KiB/s (16.5 s for this size with a 0.5 s grace); a fifth
+// user's small document must open within 2 s, and every reader still
+// finishes.
+func TestSyncSlowJoinsYieldSlotsToWaitingJoin(t *testing.T) {
+	env := newTestEnv(t)
+	l := defaultSyncLimits
+	l.MaxJoins = 4
+	env.srv.hub.setLimits(l)
+	env.srv.hub.joinGrace = 500 * time.Millisecond
+	ts := slowServer(env)
+	owner, _ := env.registered()
+	big := owner.createDoc("Big")["id"].(string)
+	fillLog(t, env, big, 32, 64<<10)
+	readers := linkReaders(t, env, []string{big}, 4)
+	errs := make(chan error, len(readers))
+	for _, r := range readers {
+		conn, err := dialSlow(env, ts.URL, r, big)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			var read atomic.Int32
+			if err := trickle(conn, 50*time.Millisecond, &read); err != nil {
+				errs <- fmt.Errorf("a reader was dropped after %d of 33 frames: %w", read.Load(), err)
+				return
+			}
+			errs <- nil
+		}()
+	}
+	time.Sleep(700 * time.Millisecond) // the four joins hold every slot
+
+	c, _ := env.registered()
+	w, res, err := env.dial(c, c.createDoc("Small")["id"].(string))
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	start := time.Now()
+	if !readFrames(w).untilSyncDone(t, 2*time.Second) {
+		t.Fatal("the fifth user's join did not open within 2 s while four slow joins held the slots")
+	}
+	t.Logf("the fifth user opened in %v", time.Since(start).Round(time.Millisecond))
+	for range readers {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
