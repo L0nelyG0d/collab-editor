@@ -141,6 +141,7 @@ describe('CollabProvider: offline diff after SYNC_DONE', () => {
     const { sockets, doc, timers } = setup()
     sync(sockets.last)
     doc.getText('t').insert(0, 'lost ack')
+    timers.advance(300) // the coalescing window
     const first = updates(sockets.last)[0]
     sockets.last.serverClose(1006)
     timers.runNext()
@@ -180,13 +181,15 @@ describe('CollabProvider: offline diff after SYNC_DONE', () => {
 })
 
 describe('CollabProvider: live updates and acks', () => {
-  it('sends each local change with increasing message ids and is saved once all are acked', () => {
-    const { sockets, doc, provider } = setup()
+  it('sends each window of changes with increasing message ids and is saved once all are acked', () => {
+    const { sockets, doc, provider, timers } = setup()
     const ws = sockets.last
     sync(ws)
 
     doc.getText('t').insert(0, 'a')
+    timers.advance(300)
     doc.getText('t').insert(1, 'b')
+    timers.advance(300)
     const sent = updates(ws)
     expect(sent.map((m) => m.messageId)).toEqual([1, 2])
     expect(provider.status).toBe('syncing')
@@ -418,7 +421,7 @@ describe('CollabProvider: awareness', () => {
   })
 
   it('restores its own state when a remote update overwrites its client id', () => {
-    const { sockets, provider, doc } = setup()
+    const { sockets, provider, doc, timers } = setup()
     const ws = sockets.last
     sync(ws)
     provider.awareness.setLocalStateField('user', { id: 1, name: 'amara', color: '#C2255C' })
@@ -431,7 +434,8 @@ describe('CollabProvider: awareness', () => {
     spoof.destroy()
 
     expect(provider.awareness.getLocalState()).toMatchObject({ user: { name: 'amara' } })
-    // …and tells the room, so every peer drops the forged entry.
+    // …and tells the room (within the coalescing window), so every peer drops the forged entry.
+    timers.advance(300)
     expect(ws.messages.filter((m) => m.type === MsgType.AWARENESS).length).toBeGreaterThan(sentBefore)
   })
 
@@ -662,7 +666,9 @@ describe('CollabProvider: coalescing outgoing updates (#181)', () => {
     const { sockets, provider, timers } = setup()
     const ws = sockets.last
     sync(ws)
-    const awareness = () => ws.messages.filter((m) => m.type === MsgType.AWARENESS)
+    // Skip the introduction sent when the socket opened.
+    const intro = ws.messages.length
+    const awareness = () => ws.messages.slice(intro).filter((m) => m.type === MsgType.AWARENESS)
     for (let i = 0; i < 10; i++) {
       provider.awareness.setLocalStateField('cursor', { pos: i })
       timers.advance(20)
