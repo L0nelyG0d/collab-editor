@@ -81,8 +81,10 @@ func syncLimitsFromEnv(getenv func(string) string) (syncLimits, error) {
 }
 
 // shutdownTimeout is how long run waits for the HTTP server and the
-// staggered closes together: the close window and 5 s for the last close
-// handshakes, at least 10 s.
+// staggered closes together: the close window and a 5 s margin, at least
+// 10 s. run returns once the last batch is posted (hubDone), without
+// waiting for its close handshakes, so the last batch may see 1006 instead
+// of 1001; the clients reconnect either way.
 func shutdownTimeout(closeWindow time.Duration) time.Duration {
 	return max(10*time.Second, closeWindow+5*time.Second)
 }

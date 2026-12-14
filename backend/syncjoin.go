@@ -19,21 +19,29 @@ import (
 // join that reads slowly holds only its share and never the whole budget
 // (#225). Its slot it holds until SYNC_DONE is written. A join that has
 // held its slot for joinGrace and sees another join wait for a slot gives
-// its slot up at its next frame or piece and queues again behind it
-// (#237), so a slow join delays the others by about joinGrace, however
-// large its document; while no join waits it keeps its slot, so a slow
-// client on an idle pod still opens its document (#238). Only a single
-// write that is too slow drops the client (writeTimeout).
+// its slot up at its next log frame or piece and queues again behind it
+// (#237). Inside a large value it yields only between pieces, so a slow
+// join delays the others by joinGrace plus the rest of what it is writing:
+// for log rows one frame (up to about 12 s for a whole piece); for a
+// snapshot or a larger row the rest of the current piece, up to four
+// fragments of writeTimeout(joinFragment) each, about 50 s in all (#246).
+// While no join waits it keeps its slot, so a slow client on an idle pod
+// still opens its document (#238), unless the value it streams is
+// compacted while half written: then the join is aborted and the retry
+// starts over (#247). Only a single write that is too slow drops the
+// client (writeTimeout).
 
 const (
 	// joinGrace is how long a join keeps its slot while other joins wait
-	// for one: as long as one write may take (syncWriteTimeout).
+	// for one, before it yields at its next frame or piece: the fixed part
+	// of one write's timeout (syncWriteTimeout); a write of n bytes may
+	// take that plus n at joinMinRate (writeTimeout).
 	joinGrace = syncWriteTimeout
 	// joinMinRate, 128 KiB/s (about 1 Mbit/s): one write of n bytes of the
 	// opening state may take syncWriteTimeout plus n at this rate. Large
 	// values are written in 64 KiB fragments (joinFragment), so a client
-	// that reads a snapshot at 16 KiB/s still opens it; a log row up to a
-	// piece is one frame and needs about n / 12 s.
+	// that reads a snapshot at 16 KiB/s still opens it; a log row of up to
+	// a piece is one frame, with up to about 12 s.
 	joinMinRate = 128 << 10
 )
 
