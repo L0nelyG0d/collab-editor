@@ -714,17 +714,7 @@ func TestSchemaApplyDoesNotMakeARequestTheDeadlockVictim(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	var owner, writer int64
-	var doc string
-	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('owner', 'x') RETURNING id").Scan(&owner); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('writer', 'x') RETURNING id").Scan(&writer); err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.QueryRow(ctx, "INSERT INTO documents (owner_id, title) VALUES ($1, 'd') RETURNING id::text", owner).Scan(&doc); err != nil {
-		t.Fatal(err)
-	}
+	owner, writer, doc := ownerWriterAndDocument(t, pool)
 	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
 
 	// A live write of another owner is in flight: it holds user_usage.
@@ -764,16 +754,7 @@ func TestSchemaApplyDoesNotMakeARequestTheDeadlockVictim(t *testing.T) {
 		})
 	}()
 	// Once the request waits too (or has finished), the live write ends.
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && len(request) == 0; time.Sleep(10 * time.Millisecond) {
-		var waiting int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks
-			WHERE locktype = 'relation' AND relation = 'user_usage'::regclass AND NOT granted`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting >= 2 {
-			break
-		}
-	}
+	waitForTwoWaitersOn(t, pool, "user_usage", request)
 	if err := live.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -783,5 +764,37 @@ func TestSchemaApplyDoesNotMakeARequestTheDeadlockVictim(t *testing.T) {
 	}
 	if r := <-done; r.err != nil || !r.applied {
 		t.Fatalf("apply: applied %t, %v; want applied", r.applied, r.err)
+	}
+}
+
+// ownerWriterAndDocument adds two users and a document of the first.
+func ownerWriterAndDocument(t *testing.T, pool *pgxpool.Pool) (owner, writer int64, doc string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('owner', 'x') RETURNING id").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO users (username, password_hash) VALUES ('writer', 'x') RETURNING id").Scan(&writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "INSERT INTO documents (owner_id, title) VALUES ($1, 'd') RETURNING id::text", owner).Scan(&doc); err != nil {
+		t.Fatal(err)
+	}
+	return owner, writer, doc
+}
+
+// waitForTwoWaitersOn waits up to 2 s until two sessions wait for a lock on
+// table, or until finished has a result.
+func waitForTwoWaitersOn(t *testing.T, pool *pgxpool.Pool, table string, finished chan error) {
+	t.Helper()
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && len(finished) == 0; time.Sleep(10 * time.Millisecond) {
+		var waiting int
+		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks
+			WHERE locktype = 'relation' AND relation = $1::regclass AND NOT granted`, table).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= 2 {
+			return
+		}
 	}
 }
