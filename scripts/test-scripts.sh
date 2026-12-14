@@ -104,7 +104,9 @@ for args in "$chart/values-loadtest.yaml" "$chart/values-prod.yaml $chart/values
 	[ ! -e "$base/calls" ] || fail "deploy-eks.sh called $(head -1 "$base/calls") before refusing"
 done
 rm -f "$base/calls"
-(cd "$ROOT" && PATH="$stubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r \
+# As the Deploy workflow runs it: an admin's run also compares dev's
+# JWT_SECRET with production's (#249), which these empty stubs cannot answer.
+(cd "$ROOT" && PATH="$stubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r DEPLOY_APP_ONLY=1 \
 	scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml" "$chart/values-loadtest.yaml") >"$base/deploy.log" 2>&1 \
 	|| fail "deploy-eks.sh refused the load-test overlay for collab-dev: $(cat "$base/deploy.log")"
 grep -q -- "-f $chart/values-dev.yaml -f $chart/values-loadtest.yaml" "$base/calls" || fail "deploy-eks.sh did not layer both values files: $(cat "$base/calls")"

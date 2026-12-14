@@ -26,7 +26,12 @@
 # load test, must name its own Secrets Manager secret in
 # NAMESPACE_RUNTIME_SECRET_ID. Outside collab-prod the DATABASE_URL must use
 # the namespace's own database and user (collab-dev -> collab_dev,
-# collab-loadtest -> collab_loadtest), so no other namespace reaches prod data.
+# collab-loadtest -> collab_loadtest), checked the way pgx reads the URL, query
+# included, so no other namespace reaches prod data; and its JWT_SECRET must
+# not be production's, compared by digest with the production secret (#249).
+# The Deploy workflow's dev deploy (DEPLOY_APP_ONLY=1) skips that comparison:
+# its role cannot read production's secret. All of this happens before
+# anything in the cluster changes.
 #
 # PgBouncer (#186): deploy/helm/pgbouncer/values-<env>.yaml (env = the
 # namespace without "collab-"; PGBOUNCER_VALUES overrides the file) decides.
@@ -77,6 +82,8 @@ helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
   "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \
   || { echo "deploy: the chart refused these values for $namespace; nothing was deployed" >&2; exit 1; }
 
+[[ "$namespace" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+  || { echo "deploy: $namespace is not a Kubernetes namespace name" >&2; exit 1; }
 own_db="${namespace//-/_}"
 prod_db="collab"
 if [[ "$namespace" != "collab-prod" ]]; then
@@ -103,17 +110,8 @@ aws ecr describe-images --region "$region" --repository-name "${repo##*/}" \
   --image-ids imageTag="$sha" >/dev/null \
   || { echo "image tag $sha is not in ECR" >&2; exit 1; }
 
-aws eks update-kubeconfig --region "$region" --name "$cluster" --alias "$cluster" >/dev/null
-
-if [[ "${DEPLOY_APP_ONLY:-0}" != "1" ]]; then
-  kubectl apply -f deploy/k8s/deployer-rbac.yaml >/dev/null
-  helm repo add traefik https://traefik.github.io/charts >/dev/null 2>&1 || true
-  helm repo update traefik >/dev/null
-  helm upgrade --install traefik traefik/traefik --version "$traefik_chart_version" \
-    --namespace traefik --create-namespace \
-    -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
-fi
-
+# The runtime secret is read and checked before anything in the cluster
+# changes (the cluster-scoped parts below included).
 if [[ "$namespace" == "collab-prod" ]]; then
   secret_id="${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}"
   runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
@@ -126,11 +124,57 @@ else
     runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
       --secret-id "$NAMESPACE_RUNTIME_SECRET_ID" --query SecretString --output text)"
   fi
-  # Never let another namespace run on the prod database. The message must
-  # not hold the URL.
-  jq -e --arg db "$own_db" '.DATABASE_URL | test("^postgres://" + $db + ":[^@]+@[^/]+/" + $db + "\\?")' \
-    <<<"$runtime_json" >/dev/null \
-    || { echo "DATABASE_URL does not point to $own_db; deploy to $namespace stopped" >&2; exit 1; }
+  # Never let another namespace run on the prod database. The URL is checked
+  # the way pgx reads it (#249): pgx applies dbname, database, user, password,
+  # host, port, service and options from the query over the path and the user
+  # info, so the user and the path must be the namespace's own database and
+  # only a fixed list of query keys is allowed (sslmode, connect_timeout,
+  # application_name, the pool_* keys of pgxpool), with plain values. Anything
+  # this cannot read that way (another scheme, an encoded key, a fragment,
+  # several hosts) is refused. Neither the message nor jq's errors show the URL.
+  jq -e --arg db "$own_db" '
+    .DATABASE_URL as $u
+    | ($u | type) == "string"
+      and ($u | test("^postgres://" + $db + ":[^@/?#]+@[A-Za-z0-9.-]+(:[0-9]+)?/" + $db + "[?][^#]+$"))
+      and ($u | sub("^[^?]*[?]"; "") | split("&")
+           | all(test("^(sslmode|connect_timeout|application_name|pool_[a-z_]+)=[A-Za-z0-9_.:-]+$")))' \
+    <<<"$runtime_json" >/dev/null 2>&1 \
+    || { echo "DATABASE_URL does not point to $own_db; deploy to $namespace stopped. It must be postgres://$own_db:<password>@<host>[:port]/$own_db?<params>, with only sslmode, connect_timeout, application_name and pool_* as params" >&2; exit 1; }
+  # Its own JWT_SECRET, never production's (#249): a production JWT_SECRET
+  # would make every cookie issued here a valid production session for the
+  # user with the same id. Compared by SHA-256 digest; no value is printed or
+  # put on a command line.
+  jq -e '(.JWT_SECRET | type) == "string" and (.JWT_SECRET | length) > 0' <<<"$runtime_json" >/dev/null 2>&1 \
+    || { echo "deploy: the runtime secret of $namespace has no JWT_SECRET; deploy stopped" >&2; exit 1; }
+  if [[ "$namespace" == "collab-dev" && "${DEPLOY_APP_ONLY:-0}" == "1" ]]; then
+    # The Deploy workflow's dev role may read only the dev parameter, whose
+    # JWT_SECRET is Terraform's own random_password.jwt_dev.
+    echo "deploy: JWT_SECRET of $namespace not compared with production's (the Deploy workflow's dev role cannot read it)"
+  else
+    jwt_digest() {
+      jq -je '.JWT_SECRET | if type == "string" and length > 0 then . else error("no JWT_SECRET") end' 2>/dev/null \
+        | sha256sum | cut -d' ' -f1
+    }
+    own_jwt_digest="$(jwt_digest <<<"$runtime_json")"
+    prod_jwt_digest="$(aws secretsmanager get-secret-value --region "$region" \
+      --secret-id "${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}" --query SecretString --output text \
+      | jwt_digest)" \
+      || { echo "deploy: could not read production's JWT_SECRET to compare it with $namespace's; nothing was applied" >&2; exit 1; }
+    [[ "$own_jwt_digest" != "$prod_jwt_digest" ]] \
+      || { echo "deploy: the runtime secret of $namespace has production's JWT_SECRET; give it its own (for example openssl rand -base64 48); nothing was applied" >&2; exit 1; }
+    unset own_jwt_digest prod_jwt_digest
+  fi
+fi
+
+aws eks update-kubeconfig --region "$region" --name "$cluster" --alias "$cluster" >/dev/null
+
+if [[ "${DEPLOY_APP_ONLY:-0}" != "1" ]]; then
+  kubectl apply -f deploy/k8s/deployer-rbac.yaml >/dev/null
+  helm repo add traefik https://traefik.github.io/charts >/dev/null 2>&1 || true
+  helm repo update traefik >/dev/null
+  helm upgrade --install traefik traefik/traefik --version "$traefik_chart_version" \
+    --namespace traefik --create-namespace \
+    -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
 fi
 
 pgbouncer_values="${PGBOUNCER_VALUES:-deploy/helm/pgbouncer/values-${namespace#collab-}.yaml}"
