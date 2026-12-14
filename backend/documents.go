@@ -400,10 +400,16 @@ func (s *Server) duplicateDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 // purgeTrash deletes documents trashed longer than trashRetention ago and
-// returns how many.
+// returns how many. It locks their owners' accounts first, in id order, like
+// every write that changes usage counters of several owners (#180), so it
+// cannot deadlock with a transfer or a live write.
 func purgeTrash(ctx context.Context, db *pgxpool.Pool) (int64, error) {
-	tag, err := db.Exec(ctx,
-		"DELETE FROM documents WHERE trashed_at < now() - make_interval(secs => $1)", trashRetention.Seconds())
+	tag, err := db.Exec(ctx, `WITH owners AS (
+		SELECT id FROM users WHERE id IN (
+			SELECT owner_id FROM documents WHERE trashed_at < now() - make_interval(secs => $1))
+		ORDER BY id FOR NO KEY UPDATE)
+		DELETE FROM documents WHERE trashed_at < now() - make_interval(secs => $1)
+		AND owner_id IN (SELECT id FROM owners)`, trashRetention.Seconds())
 	return tag.RowsAffected(), err
 }
 

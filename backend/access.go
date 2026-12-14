@@ -351,8 +351,8 @@ func (s *Server) transfer(ctx context.Context, docID string, me int64, username 
 // included, does not fit a new owner who has count documents and used bytes.
 func (s *Server) checkTransferFits(ctx context.Context, tx pgx.Tx, docID string, count int, used int64) error {
 	var size int64
-	err := tx.QueryRow(ctx, `SELECT (`+documentBytesSQL+`)
-		+ (SELECT COALESCE(sum(octet_length(state)), 0) FROM doc_versions WHERE doc_id = $1::uuid)`, docID).Scan(&size)
+	err := tx.QueryRow(ctx, `SELECT COALESCE(octet_length(snapshot), 0) + log_bytes + version_bytes
+		FROM documents WHERE id = $1::uuid`, docID).Scan(&size)
 	if err != nil {
 		return err
 	}

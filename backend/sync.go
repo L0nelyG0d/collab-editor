@@ -47,7 +47,8 @@ const (
 	syncMaxQueued = 64 << 20
 )
 
-// errRoleChanged: the caller's role changed between handshake and join.
+// errRoleChanged: the caller's role changed between handshake and join, or
+// a writer no longer has an editing role when its update is stored.
 var errRoleChanged = errors.New("role changed")
 
 // hub owns one room per document with connected clients.
@@ -304,10 +305,16 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
-	seq, snapshotSeq, err := rm.storeUpdate(ctx, data)
+	seq, snapshotSeq, err := rm.storeUpdate(ctx, c.userID, data)
 	switch {
 	case errors.Is(err, errStorageFull):
 		c.closeWith(closeStorageFull, "storage full")
+		rm.drop(c)
+		return
+	case errors.Is(err, errRoleChanged):
+		// Access was removed, possibly on another server that could not
+		// close this connection: the update is not stored.
+		c.closeWith(closeForbidden, "access changed")
 		rm.drop(c)
 		return
 	case errors.Is(err, errNotFound):
@@ -334,41 +341,79 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 	rm.maybeAskCompact(c, seq, snapshotSeq)
 }
 
-// storeUpdate appends data to the document's log. The owner's account is
-// locked first (see lockUsage), so writes in all of the owner's rooms, on any
-// server, are checked one after another against the byte limit: the limit is
-// never passed. errStorageFull when data does not fit.
-func (rm *room) storeUpdate(ctx context.Context, data []byte) (seq, snapshotSeq int64, err error) {
+// storeUpdateSQL appends update $2 to document $1 for writer $3 when it fits
+// the owner's storage limit $4, in one statement: one round trip and its own
+// transaction (#180). Locks are taken in the order of lockUsage: the owner's
+// account (own), then the document's row (doc), then the owner's counters
+// (quota), whose lock also reads them as last committed. The writer must
+// still have an editing role, read in the same statement, so a role removed
+// on another server stops the next write. The result row says why nothing
+// was written: no row when the document is gone; doc_owner differs from
+// owner when a transfer committed after the owner was read.
+var storeUpdateSQL = `WITH own AS (
+	SELECT u.id FROM documents d JOIN users u ON u.id = d.owner_id
+	WHERE d.id = $1::uuid
+	FOR NO KEY UPDATE OF u
+), doc AS (
+	SELECT d.owner_id, d.trashed_at IS NULL AS live, ` + roleSQL("$3") + ` AS role
+	FROM documents d CROSS JOIN own
+	LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = $3
+	WHERE d.id = $1::uuid
+	FOR NO KEY UPDATE OF d
+), quota AS (
+	SELECT x.stored_bytes FROM user_usage x JOIN doc ON doc.owner_id = x.user_id JOIN own ON own.id = x.user_id
+	FOR NO KEY UPDATE OF x
+), upd AS (
+	UPDATE documents d SET last_seq = d.last_seq + 1, updated_at = now()
+	FROM doc, quota
+	WHERE d.id = $1::uuid AND doc.live AND doc.role IN ('owner', 'editor')
+		AND quota.stored_bytes + octet_length($2::bytea) <= $4
+	RETURNING d.last_seq, d.snapshot_seq
+), ins AS (
+	INSERT INTO doc_updates (doc_id, seq, data) SELECT $1::uuid, last_seq, $2::bytea FROM upd
+)
+SELECT own.id, doc.owner_id, doc.live, doc.role, quota.stored_bytes, upd.last_seq, upd.snapshot_seq
+FROM own LEFT JOIN doc ON true LEFT JOIN quota ON true LEFT JOIN upd ON true`
+
+// storeUpdate appends data, written by user writer, to the document's log.
+// The owner's account is locked first (see lockUsage), so writes in all of
+// the owner's rooms, on any server, are checked one after another against
+// the byte limit: the limit is never passed. errStorageFull when data does
+// not fit, errRoleChanged when writer can no longer edit.
+func (rm *room) storeUpdate(ctx context.Context, writer int64, data []byte) (seq, snapshotSeq int64, err error) {
 	for range 3 { // the owner may change between reading and locking
-		err = pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
-			owner, used, err := lockDocumentOwner(ctx, tx, rm.id)
-			if err != nil {
-				return err
-			}
-			if used+int64(len(data)) > rm.hub.maxStorage() {
-				return errStorageFull
-			}
-			var now int64
-			err = tx.QueryRow(ctx,
-				"UPDATE documents SET last_seq = last_seq + 1, updated_at = now() WHERE id = $1::uuid AND trashed_at IS NULL RETURNING last_seq, snapshot_seq, owner_id",
-				rm.id).Scan(&seq, &snapshotSeq, &now)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return errNotFound
-			}
-			if err != nil {
-				return err
-			}
-			if now != owner {
-				return errOwnerChanged
-			}
-			_, err = tx.Exec(ctx, "INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, $2, $3)", rm.id, seq, data)
-			return err
-		})
+		seq, snapshotSeq, err = rm.tryStoreUpdate(ctx, writer, data)
 		if !errors.Is(err, errOwnerChanged) {
 			return seq, snapshotSeq, err
 		}
 	}
 	return 0, 0, err
+}
+
+func (rm *room) tryStoreUpdate(ctx context.Context, writer int64, data []byte) (int64, int64, error) {
+	var owner int64
+	var docOwner, stored, seq, snapshotSeq *int64
+	var live *bool
+	var role *string
+	err := rm.hub.db.QueryRow(ctx, storeUpdateSQL, rm.id, data, writer, rm.hub.maxStorage()).
+		Scan(&owner, &docOwner, &live, &role, &stored, &seq, &snapshotSeq)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, 0, errNotFound
+	case err != nil:
+		return 0, 0, err
+	case docOwner == nil || !*live:
+		return 0, 0, errNotFound // deleted or trashed
+	case *docOwner != owner:
+		return 0, 0, errOwnerChanged
+	case role == nil || (*role != roleOwner && *role != roleEditor):
+		return 0, 0, errRoleChanged
+	case seq != nil:
+		return *seq, *snapshotSeq, nil
+	case stored != nil && *stored+int64(len(data)) > rm.hub.maxStorage():
+		return 0, 0, errStorageFull
+	}
+	return 0, 0, errors.New("live write not stored")
 }
 
 // resync closes every connection with 1001 because rows were committed by

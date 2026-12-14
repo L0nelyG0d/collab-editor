@@ -94,18 +94,17 @@ func (l limits) ownMembershipsError() error {
 const membershipsFullSQL = `SELECT count(*) >= $2 FROM (SELECT 1 FROM doc_members WHERE user_id = $1 LIMIT $2) m`
 
 // usageSQL counts the documents of user $1 and the bytes stored for them:
-// snapshots, update log and versions. octet_length reads only the size, not
-// the content. The update log is read from documents.log_bytes, kept by
-// triggers (db/schema.sql), so the cost of this query, paid by every live
-// write under the owner's lock, does not grow with the number of log rows
-// (#92); it reads one row per document and its versions, both limited. A
-// fixed query: the user is always a bound argument.
+// snapshots, update log and versions. It is the full recount that the
+// counters in user_usage replace (#180): triggers (db/schema.sql) keep them
+// equal to it, and tests compare the two. A fixed query: the user is always
+// a bound argument.
 const usageSQL = `SELECT (SELECT count(*) FROM documents WHERE owner_id = $1),
 	(SELECT COALESCE(sum(COALESCE(octet_length(snapshot), 0) + log_bytes), 0) FROM documents WHERE owner_id = $1)
 	+ (SELECT COALESCE(sum(octet_length(x.state)), 0) FROM doc_versions x JOIN documents o ON o.id = x.doc_id WHERE o.owner_id = $1)`
 
 // lockUsage locks userID's account against other limited writes until tx ends
-// and returns what it holds. tx must be READ COMMITTED: the counts then see
+// and returns what it holds. tx must be READ COMMITTED: the counters are read
+// by a statement of their own, after the lock is granted, so they include
 // what the previous lock holder committed. Take this lock before any lock on
 // a document, always in that order.
 func lockUsage(ctx context.Context, tx pgx.Tx, userID int64) (documents int, bytes int64, err error) {
@@ -113,7 +112,12 @@ func lockUsage(ctx context.Context, tx pgx.Tx, userID int64) (documents int, byt
 	if _, err = tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", userID); err != nil {
 		return 0, 0, err
 	}
-	err = tx.QueryRow(ctx, usageSQL, userID).Scan(&documents, &bytes)
+	return usageOf(ctx, tx, userID)
+}
+
+// usageOf reads userID's counters (O(1), #180).
+func usageOf(ctx context.Context, tx pgx.Tx, userID int64) (documents int, bytes int64, err error) {
+	err = tx.QueryRow(ctx, "SELECT docs_count, stored_bytes FROM user_usage WHERE user_id = $1", userID).Scan(&documents, &bytes)
 	return documents, bytes, err
 }
 
@@ -129,14 +133,15 @@ var (
 // may commit between the two steps; callers compare the owner they then read
 // under the document's row lock.
 func lockDocumentOwner(ctx context.Context, tx pgx.Tx, docID string) (owner, bytes int64, err error) {
-	err = tx.QueryRow(ctx, "SELECT owner_id FROM documents WHERE id = $1::uuid", docID).Scan(&owner)
+	err = tx.QueryRow(ctx, `SELECT u.id FROM documents d JOIN users u ON u.id = d.owner_id
+		WHERE d.id = $1::uuid FOR NO KEY UPDATE OF u`, docID).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, errNotFound
 	}
 	if err != nil {
 		return 0, 0, err
 	}
-	_, bytes, err = lockUsage(ctx, tx, owner)
+	_, bytes, err = usageOf(ctx, tx, owner)
 	return owner, bytes, err
 }
 

@@ -184,9 +184,9 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteVersion handles DELETE /api/documents/{id}/versions/{versionId}: the
-// owner deletes any version, an editor only the versions they saved. Usage
-// is counted from the rows, so deleting frees the count and the bytes at
-// once and needs no owner lock.
+// owner deletes any version, an editor only the versions they saved. A
+// trigger lowers the owner's counters in the same transaction, so deleting
+// frees the count and the bytes at once; freeing needs no owner lock.
 func (s *Server) deleteVersion(w http.ResponseWriter, r *http.Request) {
 	d, ok := s.loadDocument(w, r)
 	if !ok {
