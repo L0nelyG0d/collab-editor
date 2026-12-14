@@ -11,6 +11,10 @@ export interface CollabSession {
   provider: CollabProvider
 }
 
+// A leave can finish after another editor for the same document has opened in
+// this tab. The departing session must then leave the shared mark to that editor.
+const noteOwners = new Map<string, symbol>()
+
 interface LocalCopy {
   /** The device's stored copy has been applied (or there was none). */
   ready: boolean
@@ -54,10 +58,15 @@ export function useCollabSession(
     //   never load when IndexedDB fails), only a note this session set is
     //   cleared, and only when there was none at the start: the device then
     //   held no edits the server lacks (#96).
+    const noteKey = `${userId}:${docId}`
+    const noteOwner = Symbol()
+    noteOwners.set(noteKey, noteOwner)
+    const ownsNote = () => noteOwners.get(noteKey) === noteOwner
     const notedAtStart = offlineProfile.isUnsynced(userId, docId)
     let loaded = false
     let offered = false
     let noted: boolean | null = null
+    let mayClearOnLeave = false
     const mayClear = () => provider.isSynced && offered && (loaded || (!notedAtStart && noted === true))
     // The note is one key per user and document, shared by every tab, so
     // another tab that has synced may clear it while this one still holds
@@ -81,7 +90,15 @@ export function useCollabSession(
     }
     const onStorage = (e: StorageEvent) => {
       // A whole clear (e.key null) is a log out elsewhere: leave it alone.
-      if (alive && e.key !== null && offlineProfile.isUnsyncedKey(e.key, userId, docId)) noteUnsynced(true)
+      if (e.key === null) {
+        mayClearOnLeave = false
+      } else if (offlineProfile.isUnsyncedKey(e.key, userId, docId)) {
+        if (alive) noteUnsynced(true)
+        else if (e.newValue !== null) mayClearOnLeave = false
+        else if (ownsNote() && noted === true && provider.hasUnsavedChanges && !offlineProfile.isUnsynced(userId, docId)) {
+          offlineProfile.setUnsynced(userId, docId, true)
+        }
+      }
     }
     const onSynced = () => {
       offered = !provider.isReadOnly
@@ -105,21 +122,34 @@ export function useCollabSession(
       },
       settle,
     )
-    const teardown = () => {
+    const teardown = (discard: boolean) => {
       if (!alive) return
       alive = false
+      mayClearOnLeave = !provider.isReadOnly && mayClear()
       provider.off('status', onStatus)
       provider.off('synced', onSynced)
       doc.off('update', onLocalEdit)
-      window.removeEventListener('storage', onStorage)
-      provider.destroy()
-      copy.destroy()
-      doc.destroy()
       setSession(null)
       setLocal({ ready: false, hasContent: false })
+
+      const finish = (saved: boolean) => {
+        window.removeEventListener('storage', onStorage)
+        if (ownsNote()) {
+          noteOwners.delete(noteKey)
+          if (saved && mayClearOnLeave) offlineProfile.setUnsynced(userId, docId, false)
+        }
+        copy.destroy()
+        doc.destroy()
+      }
+      if (discard) {
+        provider.destroy()
+        finish(false)
+      } else {
+        void provider.leave().then(finish)
+      }
     }
-    teardownRef.current = teardown
-    return teardown
+    teardownRef.current = () => teardown(true)
+    return () => teardown(false)
     // readOnly is deliberately not a dependency: a role change is applied
     // below without rebuilding the document.
   }, [docId, userId, createSocket, localStore, generation])

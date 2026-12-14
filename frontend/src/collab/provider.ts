@@ -90,6 +90,7 @@ type CollabProviderEvents = {
 const OPEN = 1
 const DEFAULT_BACKOFF = { baseMs: 500, maxMs: 30_000 }
 const DEFAULT_COALESCE_MS = 300
+const DEFAULT_LEAVE_TIMEOUT_MS = 2000
 /** Frame bytes around an UPDATE payload: type u8 + message id u32. */
 const UPDATE_OVERHEAD = 1 + 4
 
@@ -140,6 +141,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private stoppedReason: StopReason | null = null
   private lastStatusKey = ''
   private destroyed = false
+  private leaving = false
+  private leavePromise: Promise<boolean> | null = null
+  private settleLeave: ((saved: boolean) => void) | null = null
   /** Our own awareness state as we last set it; restored if a remote update overwrites it. */
   private ownAwareness: Record<string, unknown> | null = null
   /** Local changes of the current window, not sent yet. */
@@ -211,7 +215,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   }
 
   connect() {
-    if (this.destroyed || this.stoppedReason === 'incompatible') return
+    if (this.destroyed || this.leaving || this.stoppedReason === 'incompatible') return
     this.wantConnection = true
     this.stoppedReason = null
     this.cancelRetry()
@@ -221,7 +225,7 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
 
   /** Reconnect now, forgetting backoff and any stop reason (except 'incompatible'). */
   reconnect() {
-    if (this.stoppedReason === 'incompatible') return
+    if (this.leaving || this.stoppedReason === 'incompatible') return
     this.attempt = 0
     this.closeSocket()
     this.connect()
@@ -245,8 +249,43 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
     this.emitStatus()
   }
 
+  /**
+   * Flushes the coalescing window and waits for ACKs before leaving the room.
+   * A drop or timeout cannot tell us what the server stored, so keep the
+   * unsynced mark unless all local changes are known to have been saved.
+   */
+  leave(timeoutMs = DEFAULT_LEAVE_TIMEOUT_MS): Promise<boolean> {
+    if (this.leavePromise) return this.leavePromise
+    if (this.destroyed) return Promise.resolve(false)
+
+    this.leaving = true
+    this.wantConnection = false
+    this.cancelRetry()
+    this.flushNow()
+    this.leavePromise = new Promise((resolve) => {
+      const timeout = this.timers.setTimeout(() => {
+        this.settleLeave?.(false)
+        this.destroy()
+      }, timeoutMs)
+      this.settleLeave = (saved) => {
+        this.timers.clearTimeout(timeout)
+        this.settleLeave = null
+        resolve(saved)
+      }
+    })
+    this.finishLeaveIfDrained()
+    return this.leavePromise
+  }
+
+  private finishLeaveIfDrained = () => {
+    if (!this.settleLeave || (this.ws && (this.pending.size > 0 || this.buffered.length > 0))) return
+    this.settleLeave(!this.hasUnsavedChanges)
+    this.destroy()
+  }
+
   override destroy() {
     if (this.destroyed) return
+    this.settleLeave?.(false)
     this.disconnect()
     this.destroyed = true
     this.doc.off('update', this.onDocUpdate)
@@ -402,8 +441,13 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
   private send(msg: ClientMessage): boolean {
     const ws = this.ws
     if (!ws || ws.readyState !== OPEN) return false
-    ws.send(encodeClientMessage(msg))
-    return true
+    const frame = encodeClientMessage(msg)
+    try {
+      ws.send(frame)
+      return true
+    } catch {
+      return false
+    }
   }
 
   // ---- incoming ----
@@ -692,6 +736,9 @@ export class CollabProvider extends ObservableV2<CollabProviderEvents> {
 
   /** Emits 'status' when the status or "has unsaved changes" changes. */
   private emitStatus() {
+    // Let the current flush enqueue all of its frames before deciding whether
+    // the connection drained. Test transports may acknowledge during send().
+    if (this.settleLeave) queueMicrotask(this.finishLeaveIfDrained)
     const status = this.status
     const key = `${status}:${this.hasUnsavedChanges}:${this.stoppedReason}`
     if (key === this.lastStatusKey) return
