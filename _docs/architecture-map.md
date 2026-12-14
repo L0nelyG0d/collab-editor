@@ -21,7 +21,7 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `syncjoin.go` | A join's opening state, streamed by the connection's writer in 255 KiB pieces (one 512 KiB share of the budget each); yields its slot to a waiting join after a 10 s lease; follows compaction during the join | `sync.go`, `synclimits.go` |
 | `limits.go`, `db/schema.sql` | Storage limits; per-owner counters `user_usage` kept by triggers (lock order: users, documents, user_usage) | - |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
-| `store.go`, `db/schema.sql` | Schema applied at every start under an advisory lock, user queries | - |
+| `store.go`, `db/schema.sql` | Schema applied under an advisory lock when `schema_version` records an older version or another hash (start or `server migrate`, #178, #204), user queries | - |
 
 Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`, `testdb_test.go`, the WebSocket client in `sync_test.go`. List a new database test in `known-skips.txt`.
 
@@ -51,6 +51,7 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | `.github/workflows/ci.yml` | Checks on every pull request and push to `main` | `backend/`, `frontend/`, `openapi.yaml`, `Dockerfile` |
 | `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod | `ci.yml`, `Dockerfile`, `scripts/deploy-eks.sh`, the OIDC role from `infra/` |
 | `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml` | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
+| `deploy/helm/pgbouncer/` | In-cluster PgBouncer in transaction mode between the app pool and RDS, off by default (#186); `files/start.sh` builds its config from the runtime Secret | `scripts/deploy-eks.sh` and `scripts/runtime-secret.sh` (`DATABASE_URL` through it, `DATABASE_LISTEN_URL` direct), `.github/workflows/pgbouncer.yml`, `scripts/pgbouncer-test.sh` |
 | `deploy/k8s/` | Traefik values, RBAC of the CI deployer | The EKS cluster and deploy role from `infra/` |
 | `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC | AWS; `environments/prod` keeps its state in the bucket from `bootstrap` |
 

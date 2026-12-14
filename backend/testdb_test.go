@@ -58,7 +58,7 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	sharedPoolOnce.Do(func() {
 		sharedPool, sharedPoolErr = pgxpool.New(context.Background(), url)
 		if sharedPoolErr == nil {
-			sharedPoolErr = applySchema(context.Background(), sharedPool)
+			_, sharedPoolErr = ensureSchema(context.Background(), sharedPool)
 		}
 	})
 	if sharedPoolErr != nil {

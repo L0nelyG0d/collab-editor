@@ -32,6 +32,12 @@
 //
 // "server healthcheck" exits 0 when GET /healthz on PORT answers 200; the
 // container image has no shell or curl, so its health check runs this.
+//
+// "server migrate" applies db/schema.sql to DATABASE_URL and exits 0, for a
+// job that runs before a rollout; when the database already records this
+// schema version and hash, or a newer version, it changes nothing (#178,
+// #204). A server start does the same check, so a start against a current
+// schema takes no table locks.
 package main
 
 import (
@@ -109,6 +115,13 @@ func main() {
 		return
 	}
 	slog.SetDefault(newLogger(os.Stdout))
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		if err := migrate(os.Getenv); err != nil {
+			slog.Error("migrate failed", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("server stopped", slog.Any("error", err))
 		os.Exit(1)
@@ -126,6 +139,35 @@ func healthcheck(url string) error {
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("healthcheck: %s answered %d", url, res.StatusCode)
 	}
+	return nil
+}
+
+// migrateTimeout bounds the migrate command, which may wait for the advisory
+// lock and retries a schema change while its tables are busy; the waits of one
+// attempt for table locks are at most schemaLockTimeout together, so readers are
+// never queued longer (#205, #215). It exits non-zero if the tables stay busy for the whole budget.
+const migrateTimeout = 5 * time.Minute
+
+// migrate applies the schema to DATABASE_URL unless it is current.
+func migrate(getenv func(string) string) error {
+	url := getenv("DATABASE_URL")
+	if url == "" {
+		return errors.New("DATABASE_URL is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, migrateTimeout)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		return fmt.Errorf("database config: %w", err)
+	}
+	defer pool.Close()
+	applied, err := ensureSchema(ctx, pool)
+	if err != nil {
+		return err
+	}
+	slog.Info("schema", slog.Bool("applied", applied), slog.String("hash", schemaHash(schemaSQL)))
 	return nil
 }
 
@@ -161,7 +203,7 @@ func run() error {
 	defer pool.Close()
 
 	schemaCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err = applySchema(schemaCtx, pool)
+	_, err = ensureSchema(schemaCtx, pool)
 	cancel()
 	if err != nil {
 		return err

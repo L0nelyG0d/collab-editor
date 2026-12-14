@@ -23,8 +23,9 @@ appEnv: production
 # (infra/environments/prod/main.tf, aws_vpc.main).
 trustedProxies: "10.42.0.0/16"
 
-# Kubernetes Secret with DATABASE_URL and JWT_SECRET, created by the deploy
-# step from AWS Secrets Manager. Never in values or in git.
+# Kubernetes Secret with DATABASE_URL, DATABASE_LISTEN_URL and JWT_SECRET,
+# created by the deploy step from AWS Secrets Manager (dev: SSM). Never in
+# values or in git.
 runtimeSecretName: collab-editor-runtime
 
 resources:
@@ -74,6 +75,13 @@ rateLimits:
 # Set only by values-loadtest.yaml: the chart refuses to render it into the
 # collab-prod namespace.
 loadTest: false
+
+# Set by scripts/deploy-eks.sh: true when deploy/helm/pgbouncer/values-<env>.yaml
+# enables PgBouncer, so the pods restart when DATABASE_URL in the runtime
+# Secret switches between PgBouncer and RDS (#186). The URLs themselves are
+# only in the Secret.
+pgbouncer:
+  enabled: false
 
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,
 # DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME. Size maxConns so that
