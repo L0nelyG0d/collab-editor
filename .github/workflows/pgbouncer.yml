@@ -16,6 +16,7 @@ on:
       - scripts/runtime-secret.sh
       - scripts/deploy-eks.sh
       - .github/quality/pgbouncer-trivy.rego
+      - .github/quality/pgbouncer-trivy_test.rego
       - .github/workflows/pgbouncer.yml
   pull_request:
     paths: *paths
@@ -45,10 +46,11 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.3
-      - name: Runtime Secret and chart
+      - name: Runtime Secret, chart and Trivy policy
         run: |
           scripts/pgbouncer-test.sh secret
           scripts/pgbouncer-test.sh chart
+          scripts/pgbouncer-test.sh policy
       - name: Start PostgreSQL with a SCRAM password
         run: |
           password="$(openssl rand -hex 24)"

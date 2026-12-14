@@ -2,7 +2,7 @@
 # Tests for the PgBouncer setup (#186): `make test-pgbouncer`, and CI
 # (.github/workflows/pgbouncer.yml).
 #
-#   scripts/pgbouncer-test.sh [secret|chart|backend|all]   (default all)
+#   scripts/pgbouncer-test.sh [secret|chart|policy|backend|all]   (default all)
 #   scripts/pgbouncer-test.sh image    prints the pinned image reference
 #
 #   secret   scripts/runtime-secret.sh: DATABASE_URL through PgBouncer,
@@ -10,6 +10,9 @@
 #   chart    deploy/helm/pgbouncer: off by default, pool sizes per
 #            environment, image pinned by digest, no secret in any rendered
 #            file. Needs helm 3.8+ (or HELM="docker run ... alpine/helm").
+#   policy   .github/quality/pgbouncer-trivy.rego, the Trivy ignore policy of
+#            the image scan: its tests in pgbouncer-trivy_test.rego, run with
+#            the pinned OPA image (docker; OPA="opa" uses a local one).
 #   backend  starts the pinned PgBouncer image (docker) with the chart's
 #            files/start.sh in transaction mode in front of a PostgreSQL,
 #            runs the whole backend suite through it (TEST_DATABASE_URL as
@@ -42,6 +45,23 @@ image() {
 	digest="$(sed -n 's/^  digest: *\(sha256:[0-9a-f]\{64\}\).*/\1/p' "$CHART/values.yaml" | head -1)"
 	[ -n "$repo" ] && [ -n "$digest" ] || fail "no image repository and digest in $CHART/values.yaml"
 	echo "$repo@$digest"
+}
+
+# OPA 1.23.2 (Docker Hub, static build), multi-arch index digest.
+OPA_IMAGE="docker.io/openpolicyagent/opa:1.23.2-static@sha256:b80fa434c2b3bc6ebe218cb5d49dc4569eaf9fa2c17f49240345c87e63983de3"
+
+test_policy() {
+	local dir="$ROOT/.github/quality"
+	local -a opa
+	if [ -n "${OPA:-}" ]; then
+		read -r -a opa <<<"$OPA"
+	else
+		opa=(docker run --rm -v "$dir:/policy:ro" "$OPA_IMAGE")
+		dir=/policy
+	fi
+	"${opa[@]}" test -v "$dir/pgbouncer-trivy.rego" "$dir/pgbouncer-trivy_test.rego" ||
+		fail "pgbouncer-trivy.rego: policy tests"
+	echo "ok - pgbouncer-trivy.rego: reviewed findings expire, CRITICAL is never ignored"
 }
 
 test_secret() {
@@ -177,11 +197,13 @@ case "$what" in
 image) image ;;
 secret) test_secret ;;
 chart) test_chart ;;
+policy) test_policy ;;
 backend) test_backend ;;
 all)
 	test_secret
 	test_chart
+	test_policy
 	test_backend
 	;;
-*) fail "usage: $0 [secret|chart|backend|all|image]" ;;
+*) fail "usage: $0 [secret|chart|policy|backend|all|image]" ;;
 esac
