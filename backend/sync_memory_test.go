@@ -323,11 +323,13 @@ func TestSyncJoinWaveMemoryBounded(t *testing.T) {
 	env := newTestEnv(t)
 	limit := defaultSyncLimits.MaxJoinBytes
 	c, _ := env.registered()
-	const docs, sockets, size = 40, 200, 1 << 20
+	const docs, users, sockets, size = 40, 8, 200, 1 << 20
 	ids := make([]string, docs)
 	for i := range ids {
 		ids[i] = c.createDoc("Wave")["id"].(string)
 	}
+	// The wave is of many users; one user gets a quarter of the join slots.
+	readers := linkReaders(t, env, ids, users)
 	// Random bytes: TOAST would compress repeated ones to almost nothing.
 	if _, err := env.srv.DB.Exec(context.Background(), `
 		UPDATE documents SET snapshot = (
@@ -377,7 +379,7 @@ func TestSyncJoinWaveMemoryBounded(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range sockets {
 		wg.Go(func() {
-			conn, err := dialSlow(env, ts.URL, c, ids[i%docs])
+			conn, err := dialSlow(env, ts.URL, readers[i%users], ids[i%docs])
 			if err != nil {
 				errs <- err
 				return

@@ -210,24 +210,26 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 	limit := defaultSyncLimits.MaxJoinBytes
 	bound := limit + limit/5
 	t.Run("log over the budget", func(t *testing.T) {
+		// Loopback buffers are fine here: a join that loads the whole log
+		// holds it in the heap whatever the socket.
 		env := newTestEnv(t)
-		ts := slowServer(env)
 		c, _ := env.registered()
 		id := c.createDoc("Huge")["id"].(string)
 		fillLog(t, env, id, 100, 1<<20)
 		var err error
 		grew := heapGrowth(func() {
-			var conn *websocket.Conn
-			if conn, err = dialSlow(env, ts.URL, c, id); err != nil {
+			w, res, derr := env.dial(c, id)
+			if derr != nil {
+				err = fmt.Errorf("dial: %w (response %v)", derr, res)
 				return
 			}
 			time.Sleep(time.Second)
-			err = discardUntilSyncDone(conn)
+			err = discardUntilSyncDone(w.conn)
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("one join of a 100 MiB log: heap grew %d MiB; join limit %d MiB", grew>>20, limit>>20)
+		t.Logf("one join of a 100 MiB log: heap grew %d KiB; join limit %d MiB", grew>>10, limit>>20)
 		if grew > bound {
 			t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
 		}
@@ -235,19 +237,22 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 	t.Run("8 MiB snapshots", func(t *testing.T) {
 		env := newTestEnv(t)
 		ts := slowServer(env)
-		c, _ := env.registered()
-		const docs, sockets = 16, 100
+		owner, _ := env.registered()
+		// 32 sockets, as many as join slots, of four users (a user gets a
+		// quarter of the slots), to 16 documents anyone with the link reads.
+		const docs, users, sockets = 16, 4, 32
 		ids := make([]string, docs)
 		for i := range ids {
-			ids[i] = c.createDoc("Wide")["id"].(string)
+			ids[i] = owner.createDoc("Wide")["id"].(string)
 		}
+		readers := linkReaders(t, env, ids, users)
 		fillSnapshots(t, env, ids, 8<<20)
 		var failed atomic.Int32
 		grew := heapGrowth(func() {
 			var wg sync.WaitGroup
 			for i := range sockets {
 				wg.Go(func() {
-					conn, err := dialSlow(env, ts.URL, c, ids[i%docs])
+					conn, err := dialSlow(env, ts.URL, readers[i%users], ids[i%docs])
 					if err == nil {
 						time.Sleep(time.Second)
 						err = discardUntilSyncDone(conn)
@@ -260,7 +265,7 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 			}
 			wg.Wait()
 		})
-		t.Logf("%d joins of 8 MiB snapshots: heap grew %d MiB; join limit %d MiB", sockets, grew>>20, limit>>20)
+		t.Logf("%d joins of 8 MiB snapshots: heap grew %d KiB; join limit %d MiB", sockets, grew>>10, limit>>20)
 		if n := failed.Load(); n > 0 {
 			t.Errorf("%d of %d sockets did not reach SYNC_DONE", n, sockets)
 		}
@@ -268,6 +273,21 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 			t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
 		}
 	})
+}
+
+// linkReaders opens ids to anyone with the link, as viewers, and returns n
+// new users to read them.
+func linkReaders(t *testing.T, env *testEnv, ids []string, n int) []*client {
+	t.Helper()
+	if _, err := env.srv.DB.Exec(context.Background(),
+		`UPDATE documents SET link_role = 'viewer' WHERE id = ANY($1::uuid[])`, ids); err != nil {
+		t.Fatal(err)
+	}
+	readers := make([]*client, n)
+	for i := range readers {
+		readers[i], _ = env.registered()
+	}
+	return readers
 }
 
 // The opening state is read in pieces: a snapshot and a log row larger than
