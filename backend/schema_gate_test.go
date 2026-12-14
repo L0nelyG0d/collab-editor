@@ -622,21 +622,29 @@ func TestSchemaApplyBoundsTheTotalWaitOfDocuments(t *testing.T) {
 	}
 }
 
-// A deadlock between the schema apply and a request is retried like a busy
-// table, so a start or "server migrate" does not fail at once (#215).
+// A deadlock between the schema apply and another transaction is retried
+// like a busy table, so a start or "server migrate" does not fail at once
+// (#215, #221). The table-lock phase cannot deadlock any more (its waits end
+// before any deadlock check, #220), so the cycle is formed while the file
+// runs: the file waits for a lock outside the app's tables (an advisory lock
+// here) that the other transaction holds, and that transaction then reads
+// documents, which the apply holds. The apply waited first, so PostgreSQL
+// aborts it with 40P01 after deadlock_timeout; it must retry and apply.
 func TestSchemaApplyRetriesAfterADeadlock(t *testing.T) {
 	pool := openPool(t, emptyDatabase(t))
 	ctx := context.Background()
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	const key = 7_243_221
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1) +
+		fmt.Sprintf("\nSELECT pg_advisory_xact_lock(%d);\n", key)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // ended below
-	if _, err := tx.Exec(ctx, "SELECT count(*) FROM doc_members"); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", key); err != nil {
 		t.Fatal(err)
 	}
 	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -650,15 +658,38 @@ func TestSchemaApplyRetriesAfterADeadlock(t *testing.T) {
 		applied, err := ensureSchemaSQL(applyCtx, pool, changed)
 		done <- result{applied, err}
 	}()
-	waitForLockRequest(t, pool, "doc_members")
-	// The request now reads documents, and ends whatever happened to it.
-	rctx, stop := context.WithTimeout(ctx, 5*time.Second)
-	tx.Exec(rctx, "SELECT count(*) FROM documents") //nolint:errcheck // may be the deadlock victim
+	// The apply holds every table and waits for the advisory lock.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype = 'advisory' AND objid = $1 AND NOT granted)`, key).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the apply does not wait for the advisory lock")
+		}
+	}
+	// The transaction now reads documents: a deadlock, with the apply as the
+	// victim. The read goes through once the apply's attempt is rolled back.
+	start := time.Now()
+	rctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	_, err = tx.Exec(rctx, "SELECT count(*) FROM documents")
 	stop()
-	tx.Rollback(ctx) //nolint:errcheck // ends the request
+	if err != nil {
+		t.Fatalf("the read of documents failed: %v; want the apply to be the deadlock victim", err)
+	}
+	if waited := time.Since(start); waited < 500*time.Millisecond {
+		t.Fatalf("the read of documents waited only %s: no deadlock was formed", waited)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	r := <-done
 	if r.err != nil || !r.applied {
-		t.Fatalf("apply after a deadlock with a request: applied %t, %v; want applied", r.applied, r.err)
+		t.Fatalf("apply after a deadlock: applied %t, %v; want applied", r.applied, r.err)
 	}
 }
 
