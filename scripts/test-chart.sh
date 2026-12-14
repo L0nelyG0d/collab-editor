@@ -9,6 +9,11 @@
 #   4. a release outside collab-prod cannot take production's traffic (#250):
 #      no Ingress without a host, no production host (collabeditor.com, api.,
 #      obs.), no ALB DNS name (*.elb.amazonaws.com) and no wildcard host
+#   5. prod serves collabeditor.com and api.collabeditor.com, and /healthz for
+#      any Host (the ALB health check sends the node IP)
+#   6. dev serves dev.collabeditor.com only, with HSTS (#289)
+#   7. obs.collabeditor.com redirects (302) to obs.redirectURL in prod only,
+#      and nothing renders while the URL is empty
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -83,7 +88,10 @@ done
 refused_host collab-loadtest "$alb" -f "$chart/values-loadtest.yaml" --set loadTest=false
 echo "ok 4 - outside collab-prod the chart refuses production's hosts, the ALB name, wildcards and no host"
 
-out="$(render_ns collab-prod)"
+# template <file>: the documents rendered from templates/<file> (stdin).
+template() { awk -v src="# Source: collab-editor/templates/$1" '$0 == src {p=1; next} /^---/ {p=0} p'; }
+
+out="$(render_ns collab-prod | template ingress.yaml)"
 hosts="$(grep -E '^    - host:' <<<"$out" | sed 's/.*host: //' | tr -d '"' | tr '\n' ' ')"
 [[ "$hosts" == "collabeditor.com api.collabeditor.com " ]] || fail "prod hosts are '$hosts', want collabeditor.com api.collabeditor.com"
 grep -A3 -E '^    - http:$' <<<"$out" | grep -q 'path: /healthz' || fail "prod has no host-less /healthz rule for the ALB health check"
@@ -92,3 +100,27 @@ grep -A4 -E '^    - http:$' <<<"$out" | grep -q 'pathType: Exact' || fail "the h
 refused "healthCheckRoute" collab-dev --set ingress.enabled=true --set 'ingress.hosts={dev.example.test}' --set ingress.healthCheckRoute=true
 refused "no host in prod" collab-prod --set 'ingress.hosts=null'
 echo "ok 5 - prod serves collabeditor.com and api.collabeditor.com, plus /healthz for any Host (ALB health check)"
+
+out="$(render_ns collab-dev)" || fail "dev does not render: $out"
+hosts="$(grep -E '^ *- host:' <<<"$out" | sed 's/.*host: //' | tr -d '"' | tr '\n' ' ')"
+[[ "$hosts" == "dev.collabeditor.com " ]] || fail "dev hosts are '$hosts', want dev.collabeditor.com"
+grep -q 'router.middlewares:.*collab-dev-collab-editor-hsts@kubernetescrd' <<<"$out" || fail "dev has no HSTS"
+! grep -q 'redirectRegex' <<<"$out" || fail "dev renders the obs redirect"
+! template ingress.yaml <<<"$out" | grep -q 'path: /healthz' || fail "dev renders the host-less /healthz rule"
+echo "ok 6 - dev serves dev.collabeditor.com with HSTS"
+
+out="$(render_ns collab-prod)"
+obs="$(template obs-redirect.yaml <<<"$out")"
+grep -q 'host: "obs.collabeditor.com"' <<<"$obs" || fail "prod has no Ingress for obs.collabeditor.com"
+grep -q 'replacement: "https://ap-southeast-2.console.aws.amazon.com/cloudwatch/home?region=ap-southeast-2#dashboards/dashboard/collab-editor-prod-red"' <<<"$out" \
+	|| fail "obs does not redirect to the RED dashboard"
+grep -q 'permanent: false' <<<"$out" || fail "the obs redirect is permanent; want 302"
+grep -q 'router.middlewares: collab-prod-collab-editor-hsts@kubernetescrd,collab-prod-collab-editor-ratelimit@kubernetescrd,collab-prod-collab-editor-obs-redirect@kubernetescrd' <<<"$obs" \
+	|| fail "the obs Ingress does not run HSTS, the rate limit and then the redirect"
+none="$(render_ns collab-prod --set-string obs.redirectURL=)"
+! grep -qE 'redirectRegex|obs.collabeditor.com' <<<"$none" || fail "an empty obs.redirectURL still renders the redirect"
+refused "obs in dev" collab-dev --set-string obs.redirectURL=https://example.test/
+for url in http://example.test/ 'https://example.test/$1'; do
+	if out="$(render_ns collab-prod --set-string "obs.redirectURL=$url")"; then fail "obs.redirectURL=$url rendered"; fi
+done
+echo "ok 7 - obs.collabeditor.com redirects to the dashboard in prod only"

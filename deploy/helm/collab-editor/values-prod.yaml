@@ -8,3 +8,7 @@ ingress:
     - collabeditor.com
     - api.collabeditor.com
   healthCheckRoute: true
+
+obs:
+  # terraform output red_dashboard_url (infra/environments/prod/red_dashboard.tf).
+  redirectURL: https://ap-southeast-2.console.aws.amazon.com/cloudwatch/home?region=ap-southeast-2#dashboards/dashboard/collab-editor-prod-red

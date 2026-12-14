@@ -101,6 +101,14 @@ ingress:
     includeSubDomains: false
     preload: false
 
+# obs.<domain> (#289): a 302 to the observability dashboard, whose own login
+# protects it (today the CloudWatch RED dashboard: AWS console login). Not
+# rendered while redirectURL is empty; set in values-prod.yaml only, and the
+# host is refused outside collab-prod (#250). Needs ingress.enabled.
+obs:
+  host: obs.collabeditor.com
+  redirectURL: ""
+
 # Only meaningful with replicaCount > 1 (see above); a PDB that requires 1 of
 # 1 pod would block node drains forever.
 pdb:
