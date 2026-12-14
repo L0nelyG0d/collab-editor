@@ -1,5 +1,5 @@
-// Rule tests for go-session-state-through-pool (#231), run with
-// semgrep --test --config .github/quality/semgrep.yml .github/quality/semgrep-tests/
+// Tests for the rule go-session-state-through-pool.yml (#231), run with
+// semgrep --test .github/quality/semgrep-rules/
 // Not compiled: it only feeds the rule.
 package fixtures
 
