@@ -23,8 +23,15 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
 | P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | in review | `issue-214-invalid-text` |
 | P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
+| P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
 
 ## Details
+
+### P-16 A stale deploy run blocks newer runs and can roll prod back
+- **Where:** `.github/workflows/deploy.yml` (workflow-level `concurrency: deploy`), `scripts/deploy-guard.sh`
+- **Cause:** a run waiting for the `production` approval held the group; newer runs queued behind it; approving the old run deployed an old image.
+- **Done:** no workflow-level group; job-level groups (never cancelling a running rollout); a `supersede` job cancels older runs that are only waiting; `deploy-prod` refuses a SHA that is not the head of `main` before any AWS access. Test: `scripts/test-deploy-guard.sh` (CI job `chart`), reproduced first as `test: reproduce #281`.
+- **Left:** QA and review. actionlint was not run locally (no Docker); the CI `workflows` job runs it. An old run is cancelled only when a newer one reaches the gate.
 
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`
