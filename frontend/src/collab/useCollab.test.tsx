@@ -93,6 +93,58 @@ describe('useCollabSession: the unsynced mark', () => {
   const DOC = 'doc-1'
   const mark = `collab:unsynced:${USER}:${DOC}`
 
+  async function editInsideWindow() {
+    localStorage.removeItem(mark)
+    const store = new MemoryDocStore()
+    const server = new FakeSyncServer()
+    const socket = new FakeWebSocket('ws://test/api/documents/doc-1/ws')
+    const createSocket = () => socket
+    const { result, unmount } = renderHook(() =>
+      useCollabSession(DOC, USER, createSocket, store, false),
+    )
+    // Open the connection and let the local copy settle before typing.
+    server.accept(socket)
+    act(() => server.flush())
+    await waitFor(() => expect(result.current.local.ready).toBe(true))
+    const { doc, provider } = result.current.session!
+    expect(provider.isSynced).toBe(true)
+
+    act(() => doc.getText('t').insert(0, 'before leaving'))
+    expect(localStorage.getItem(mark)).toBe('1')
+    expect(server.log).toHaveLength(0)
+    return { server, socket, store, unmount }
+  }
+
+  it('clears an unsynced mark after an edit flushed on leave is acknowledged (#227)', async () => {
+    const { server, unmount } = await editInsideWindow()
+    unmount()
+    expect(localStorage.getItem(mark)).toBe('1')
+    server.flush()
+
+    await waitFor(() => expect(localStorage.getItem(mark)).toBeNull())
+    const stored = server.storedDoc()
+    expect(stored.getText('t').toString()).toBe('before leaving')
+    stored.destroy()
+  })
+
+  it('keeps an unsynced mark and the local edit when the connection drops during leave (#227)', async () => {
+    const { server, socket, store, unmount } = await editInsideWindow()
+    unmount()
+    // The client must still be waiting for an ACK when the connection drops.
+    expect(socket.closedByClient).toBeNull()
+    server.closeAll(1006)
+    server.flush()
+
+    expect(server.log).toHaveLength(0)
+    expect(localStorage.getItem(mark)).toBe('1')
+    const savedCopy = new Y.Doc()
+    const handle = store.open(USER, DOC, savedCopy)
+    await handle.whenLoaded
+    expect(savedCopy.getText('t').toString()).toBe('before leaving')
+    handle.destroy()
+    savedCopy.destroy()
+  })
+
   it('keeps the mark of offline edits loaded while read-only until a sync sends them, also when the role becomes editor without a reconnect (#95)', async () => {
     localStorage.clear()
     // The device holds an offline edit the server lacks, and remembers that.
