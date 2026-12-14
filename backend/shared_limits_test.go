@@ -426,3 +426,41 @@ func TestPurgeSkipsLockedRateLimitRows(t *testing.T) {
 	}
 	_, _ = db.Exec(context.Background(), "DELETE FROM rate_limits WHERE key = $1", held)
 }
+
+// A peer's application clock must not restart a window opened by another pod.
+func TestLimiterUsesDatabaseClockAcrossPods(t *testing.T) {
+	t.Parallel()
+	a, b := sharedEnvs(t)
+	b.clock.Advance(2 * limitWindow)
+	b.srv.Now = b.clock.Now
+	key := "skew"
+	if wait := takeAttempt(t, a.srv.limiter, []string{key}, []int{1}); wait != 0 {
+		t.Fatalf("first attempt refused for %v", wait)
+	}
+	if wait := takeAttempt(t, b.srv.limiter, []string{key}, []int{1}); wait <= 0 || wait > limitWindow {
+		t.Errorf("attempt on a fast pod returned wait %v, want a live database window", wait)
+	}
+}
+
+// The purge and limiter must agree about whether a window is still live.
+// This runs serially because purgeOnce affects the shared test database.
+func TestLimiterUsesDatabaseClockForPurge(t *testing.T) {
+	env := newTestEnv(t)
+	env.clock.Advance(-2 * limitWindow)
+	ctx := t.Context()
+	db := env.srv.DB
+	if _, err := db.Exec(ctx, "DELETE FROM job_runs WHERE job = $1", purgeJob); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(context.Background(), "DELETE FROM job_runs WHERE job = $1", purgeJob) })
+	key := "skew-purge"
+	if wait := takeAttempt(t, env.srv.limiter, []string{key}, []int{1}); wait != 0 {
+		t.Fatalf("first attempt refused for %v", wait)
+	}
+	if ran, _, err := purgeOnce(ctx, db); err != nil || !ran {
+		t.Fatalf("purge: ran=%v, err=%v", ran, err)
+	}
+	if wait := takeAttempt(t, env.srv.limiter, []string{key}, []int{1}); wait <= 0 || wait > limitWindow {
+		t.Errorf("attempt after purge on a slow pod returned wait %v, want a live database window", wait)
+	}
+}
