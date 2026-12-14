@@ -20,6 +20,11 @@ spec:
   template:
     metadata:
       labels: {{- include "collab.labels" . | nindent 8 }}
+      annotations:
+        # The runtime Secret's DATABASE_URL leads to PgBouncer or straight to
+        # RDS (scripts/deploy-eks.sh, #186). A Secret change alone does not
+        # restart the pods; a change of route here does.
+        collab-editor/database-route: {{ ternary "pgbouncer" "direct" .Values.pgbouncer.enabled | quote }}
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
