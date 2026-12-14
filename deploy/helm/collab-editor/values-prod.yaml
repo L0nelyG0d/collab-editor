@@ -1,2 +1,10 @@
 # Served on https://collabeditor.com (#11): the session cookie is Secure.
 appEnv: production
+
+ingress:
+  # The app and its API on the same release (#289). Outside collab-prod the
+  # chart refuses these hosts (#250).
+  hosts:
+    - collabeditor.com
+    - api.collabeditor.com
+  healthCheckRoute: true

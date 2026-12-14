@@ -82,3 +82,13 @@ done
 # The load-test overlay with its flag turned off is still not production.
 refused_host collab-loadtest "$alb" -f "$chart/values-loadtest.yaml" --set loadTest=false
 echo "ok 4 - outside collab-prod the chart refuses production's hosts, the ALB name, wildcards and no host"
+
+out="$(render_ns collab-prod)"
+hosts="$(grep -E '^    - host:' <<<"$out" | sed 's/.*host: //' | tr -d '"' | tr '\n' ' ')"
+[[ "$hosts" == "collabeditor.com api.collabeditor.com " ]] || fail "prod hosts are '$hosts', want collabeditor.com api.collabeditor.com"
+grep -A3 -E '^    - http:$' <<<"$out" | grep -q 'path: /healthz' || fail "prod has no host-less /healthz rule for the ALB health check"
+grep -A4 -E '^    - http:$' <<<"$out" | grep -q 'pathType: Exact' || fail "the host-less /healthz rule is not Exact"
+[[ "$(grep -c -E '^    - http:$' <<<"$out")" == 1 ]] || fail "prod has more than one host-less rule"
+refused "healthCheckRoute" collab-dev --set ingress.enabled=true --set 'ingress.hosts={dev.example.test}' --set ingress.healthCheckRoute=true
+refused "no host in prod" collab-prod --set 'ingress.hosts=null'
+echo "ok 5 - prod serves collabeditor.com and api.collabeditor.com, plus /healthz for any Host (ALB health check)"

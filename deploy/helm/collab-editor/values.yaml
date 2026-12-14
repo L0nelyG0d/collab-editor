@@ -78,9 +78,15 @@ db:
 ingress:
   enabled: true
   className: traefik
-  # Empty host matches any Host (the temporary ALB DNS name). Set the domain
-  # name once DNS and TLS exist.
-  host: ""
+  # Hosts this release serves (Host + PathPrefix /). Required: a rule without
+  # a host would catch every Host on the shared ALB (#250). Outside collab-prod
+  # the chart refuses production's hosts (collab.productionHosts in
+  # templates/_helpers.tpl), the ALB DNS name (*.elb.amazonaws.com) and
+  # wildcards. All hosts share the ALB's wildcard certificate (#289).
+  hosts: []
+  # Adds a host-less rule for the exact path /healthz, which the ALB health
+  # check calls with the node's IP as Host. collab-prod only.
+  healthCheckRoute: false
   # Per-client-IP rate limit at the edge (Traefik middleware).
   rateLimit:
     average: 50
