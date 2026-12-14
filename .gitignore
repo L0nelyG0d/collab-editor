@@ -28,3 +28,6 @@ __pycache__/
 
 # Go build output
 /backend/backend
+
+# Clones made by scripts/install-skills.sh (#262)
+.agents/.cache/

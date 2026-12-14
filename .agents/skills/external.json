@@ -1,0 +1,23 @@
+{
+  "comment": "Open-source skills installed by scripts/install-skills.sh from pinned commits (#262). Installed files are git-ignored; see docs/agents/SKILLS_INVENTORY.md.",
+  "sources": {
+    "anthropics-skills": {
+      "repo": "https://github.com/anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "license": "Apache-2.0"
+    },
+    "gstack": {
+      "repo": "https://github.com/garrytan/gstack",
+      "commit": "c4ac0b61147bd2e93e478c548659531d586106ed",
+      "license": "MIT"
+    }
+  },
+  "skills": [
+    { "name": "frontend-design", "source": "anthropics-skills", "path": "skills/frontend-design" },
+    { "name": "webapp-testing", "source": "anthropics-skills", "path": "skills/webapp-testing" },
+    { "name": "skill-creator", "source": "anthropics-skills", "path": "skills/skill-creator" },
+    { "name": "doc-coauthoring", "source": "anthropics-skills", "path": "skills/doc-coauthoring" },
+    { "name": "pdf", "source": "anthropics-skills", "path": "skills/pdf" },
+    { "name": "gstack", "source": "gstack", "path": ".", "provides": ["office-hours", "spec", "review", "qa", "test-audit", "ci-audit", "document-release", "retro", "diagram"] }
+  ]
+}
