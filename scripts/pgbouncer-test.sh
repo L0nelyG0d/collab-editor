@@ -2,11 +2,14 @@
 # Tests for the PgBouncer setup (#186): `make test-pgbouncer`, and CI
 # (.github/workflows/pgbouncer.yml).
 #
-#   scripts/pgbouncer-test.sh [secret|chart|policy|backend|all]   (default all)
+#   scripts/pgbouncer-test.sh [secret|deploy|chart|policy|backend|all]   (default all)
 #   scripts/pgbouncer-test.sh image    prints the pinned image reference
 #
 #   secret   scripts/runtime-secret.sh: DATABASE_URL through PgBouncer,
 #            DATABASE_LISTEN_URL direct, errors that never echo the URL.
+#   deploy   scripts/deploy-eks.sh with stubbed aws, helm and kubectl: when
+#            the app rollout fails after the switch to PgBouncer, the
+#            runtime Secret goes back to the direct URL and the app restarts.
 #   chart    deploy/helm/pgbouncer: off by default, pool sizes per
 #            environment, image pinned by digest, no secret in any rendered
 #            file. Needs helm 3.8+ (or HELM="docker run ... alpine/helm").
@@ -93,6 +96,74 @@ test_secret() {
 		! grep -q FAKEpw <<<"$out" || fail "runtime-secret.sh printed the password in an error"
 	done
 	echo "ok - runtime-secret.sh refuses malformed URLs without printing them"
+}
+
+# Runs scripts/deploy-eks.sh for collab-prod with PgBouncer on, against
+# stubs that log every call to $1/calls and keep each applied Secret as
+# $1/secret.N. HELM_FAIL names a stub call that fails ("app": helm upgrade of
+# collab-editor). Prints deploy-eks.sh's exit status.
+run_deploy() {
+	local base="$1" stubs="$1/stubs"
+	mkdir -p "$stubs"
+	cat >"$stubs/aws" <<-'STUB'
+		#!/bin/sh
+		echo "aws $*" >>"$BASE/calls"
+		case "$*" in *get-secret-value*) printf '%s\n' "$FAKE_RUNTIME_JSON" ;; esac
+	STUB
+	cat >"$stubs/helm" <<-'STUB'
+		#!/bin/sh
+		echo "helm $*" >>"$BASE/calls"
+		case "$1 $2 $3" in
+		"template pgbouncer "*) echo "kind: Deployment" ;;
+		"upgrade --install collab-editor") [ "$HELM_FAIL" != app ] || exit 1 ;;
+		"status pgbouncer "*) exit 1 ;;
+		esac
+	STUB
+	cat >"$stubs/kubectl" <<-'STUB'
+		#!/bin/sh
+		echo "kubectl $*" >>"$BASE/calls"
+		case "$*" in
+		"apply -f -")
+			n=$(ls "$BASE" | grep -c '^secret\.' || true)
+			cat >"$BASE/secret.$((n + 1))"
+			;;
+		esac
+	STUB
+	chmod +x "$stubs/aws" "$stubs/helm" "$stubs/kubectl"
+	local status=0
+	(cd "$ROOT" && BASE="$base" PATH="$stubs:$PATH" DEPLOY_APP_ONLY=1 CLUSTER_NAME=c \
+		ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s PGBOUNCER_VALUES="$CHART/values-prod.yaml" \
+		scripts/deploy-eks.sh 0000000 collab-prod "$ROOT/deploy/helm/collab-editor/values-prod.yaml") \
+		>"$base/deploy.log" 2>&1 || status=$?
+	echo "$status"
+}
+
+test_deploy() {
+	local fake='postgres://collab:FAKEpw@db.example.internal:5432/collab?sslmode=require'
+	local base last status
+	FAKE_RUNTIME_JSON="$(jq -cn --arg u "$fake" '{DATABASE_URL: $u, JWT_SECRET: "j"}')"
+	export FAKE_RUNTIME_JSON
+
+	base="$(mktemp -d)"
+	status="$(HELM_FAIL='' run_deploy "$base")"
+	[ "$status" = 0 ] || { cat "$base/deploy.log" >&2; rm -rf "$base"; fail "deploy-eks.sh: switch-on failed"; }
+	last="$(find "$base" -name 'secret.*' | sort -V | tail -1)"
+	[[ "$(jq -r .stringData.DATABASE_URL "$last")" == *pgbouncer.collab-prod.svc* ]] ||
+		{ rm -rf "$base"; fail "deploy-eks.sh: switch-on does not leave DATABASE_URL on PgBouncer"; }
+	rm -rf "$base"
+	echo "ok - deploy-eks.sh: switch-on points DATABASE_URL at PgBouncer"
+
+	base="$(mktemp -d)"
+	status="$(HELM_FAIL=app run_deploy "$base")"
+	[ "$status" != 0 ] || { rm -rf "$base"; fail "deploy-eks.sh: a failed app rollout exits 0"; }
+	last="$(find "$base" -name 'secret.*' | sort -V | tail -1)"
+	[ "$(jq -r .stringData.DATABASE_URL "$last")" = "$fake" ] ||
+		{ rm -rf "$base"; fail "deploy-eks.sh: a failed app rollout leaves DATABASE_URL on PgBouncer (#232)"; }
+	grep -q '^kubectl -n collab-prod rollout restart deployment/collab-editor$' "$base/calls" ||
+		{ rm -rf "$base"; fail "deploy-eks.sh: the app is not restarted onto the direct URL (#232)"; }
+	! grep -qF FAKEpw "$base/deploy.log" || { rm -rf "$base"; fail "deploy-eks.sh printed the password"; }
+	rm -rf "$base"
+	echo "ok - deploy-eks.sh: a failed app rollout puts DATABASE_URL back on RDS and restarts the app"
 }
 
 test_chart() {
@@ -196,14 +267,16 @@ test_backend() {
 case "$what" in
 image) image ;;
 secret) test_secret ;;
+deploy) test_deploy ;;
 chart) test_chart ;;
 policy) test_policy ;;
 backend) test_backend ;;
 all)
 	test_secret
+	test_deploy
 	test_chart
 	test_policy
 	test_backend
 	;;
-*) fail "usage: $0 [secret|chart|policy|backend|all|image]" ;;
+*) fail "usage: $0 [secret|deploy|chart|policy|backend|all|image]" ;;
 esac
