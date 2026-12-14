@@ -9,7 +9,23 @@ Production is served on https://collabeditor.com and https://api.collabeditor.co
 1. Merge to `main`. After a green CI, the Deploy workflow builds and scans the image, pushes it to ECR under the commit SHA and deploys it to `collab-dev`.
 2. A reviewer approves the `production` environment in GitHub. The same image goes to `collab-prod`, followed by a smoke test.
 3. Stale runs (#281): only approve the newest run. A run for a commit that is no longer the head of `main` stops at the start (`build` guard), and a waiting run like that is cancelled when the current run reaches the approval gate (`supersede` job, best effort: if the old run reaches the gate after that, cancel it by hand). If an old one is still there (`gh run list --workflow deploy.yml --status waiting`; its commit is not the head of `main`), cancel it: `gh run cancel <id>`. If it is approved anyway, `deploy-prod` fails at "Refuse a stale run" before AWS or Helm are touched. A rollout that is already running is never cancelled.
-4. Check the running version: `kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spec.containers[0].image}'` ends with the merge commit.
+4. **Schema (#295).** Before the Deployment changes, the chart's Helm hook Job `collab-editor-migrate` (`templates/migrate-job.yaml`, `pre-install,pre-upgrade`) runs `server migrate` with the new image on the direct RDS URL (`DATABASE_LISTEN_URL` of the runtime Secret, never PgBouncer). `helm upgrade --wait` blocks on it; if it fails or exceeds 360 s, the deploy fails with the old pods still serving, `--rollback-on-failure` runs, and `deploy-eks.sh` prints the Job's state and failure reason (for example `BackoffLimitExceeded`, `DeadlineExceeded`) and the `kubectl logs` command, but not the logs in GitHub Actions: that log is public and the migrate error names the database host and may quote rows (#299). A manual run outside CI also prints the last 100 log lines. A good Job is deleted (`hook-succeeded`); a failed one stays (no TTL, #300) for inspection and is replaced by the next deploy. The pods keep their start-time schema check unchanged (#178): after the Job it finds the same version and hash and skips, so it only matters for a first install, a rollback to an older image (an older file is never applied) or a manual `rollout restart`. `migrate.enabled: false` (values or `--set`) omits the Job for a local `helm template` or an emergency deploy.
+5. Check the running version: `kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spec.containers[0].image}'` ends with the merge commit.
+
+### Migrate Job: owner step and drill (#295)
+
+**Once, before the first deploy that contains the Job (a cluster admin):** the deployer Roles gained `batch/jobs`; without them `helm upgrade` fails with `jobs.batch is forbidden`.
+
+```sh
+kubectl apply -f deploy/k8s/deployer-rbac.yaml
+kubectl auth can-i create jobs -n collab-dev  --as x --as-group collab-deployers-dev   # yes
+kubectl auth can-i create jobs -n collab-prod --as x --as-group collab-deployers-prod  # yes
+kubectl auth can-i create jobs -n collab-prod --as x --as-group collab-deployers-dev   # no
+```
+
+**Read a failed Job:** `kubectl -n collab-dev get job collab-editor-migrate` and `kubectl -n collab-dev logs job/collab-editor-migrate` with cluster access (the Deploy run shows only the state and reason, #299). **Re-run:** fix the cause and deploy again (re-run the workflow); `before-hook-creation` removes the old Job first. Forward-only: an image older than the recorded schema version changes nothing and exits 0.
+
+**Failing-migration drill (dev only, owner approval, never merged):** a manual `scripts/deploy-eks.sh <sha> collab-dev deploy/helm/collab-editor/values-dev.yaml` run with dev credentials and a hand-pushed image (the Deploy workflow cannot do it: it runs for `main` only and the #281 guard refuses other commits). Do it while no Deploy run for `main` is queued, or its deploy-dev would redeploy `main`. On a throwaway branch add a statement that fails, `SELECT 1/0;`, to `backend/db/schema.sql` and raise `-- schema-version` by one; it must fail so that nothing stays in the shared dev database. Expect: the Job fails, `kubectl -n collab-dev get pods` shows the old pod Ready on the old image, the script prints the Job state and reason and (outside CI) the logs, `helm -n collab-dev status collab-editor` is back on the previous revision, and prod is never reached. Delete the branch, deploy `main` again and record how the failure was made on #295.
 
 ## First setup
 
@@ -143,6 +159,8 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 
 | Symptom | Look at |
 |---|---|
+| `jobs.batch ... is forbidden` | The deployer Role lacks `batch/jobs`: a cluster admin applies `deploy/k8s/deployer-rbac.yaml` (#295) |
+| `deploy: migrate Job state and logs` in the run | The schema apply failed or timed out; the old pods still serve. The run shows the state and reason only; read the logs with `kubectl -n <ns> logs job/collab-editor-migrate`, fix `schema.sql`, deploy again |
 | Deploy does not start | CI on `main` must be green; the workflow ignores pull requests |
 | `image tag ... is not in ECR` | The build job failed, or the image was removed (ECR keeps the last 20) |
 | Trivy fails the build | A fixable HIGH or CRITICAL finding: update the base image or the dependency |

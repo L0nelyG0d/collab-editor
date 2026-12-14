@@ -24,8 +24,27 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | in review | `issue-214-invalid-text` |
 | P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
 | P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
+| P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
+| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | open | - |
+| P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 
 ## Details
+
+### P-17 No pre-deploy migration Job
+- **Where:** `deploy/helm/collab-editor/templates/` (no hook), `scripts/deploy-eks.sh`, `deploy/k8s/deployer-rbac.yaml` (no `jobs` rule), `backend/main.go` (`server migrate`, start-time `ensureSchema`)
+- **Cause:** `server migrate` exists (#178) but nothing runs it before a rollout; the new pods apply the schema themselves. Found by the QA audit of #11, criterion 8.
+- **Done:** groomed, decision recorded: a Helm `pre-install,pre-upgrade` hook Job runs `server migrate`; the start-time check stays as a no-op guard. Implemented: `templates/migrate-job.yaml` (direct URL from `DATABASE_LISTEN_URL`), `deploy-eks.sh` prints the Job logs on failure, `batch/jobs` in both Roles, chart test 8, docs.
+- **Left:** review and QA; an admin applies `deployer-rbac.yaml` BEFORE the merge's deploy (else the deploy fails); one green Deploy run with the Job in dev and prod; the failing-migration drill on dev (`deploy.md`, owner approval).
+
+### P-18 The `production` environment is not locked to main
+- **Where:** GitHub environment `production` settings; the prod OIDC role trusts only `environment:production`.
+- **Cause:** `deployment_branch_policy` null, `prevent_self_review` false, `can_admins_bypass` true: a branch workflow can reach prod credentials. QA audit of #11, criterion 9.
+- **Left:** owner settings change (branch policy `main` only, prevent self-review, decide on admin bypass), recorded in `deploy.md`.
+
+### P-19 Prod Terraform drift
+- **Where:** `infra/environments/prod` (`aws_cloudwatch_log_group.rds_postgresql`, `aws_db_instance.main`, `aws_iam_role_policy.oncall`, `aws_lambda_function.oncall`)
+- **Cause:** #141 and the #118 on-call changes were merged but never applied; the plan exits 2 (1 add, 3 change). QA audit of #11, criteria 4 and 15.
+- **Left:** owner reviews the plan and cost, applies, then verifies (plan exits 0, PostgreSQL log lines in CloudWatch, Lambda runs the merged code). Related: P-11.
 
 ### P-16 A stale deploy run blocks newer runs and can roll prod back
 - **Where:** `.github/workflows/deploy.yml` (workflow-level `concurrency: deploy`), `scripts/deploy-guard.sh`

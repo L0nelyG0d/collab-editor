@@ -15,6 +15,9 @@
 #   6. dev serves dev.collabeditor.com only, with HSTS (#289)
 #   7. obs.collabeditor.com redirects (302) to obs.redirectURL in prod only,
 #      and nothing renders while the URL is empty
+#   8. a pre-install/pre-upgrade hook Job runs `migrate` on the direct RDS URL
+#      with the Deployment's image and security context (#295);
+#      migrate.enabled=false removes it
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -125,3 +128,32 @@ for url in http://example.test/ 'https://example.test/$1'; do
 	if out="$(render_ns collab-prod --set-string "obs.redirectURL=$url")"; then fail "obs.redirectURL=$url rendered"; fi
 done
 echo "ok 7 - obs.collabeditor.com redirects to the dashboard in prod only"
+
+# 8. The schema is applied by a pre-install/pre-upgrade hook Job (#295).
+out="$(render_ns collab-prod)"
+job="$(template migrate-job.yaml <<<"$out")"
+[[ -n "$job" ]] || fail "no templates/migrate-job.yaml renders"
+grep -q '^kind: Job$' <<<"$job" || fail "the migrate template is not a Job"
+grep -q '^apiVersion: batch/v1$' <<<"$job" || fail "the migrate Job is not batch/v1"
+grep -q 'helm.sh/hook: pre-install,pre-upgrade' <<<"$job" || fail "the migrate Job is not a pre-install,pre-upgrade hook"
+grep -q 'helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded' <<<"$job" || fail "the migrate Job has the wrong hook delete policy"
+grep -Eq 'helm.sh/hook-weight: "?-' <<<"$job" || fail "the migrate Job has no negative hook weight"
+grep -Eq '^ +args: \["migrate"\]$' <<<"$job" || fail "the migrate Job does not run 'migrate'"
+dep_image="$(template deployment.yaml <<<"$out" | grep -E '^ +image:' | head -1 | tr -d ' ')"
+[[ -n "$dep_image" && "$(grep -E '^ +image:' <<<"$job" | tr -d ' ')" == "$dep_image" ]] || fail "the migrate Job image differs from the Deployment's ($dep_image)"
+# Direct RDS, never PgBouncer: DATABASE_URL of the Job is DATABASE_LISTEN_URL
+# of the runtime Secret, which is the direct URL on both routes.
+grep -A4 'name: DATABASE_URL$' <<<"$job" | grep -q 'key: DATABASE_LISTEN_URL' || fail "the migrate Job does not take DATABASE_URL from DATABASE_LISTEN_URL (direct RDS)"
+! grep -q 'envFrom' <<<"$job" || fail "the migrate Job loads the whole runtime Secret, so DATABASE_URL could be the PgBouncer one"
+grep -q 'name: collab-editor-runtime' <<<"$job" || fail "the migrate Job does not use the runtime Secret"
+pooled="$(render_ns collab-prod --set pgbouncer.enabled=true | template migrate-job.yaml)"
+grep -A4 'name: DATABASE_URL$' <<<"$pooled" | grep -q 'key: DATABASE_LISTEN_URL' || fail "with PgBouncer on, the migrate Job does not use the direct URL"
+for want in 'restartPolicy: Never' 'backoffLimit: 1' 'activeDeadlineSeconds: 360' \
+	'runAsNonRoot: true' 'allowPrivilegeEscalation: false' 'readOnlyRootFilesystem: true' 'drop: \["ALL"\]' 'requests:' 'limits:'; do
+	grep -Eq "$want" <<<"$job" || fail "the migrate Job lacks '$want'"
+done
+! grep -q ttlSecondsAfterFinished <<<"$job" || fail "the migrate Job has a TTL: a failed Job must stay until the next deploy replaces it (#300)"
+off="$(render_ns collab-prod --set migrate.enabled=false)"
+[[ -z "$(template migrate-job.yaml <<<"$off")" ]] || fail "migrate.enabled=false still renders the Job"
+grep -q 'kind: Deployment' <<<"$off" || fail "migrate.enabled=false removed the Deployment"
+echo "ok 8 - the migrate hook Job runs 'migrate' on direct RDS before an install or upgrade, and migrate.enabled=false removes it"
