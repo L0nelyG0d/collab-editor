@@ -72,6 +72,10 @@ func TestPoolConfig(t *testing.T) {
 			want{8, 3, 20 * time.Minute, 2 * time.Minute, 2 * time.Minute}},
 		{"URL jitter stays", poolTestURL + "&pool_max_conn_lifetime_jitter=7s", nil,
 			want{10, 1, 30 * time.Minute, 5 * time.Minute, 7 * time.Second}},
+		// #203: the minimum is judged against the maximum in effect, here
+		// the URL's, not against the default of 10.
+		{"variable min within the URL max", poolTestURL + "&pool_max_conns=50", map[string]string{"DB_MIN_CONNS": "20"},
+			want{50, 20, 30 * time.Minute, 5 * time.Minute, 3 * time.Minute}},
 		{"keyword/value DSN", "host=db.internal user=app dbname=collab pool_max_conns=12", nil,
 			want{12, 1, 30 * time.Minute, 5 * time.Minute, 3 * time.Minute}},
 	}
