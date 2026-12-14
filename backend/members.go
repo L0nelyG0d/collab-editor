@@ -79,6 +79,10 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the owner already has full access")
 		return
 	}
+	if !validUsername(target) {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
 	userID, err := userIDByName(r.Context(), s.DB, target)
 	if errors.Is(err, errNotFound) {
 		writeError(w, http.StatusNotFound, "user not found")
@@ -159,6 +163,10 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if target == d.Owner {
 		writeError(w, http.StatusForbidden, "the owner cannot be removed")
+		return
+	}
+	if !validUsername(target) {
+		writeError(w, http.StatusNotFound, "member not found")
 		return
 	}
 	var userID int64
