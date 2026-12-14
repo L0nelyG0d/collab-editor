@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { FakeWebSocket, SocketFactory } from '../test/fakeSync'
 import { ManualTimers } from '../test/manualTimers'
 import { CollabProvider, documentSocketUrl, type CollabProviderOptions, type StopReason } from './provider'
-import { MsgType, type ClientMessage } from './protocol'
+import { MAX_FRAME_BYTES, MsgType, type ClientMessage } from './protocol'
 
 const URL = 'ws://localhost/api/documents/d1/ws'
 
@@ -469,6 +469,223 @@ describe('CollabProvider: awareness', () => {
     provider.connect()
     sockets.last.open()
     expect(sockets.last.messages.some((m) => m.type === MsgType.AWARENESS)).toBe(true)
+  })
+})
+
+describe('CollabProvider: coalescing outgoing updates (#181)', () => {
+  const text = (updates: Uint8Array[]) => {
+    const d = new Y.Doc()
+    updates.forEach((u) => Y.applyUpdate(d, u))
+    return d.getText('t').toString()
+  }
+  /** One keystroke (one Yjs transaction) per character. */
+  const typeAt = (doc: Y.Doc, s: string) => {
+    for (const ch of s) doc.getText('t').insert(doc.getText('t').length, ch)
+  }
+  /** One change (one Yjs transaction), as a paste. */
+  const paste = (doc: Y.Doc, s: string) => doc.getText('t').insert(doc.getText('t').length, s)
+
+  it('sends 20 characters typed within 300 ms as one UPDATE frame', () => {
+    const { sockets, doc, timers } = setup()
+    const ws = sockets.last
+    sync(ws)
+    for (const ch of 'twenty characters!!!') {
+      typeAt(doc, ch)
+      timers.advance(10) // 20 keys in 200 ms
+    }
+    expect(updates(ws)).toHaveLength(0) // still inside the window
+    timers.advance(100)
+    expect(updates(ws)).toHaveLength(1)
+    expect(text(updates(ws).map((m) => m.update))).toBe('twenty characters!!!')
+  })
+
+  it('sends about 10 frames, not 60, for 3 s of continuous typing', () => {
+    const { sockets, doc, timers } = setup()
+    const ws = sockets.last
+    sync(ws)
+    let typed = ''
+    for (let i = 0; i < 60; i++) {
+      const ch = String.fromCharCode(97 + (i % 26))
+      typeAt(doc, ch)
+      typed += ch
+      timers.advance(50) // 20 keys per second
+    }
+    timers.advance(300)
+    const sent = updates(ws)
+    expect(sent.length).toBeGreaterThanOrEqual(9)
+    expect(sent.length).toBeLessThanOrEqual(11)
+    expect(text(sent.map((m) => m.update))).toBe(typed)
+  })
+
+  it('splits buffered changes that together pass the frame limit, and drops none', () => {
+    const { sockets, doc, timers, stopped, provider } = setup()
+    const ws = sockets.last
+    sync(ws)
+    const chunk = 300 * 1024
+    for (let i = 0; i < 5; i++) paste(doc, String(i) + 'x'.repeat(chunk))
+    timers.advance(300)
+    const sent = updates(ws)
+    expect(stopped).toEqual([])
+    expect(sent.length).toBeGreaterThan(1)
+    for (const m of ws.sent.filter((f) => f[0] === MsgType.UPDATE)) expect(m.byteLength).toBeLessThanOrEqual(MAX_FRAME_BYTES)
+    expect(text(sent.map((m) => m.update))).toBe(doc.getText('t').toString())
+    sent.forEach((m, i) => ws.receive({ type: MsgType.ACK, messageId: m.messageId, seq: i + 1 }))
+    expect(provider.status).toBe('saved')
+  })
+
+  it('still stops on a single change over the limit, after sending the small ones before it', () => {
+    const { sockets, doc, stopped, provider } = setup()
+    const ws = sockets.last
+    sync(ws)
+    typeAt(doc, 'ok')
+    doc.getText('t').insert(2, 'x'.repeat(MAX_FRAME_BYTES + 10))
+    expect(text(updates(ws).map((m) => m.update))).toBe('ok')
+    expect(stopped).toEqual(['too-large'])
+    expect(provider.hasUnsavedChanges).toBe(true)
+  })
+
+  it('sends buffered edits at once when the page is hidden or goes away', () => {
+    const { sockets, doc, win } = setup()
+    const ws = sockets.last
+    sync(ws)
+    typeAt(doc, 'ab')
+    const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      win.dispatchEvent(new Event('visibilitychange'))
+    } finally {
+      hidden.mockRestore()
+    }
+    expect(text(updates(ws).map((m) => m.update))).toBe('ab')
+
+    typeAt(doc, 'cd')
+    win.dispatchEvent(new Event('pagehide'))
+    expect(updates(ws)).toHaveLength(2)
+    expect(text(updates(ws).map((m) => m.update))).toBe('abcd')
+  })
+
+  it('does not flush when the page becomes visible', () => {
+    const { sockets, doc, win } = setup()
+    sync(sockets.last)
+    typeAt(doc, 'ab')
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      win.dispatchEvent(new Event('visibilitychange'))
+    } finally {
+      visible.mockRestore()
+    }
+    expect(updates(sockets.last)).toHaveLength(0)
+  })
+
+  it('counts buffered edits as unsaved and shows saved only after the last one is acked', () => {
+    const { sockets, doc, timers, provider, statuses } = setup()
+    const ws = sockets.last
+    sync(ws)
+    expect(provider.status).toBe('saved')
+
+    typeAt(doc, 'a')
+    // Nothing sent yet, but the log-out guard and the status line must see it.
+    expect(updates(ws)).toHaveLength(0)
+    expect(provider.hasUnsavedChanges).toBe(true)
+    expect(provider.status).toBe('syncing')
+    expect(statuses.at(-1)).toBe('syncing')
+
+    timers.advance(300)
+    const [first] = updates(ws)
+    typeAt(doc, 'b') // buffered while the first frame waits for its ack
+    ws.receive({ type: MsgType.ACK, messageId: first.messageId, seq: 1 })
+    expect(provider.status).toBe('syncing')
+
+    timers.advance(300)
+    const second = updates(ws)[1]
+    expect(provider.status).toBe('syncing')
+    ws.receive({ type: MsgType.ACK, messageId: second.messageId, seq: 2 })
+    expect(provider.status).toBe('saved')
+    expect(provider.hasUnsavedChanges).toBe(false)
+  })
+
+  it('sends buffered edits before answering a COMPACT_REQUEST', () => {
+    const { sockets, doc } = setup()
+    const ws = sockets.last
+    sync(ws, [serverData('abc').update])
+    typeAt(doc, 'd')
+    ws.receive({ type: MsgType.COMPACT_REQUEST, seq: 1 })
+    const types = ws.messages.map((m) => m.type).filter((t) => t !== MsgType.AWARENESS)
+    expect(types).toEqual([MsgType.UPDATE, MsgType.COMPACT])
+  })
+
+  it('sends buffered edits before a deliberate disconnect', () => {
+    const { sockets, doc, provider } = setup()
+    const ws = sockets.last
+    sync(ws)
+    typeAt(doc, 'bye')
+    provider.disconnect()
+    expect(text(updates(ws).map((m) => m.update))).toBe('bye')
+    expect(ws.closedByClient).toEqual({ code: 1000 })
+  })
+
+  it('delivers edits buffered when the connection drops through the diff after reconnecting', () => {
+    const { sockets, doc, timers, provider } = setup()
+    sync(sockets.last)
+    typeAt(doc, 'kept')
+    sockets.last.serverClose(1006)
+    expect(provider.hasUnsavedChanges).toBe(true)
+    expect(updates(sockets.sockets[0])).toHaveLength(0)
+
+    timers.runNext() // backoff; the window's timer is gone with the socket
+    expect(sockets.sockets).toHaveLength(2)
+    sync(sockets.last)
+    expect(text(updates(sockets.last).map((m) => m.update))).toBe('kept')
+    expect(timers.pendingDelays).toEqual([])
+  })
+
+  it('never sends buffered edits once the session became read-only', () => {
+    const { sockets, doc, timers, provider } = setup()
+    sync(sockets.last)
+    typeAt(doc, 'x')
+    provider.setReadOnly(true)
+    timers.advance(300)
+    expect(updates(sockets.last)).toHaveLength(0)
+    expect(provider.hasUnsavedChanges).toBe(true)
+  })
+
+  it('takes the window from the options', () => {
+    const { sockets, doc, timers } = setup({ coalesceMs: 50 })
+    sync(sockets.last)
+    typeAt(doc, 'ab')
+    timers.advance(49)
+    expect(updates(sockets.last)).toHaveLength(0)
+    timers.advance(1)
+    expect(updates(sockets.last)).toHaveLength(1)
+  })
+
+  it('sends at most one AWARENESS frame per window, with the last state', () => {
+    const { sockets, provider, timers } = setup()
+    const ws = sockets.last
+    sync(ws)
+    const awareness = () => ws.messages.filter((m) => m.type === MsgType.AWARENESS)
+    for (let i = 0; i < 10; i++) {
+      provider.awareness.setLocalStateField('cursor', { pos: i })
+      timers.advance(20)
+    }
+    timers.advance(300)
+    expect(awareness()).toHaveLength(1)
+    const peer = new Awareness(new Y.Doc())
+    const [frame] = awareness()
+    if (frame.type !== MsgType.AWARENESS) throw new Error('unreachable')
+    applyAwarenessUpdate(peer, frame.update, 'test')
+    expect(peer.getStates().get(provider.doc.clientID)).toMatchObject({ cursor: { pos: 9 } })
+    peer.destroy()
+  })
+
+  it('still removes its cursor at once when the page goes away', () => {
+    const { sockets, provider, win, timers } = setup()
+    const ws = sockets.last
+    sync(ws)
+    provider.awareness.setLocalStateField('user', { name: 'amara', color: '#C2255C' })
+    timers.advance(300)
+    const before = ws.messages.filter((m) => m.type === MsgType.AWARENESS).length
+    win.dispatchEvent(new Event('pagehide'))
+    expect(ws.messages.filter((m) => m.type === MsgType.AWARENESS)).toHaveLength(before + 1)
   })
 })
 
