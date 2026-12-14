@@ -120,6 +120,25 @@ describe('offline', () => {
     third.unmount()
   })
 
+  it('marks an edit still in the coalescing window as unsynced until the server acks it (#181)', async () => {
+    const d = device()
+    d.load()
+    const ed = await editorOf()
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    expect(unsyncedMarks()).toEqual([])
+    act(() => {
+      ed.commands.insertContent('Just typed')
+    })
+    // Not sent yet (the window is 300 ms), but log out must already see it.
+    expect(d.server.log).toHaveLength(0)
+    expect(unsyncedMarks()).toHaveLength(1)
+    expect(syncStatus()).not.toHaveTextContent('Saved')
+
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
+    expect(d.server.log).toHaveLength(1)
+    expect(unsyncedMarks()).toEqual([])
+  })
+
   it('clears local data and the offline profile on log out', async () => {
     const d = device()
     const { user } = d.load()
@@ -129,6 +148,8 @@ describe('offline', () => {
       ed.commands.insertContent('Private notes')
     })
     await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Private notes'))
+    // Synced edits only: an edit still in the coalescing window (#181) would make log out ask first.
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
 
     await user.click(screen.getByRole('button', { name: 'Log out' }))
     expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument()
@@ -145,6 +166,7 @@ describe('offline', () => {
       ed.commands.insertContent('Private notes')
     })
     await waitFor(() => expect(d.store.textOf(d.me.id, d.docId)).toContain('Private notes'))
+    await waitFor(() => expect(syncStatus()).toHaveTextContent('Saved'))
 
     d.goOffline()
     await first.user.click(screen.getByRole('button', { name: 'Log out' }))

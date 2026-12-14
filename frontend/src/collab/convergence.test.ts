@@ -21,6 +21,8 @@ function room() {
       createSocket: sockets.create,
       timers,
       random: () => 0,
+      // Reconnects after 1 s, well after the 300 ms coalescing window.
+      backoff: { baseMs: 2000, maxMs: 8000 },
       windowTarget: null,
     })
     const client = { doc, provider, sockets }
@@ -29,7 +31,13 @@ function room() {
     return client
   }
 
-  return { server, timers, clients, join }
+  /** Lets every client's coalescing window (300 ms) end, then delivers everything. */
+  function settle() {
+    timers.advance(300)
+    server.flush()
+  }
+
+  return { server, timers, clients, join, settle }
 }
 
 const text = (doc: Y.Doc) => doc.getText('t').toString()
@@ -52,11 +60,11 @@ describe('two documents converge', () => {
     const b = r.join()
 
     a.doc.getText('t').insert(0, 'Hello')
-    r.server.flush()
+    r.settle()
     // Both type at the end at the same time, before seeing each other.
     a.doc.getText('t').insert(5, ' from A')
     b.doc.getText('t').insert(5, ' from B')
-    r.server.flush()
+    r.settle()
 
     expect(text(a.doc)).toBe(text(b.doc))
     expect(text(a.doc)).toContain(' from A')
@@ -71,19 +79,19 @@ describe('two documents converge', () => {
     const a = r.join()
     const b = r.join()
     a.doc.getText('t').insert(0, 'shared ')
-    r.server.flush()
+    r.settle()
 
     // A loses its connection (not a stop code) and keeps writing.
     r.server.drop([...r.server.conns].find((c) => c.ws === a.sockets.last)!, 1006)
-    r.server.flush()
+    r.settle()
     expect(a.provider.status).toBe('offline')
     a.doc.getText('t').insert(7, 'offline-A ')
     b.doc.getText('t').insert(0, 'online-B ')
-    r.server.flush()
+    r.settle()
     expect(text(a.doc)).not.toContain('online-B')
 
     r.timers.runNext() // backoff elapses, A reconnects
-    r.server.flush()
+    r.settle()
 
     expect(text(a.doc)).toBe(text(b.doc))
     expect(text(a.doc)).toContain('offline-A')
@@ -99,7 +107,7 @@ describe('two documents converge', () => {
     for (let i = 0; i < 6; i++) {
       const writer = i % 2 ? a : b
       writer.doc.getText('t').insert(0, String(i))
-      r.server.flush()
+      r.settle()
     }
     expect(r.server.snapshot).not.toBeNull()
     expect(r.server.log.length).toBeLessThan(6)
@@ -114,7 +122,7 @@ describe('two documents converge', () => {
     const a = r.join()
     const v = r.join('viewer')
     a.doc.getText('t').insert(0, 'for your eyes')
-    r.server.flush()
+    r.settle()
     expect(text(v.doc)).toBe('for your eyes')
     expect(v.provider.stopReason).toBeNull()
     expect(r.server.log).toHaveLength(1)

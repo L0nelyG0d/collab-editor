@@ -69,7 +69,12 @@ describe('comments panel', () => {
     await t.user.type(within(p).getByLabelText('Comment'), 'Check this')
     await t.user.click(within(p).getByRole('button', { name: 'Post comment' }))
     const thread = await within(p).findByRole('article', { name: 'Comment on “banks”' })
-    const id = readThreads(t.server.storedDoc())[0]?.id ?? ''
+    // The thread reaches the server once the coalescing window (#181) ends.
+    const id = await waitFor(() => {
+      const [stored] = readThreads(t.server.storedDoc())
+      expect(stored).toBeDefined()
+      return stored.id
+    })
 
     await t.user.click(within(thread).getByRole('button', { name: 'Resolve' }))
     await waitFor(() => expect(readThreads(t.server.storedDoc())[0].resolved).toBe(true))
