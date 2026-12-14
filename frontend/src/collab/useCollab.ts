@@ -51,7 +51,8 @@ export function useCollabSession(
   const [local, setLocal] = useState<LocalCopy>({ ready: false, hasContent: false })
   /** Bumped to rebuild the session from the server after discarding the local copy. */
   const [generation, setGeneration] = useState(0)
-  const teardownRef = useRef<(() => void) | null>(null)
+  /** The open session's discard, with the document and user it belongs to; null once the hook unmounts. */
+  const teardownRef = useRef<{ docId: string; userId: number; discard: () => void } | null>(null)
 
   useEffect(() => {
     if (!docId) return
@@ -162,8 +163,12 @@ export function useCollabSession(
         void provider.leave().then(finish)
       }
     }
-    teardownRef.current = () => teardown(true)
-    return () => teardown(false)
+    const open = { docId, userId, discard: () => teardown(true) }
+    teardownRef.current = open
+    return () => {
+      if (teardownRef.current === open) teardownRef.current = null
+      teardown(false)
+    }
     // readOnly is deliberately not a dependency: a role change is applied
     // below without rebuilding the document.
   }, [docId, userId, createSocket, localStore, generation])
@@ -173,9 +178,12 @@ export function useCollabSession(
    * stored copy) and opens the document again from the server.
    */
   const discardLocal = useCallback(async () => {
-    if (!docId) return
+    // A callback kept from an earlier document or a closed editor must not
+    // tear down, or clear the copy of, the session open now (#261).
+    const open = teardownRef.current
+    if (!docId || open?.docId !== docId || open.userId !== userId) return
     cancelDrains(userId, docId)
-    teardownRef.current?.()
+    open.discard()
     await localStore.clear(userId, docId).catch(() => undefined)
     offlineProfile.setUnsynced(userId, docId, false)
     setGeneration((g) => g + 1)

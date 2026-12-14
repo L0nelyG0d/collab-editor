@@ -213,6 +213,49 @@ describe('useCollabSession: the unsynced mark', () => {
     reopened.unmount()
   })
 
+  it('ignores a discard kept from before the document changed (#261)', async () => {
+    const store = new MemoryDocStore()
+    const createSocket = (url: string) => new FakeWebSocket(url)
+    const hook = renderHook(({ id }) => useCollabSession(id, USER, createSocket, store, false), {
+      initialProps: { id: DOC },
+    })
+    await waitFor(() => expect(hook.result.current.local.ready).toBe(true))
+    const staleDiscard = hook.result.current.discardLocal
+
+    hook.rerender({ id: 'doc-2' })
+    await waitFor(() => expect(hook.result.current.local.ready).toBe(true))
+    const other = hook.result.current.session!
+    act(() => other.doc.getText('t').insert(0, 'doc-2 edit'))
+    await act(async () => staleDiscard())
+
+    expect(hook.result.current.session).toBe(other)
+    // The doc-2 session is still attached to its local copy.
+    const stored = store.data.get(`${USER}:doc-2`)!.length
+    act(() => other.doc.getText('t').insert(0, 'later '))
+    expect(store.data.get(`${USER}:doc-2`)!.length).toBe(stored + 1)
+    hook.unmount()
+  })
+
+  it('ignores a discard kept from an editor that was closed and reopened (#261)', async () => {
+    localStorage.removeItem(mark)
+    const store = new MemoryDocStore()
+    const createSocket = (url: string) => new FakeWebSocket(url)
+    const closed = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+    await waitFor(() => expect(closed.result.current.local.ready).toBe(true))
+    const staleDiscard = closed.result.current.discardLocal
+    closed.unmount()
+
+    const reopened = renderHook(() => useCollabSession(DOC, USER, createSocket, store, false))
+    await waitFor(() => expect(reopened.result.current.local.ready).toBe(true))
+    act(() => reopened.result.current.session!.doc.getText('t').insert(0, 'new unsynced edit'))
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    await act(async () => staleDiscard())
+
+    expect(localStorage.getItem(mark)).not.toBeNull()
+    expect(store.data.get(`${USER}:${DOC}`)).toBeDefined()
+    reopened.unmount()
+  })
+
   it('detaches the local copy as soon as leave starts', async () => {
     const { doc, server, store, unmount } = await editInsideWindow()
     unmount()
