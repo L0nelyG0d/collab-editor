@@ -61,6 +61,7 @@ TestListMembers
 TestListMembersVisibleToMembers
 TestSetMember
 TestRemoveMember
+TestInvalidTextIsRefused
 TestRoleChangeClosesThatUsersSockets
 TestJoinRechecksRole
 TestCompactionFlow
