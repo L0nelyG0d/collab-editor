@@ -53,3 +53,5 @@ jobs:
         run: terraform -chdir=infra/environments/prod init -backend=false -input=false
       - name: Validate
         run: terraform -chdir=infra/environments/prod validate
+      - name: Prod Terraform tests
+        run: python -m unittest discover -s infra/environments/prod/tests -v
