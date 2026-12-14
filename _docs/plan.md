@@ -23,20 +23,22 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | access_requests | doc_id fk cascade, user_id fk cascade, created_at, pk (doc_id, user_id) |
 | doc_versions | id bigserial pk, doc_id fk cascade, name text, state bytea, author_id fk users, created_at |
 | user_usage | user_id pk fk users on delete cascade, docs_count bigint default 0, stored_bytes bigint default 0 |
+| rate_limits | key text pk, count integer, limit integer, reset_at timestamptz |
+| job_runs | job text pk, ran_at timestamptz |
 
 The owner is `documents.owner_id`; `doc_members` holds everyone else.
 
 ## Rules
 - Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.
 - Session: JWT in cookie `session` (HttpOnly, SameSite=Lax, Secure in production), 7 days.
-- Writing requests with a body need `Content-Type: application/json`; a foreign `Origin` is rejected (403). Login and register are rate limited (429).
+- Writing requests with a body need `Content-Type: application/json`; a foreign `Origin` is rejected (403). Login and register are rate limited (429); the counters are in `rate_limits`, shared by every pod, and a database that cannot be reached refuses the attempt (503) before any password work.
 - General access: a document is restricted (default: owner and members only) or open to anyone signed in who has the link, as viewer or editor (`link_role`). There is no anonymous access.
 - The caller's role is derived on every request: owner, else the most permissive of their member role and the link role. A link role is never stored per visitor: link visitors are not members and do not see the document in their list.
 - A user with no role (not owner, not a member, no link access) gets 404 for a document, never 403. A user with a role but not enough rights gets 403.
 - Viewers read; editors read, edit, rename, save and restore versions, delete the versions they saved, comment; the owner also shares, deletes any version, sets general access, handles access requests, transfers ownership and deletes.
 - Requesting access always answers 202 with no body, whether the document exists or not, so it reveals nothing a 404 would not.
 - A pending request is dropped when the requester becomes a member (invite, role change) or the owner. Approving a request of someone who is already the owner or a member answers 409 and changes nothing.
-- Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour.
+- Deleting moves a document to the trash (`trashed_at`): for everyone, including the owner, it then answers 404, leaves every list and its sockets close with 4404. Only the owner sees it in the trash, restores it (members, link access and content intact) or deletes it for good. Trashed documents are purged after 30 days, at startup and every hour, by one pod of the cluster per hour (`job_runs`).
 - Duplicating is open to anyone who can read a document: the copy belongs to the caller, is titled "Copy of <title>" (cut to 200 characters), is restricted, and takes the snapshot and update rows as they are (no members, versions or requests).
 - Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits. Deleting a version frees its count and bytes at once. Usage is read from per-owner counters (`user_usage`, with `documents.log_bytes` and `version_bytes`) that database triggers keep equal to a recount of the rows. A live write re-checks the writer's editing role and is refused with 4403 when it is gone. A version saved while a transfer runs waits for it and is judged by the owner who then stores it.
 - Editors are trusted (#46). The server relays awareness and Yjs updates without interpreting them, so any member with the editor role can change the cursor name or colour shown to others, change comment authors, or store a malformed update or compaction that breaks the document. Viewers cannot write. Grant editing rights only to trusted people and use version history and restore to recover document content.
@@ -47,8 +49,8 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else.
 | method and path | success | errors |
 |---|---|---|
 | GET /healthz | 200 `{"status":"ok"}` | 503 database down |
-| POST /api/register `{username,password}` | 201 `{id,username}` + cookie | 400, 409, 429 |
-| POST /api/login `{username,password}` | 200 `{id,username}` + cookie | 400, 401, 429 |
+| POST /api/register `{username,password}` | 201 `{id,username}` + cookie | 400, 409, 429, 503 |
+| POST /api/login `{username,password}` | 200 `{id,username}` + cookie | 400, 401, 429, 503 |
 | POST /api/logout | 204 | 403 |
 | GET /api/me | 200 `{id,username}` | 401 |
 | GET /api/documents `?q=` (title search, at most 100 characters) `?trashed=1` (own trash) | 200 `{documents:[Document]}` newest `updatedAt` first (trash: most recently trashed first) | 400, 401 |
