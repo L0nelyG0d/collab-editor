@@ -27,7 +27,7 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | rate_limits | key text pk, count integer, limit integer, reset_at timestamptz |
 | job_runs | job text pk, ran_at timestamptz |
 
-The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_version` holds one row, the version (the `-- schema-version: N` line) and SHA-256 of the `schema.sql` last applied: a server start (or `server migrate`) that finds its own version and hash, or a newer version, changes nothing and locks no table (#178, #204). An older file is never applied, so old pods in a rollout or a rollback do not undo newer DDL.
+The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_version` holds one row, the version (the `-- schema-version: N` line) and SHA-256 of the `schema.sql` last applied: a server start (or `server migrate`) that finds its own version and hash, or a newer version, changes nothing and locks no table (#178, #204). An older file is never applied, so old pods in a rollout or a rollback do not undo newer DDL. Every change to `schema.sql` raises the version by one: `TestSchemaVersionIsPinned` pins each version to its hash and fails a change that keeps the old number (#216).
 
 ## Rules
 - Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.
