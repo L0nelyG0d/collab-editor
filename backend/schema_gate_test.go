@@ -1000,3 +1000,64 @@ func requestLike(ctx context.Context, tx pgx.Tx, usersFirst bool, user int64, do
 	}
 	return nil
 }
+
+// The wait for an attempt's first table, which may outlast deadlock_timeout
+// (#240), must not make a request the deadlock victim: the apply holds no
+// table of the app then, so a request can only be queued behind it, and the
+// deadlock check undoes such a cycle by letting the request ahead. Here one
+// request holds documents and waits for a users row that another holds,
+// which is queued for documents behind the apply.
+func TestSchemaApplyFirstWaitMakesNoDeadlockVictim(t *testing.T) {
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=10") // two requests, the apply and probes
+	ctx := context.Background()
+	if _, err := ensureSchema(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	_, writer, doc := ownerWriterAndDocument(t, pool)
+	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+
+	first, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(ctx) //nolint:errcheck // ended below
+	if _, err := first.Exec(ctx, "SELECT 1 FROM documents WHERE id = $1::uuid FOR SHARE", doc); err != nil {
+		t.Fatal(err)
+	}
+	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	applied := make(chan error, 1)
+	go func() {
+		_, err := applySchemaOnce(applyCtx, pool, changed, false, schemaLockPlan{first: "documents"})
+		applied <- err
+	}()
+	waitForLockRequest(t, pool, "documents")
+
+	second := make(chan error, 1)
+	go func() {
+		second <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", writer); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "SELECT 1 FROM documents WHERE id = $1::uuid FOR SHARE", doc)
+			return err
+		})
+	}()
+	waitForTwoWaitersOn(t, pool, "documents", second)
+	start := time.Now()
+	if _, err := first.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", writer); err != nil {
+		t.Fatalf("the first request failed: %v; want no deadlock victim", err)
+	}
+	if waited := time.Since(start); waited < 500*time.Millisecond {
+		t.Fatalf("the first request waited only %s: no cycle was formed", waited)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("the second request failed: %v; want no deadlock victim", err)
+	}
+	if err := <-applied; err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+}
