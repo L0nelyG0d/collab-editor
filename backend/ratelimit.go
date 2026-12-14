@@ -131,8 +131,11 @@ func newLimiter(db *pgxpool.Pool, window func() time.Duration) *limiter {
 	return &limiter{db: db, window: window, prefix: newLimiterPrefix()}
 }
 
-// Cap new keys at 256 rows per bucket, or 65,536 per database. Full
-// buckets still service existing keys. Expired rows free slots at purge.
+// Cap new keys at 256 live rows per bucket, or 65,536 per database. Full
+// buckets still service existing keys. Only live rows count: an expired row
+// no longer holds a slot, so rows that wait for the hourly purge cannot keep
+// a bucket full (#222 red-team). Expired rows are bounded by the purge: at
+// most the keys of the windows that ended since the last purge.
 const rateLimitBucketRows = 256
 
 // Lock only affected buckets and always in bucket order. The two-integer
@@ -159,7 +162,8 @@ const takeSQL = `WITH requested AS MATERIALIZED (
 	GROUP BY 1
 ), at_capacity AS (
 	SELECT 1 FROM missing m
-	WHERE m.slots + (SELECT count(*) FROM rate_limits r WHERE (hashtext(r.key) & 255) = m.bucket) > $4
+	WHERE m.slots + (SELECT count(*) FROM rate_limits r
+	                 WHERE (hashtext(r.key) & 255) = m.bucket AND r.reset_at > statement_timestamp()) > $4
 ), counted AS (
 	INSERT INTO rate_limits AS r (key, count, "limit", reset_at)
 	SELECT k.key, 1, k.lim, statement_timestamp() + make_interval(secs => $3)
