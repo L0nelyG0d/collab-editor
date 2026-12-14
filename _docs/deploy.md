@@ -28,6 +28,8 @@ Needs the AWS profile `collab`, Terraform, Helm 4, kubectl, jq and Docker.
 2. Wait until `dig +short NS collabeditor.com` returns them.
 3. Set `domain_name`, then apply again: it adds the ACM certificate, its validation records, the HTTPS listener (HTTP then redirects) and the A record to the ALB.
 
+The certificate and the HTTPS listener were created in the console and imported (`terraform import`), because ACM `RequestCertificate` and ELB `CreateListener` with a certificate fail with the CLI credentials of `aws login`. Never apply the HTTP redirect before the HTTPS listener answers: the redirect alone takes prod down.
+
 The zone has `prevent_destroy`: a new zone gets new name servers, so the registrar would have to be changed again.
 
 ## Roll back
