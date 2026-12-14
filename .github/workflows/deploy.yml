@@ -29,9 +29,13 @@ permissions:
 #   - no workflow-level group; deploy-dev and deploy-prod each serialise
 #     themselves with a job-level group and cancel-in-progress: false, so a
 #     rollout (helm upgrade) already running is never cancelled;
-#   - the supersede job cancels older runs only while their status is
-#     "waiting" (parked at the approval gate, nothing rolling), so a newer run
-#     is never blocked by a stale waiting one;
+#   - the build job refuses a run whose SHA is not the head of main, so a
+#     re-run of an old commit stops before it builds, deploys to dev or
+#     cancels anything (deploy-dev's group could otherwise replace a newer
+#     pending run);
+#   - the supersede job cancels runs whose commit is not the head of main
+#     only while their status is "waiting" (parked at the approval gate,
+#     nothing rolling), so a stale waiting run never blocks the current one;
 #   - deploy-prod re-checks, right after the approval and before any AWS
 #     access, that its SHA is still the head of main (scripts/deploy-guard.sh),
 #     which also covers an approval that races the cancellation.
@@ -72,6 +76,13 @@ jobs:
         with:
           ref: ${{ steps.meta.outputs.sha }}
           persist-credentials: false
+      - name: Refuse a stale run (not the head of main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          scripts/deploy-guard.sh "${{ steps.meta.outputs.sha }}" "$head" \
+            || { echo "::error::Stale run: ${{ steps.meta.outputs.sha }} is not the head of main ($head). Nothing was built or deployed. Cancel this run."; exit 1; }
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_DEV_ROLE_ARN }}
@@ -172,10 +183,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          # Select by commit, not run id: a re-run of an old commit gets a
+          # high id. Own run is skipped; the build guard already stopped a
+          # stale run before it got here.
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?status=waiting&per_page=100" \
-            --jq ".workflow_runs[] | select(.id < $GITHUB_RUN_ID) | .id" |
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_sha != \"$head\") | .id" |
           while read -r id; do
-            echo "Cancelling run $id: waiting for approval and older than this run"
+            echo "Cancelling run $id: waiting for approval and not the head of main"
             gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null || echo "::warning::could not cancel run $id"
           done
 
