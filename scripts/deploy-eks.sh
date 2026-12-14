@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Deploy one image to the EKS cluster created by infra/environments/prod.
 #
-#   scripts/deploy-eks.sh <git-sha> [namespace] [values-file]
+#   scripts/deploy-eks.sh <git-sha> [namespace] [values-file ...]
 #
-# The image <ecr-repo>:<git-sha> must already be in ECR.
+# The image <ecr-repo>:<git-sha> must already be in ECR. Several values files
+# are layered in order (helm -f), for example values-dev.yaml and then a
+# load-test overlay. Raised load-test limits are refused for collab-prod
+# before anything touches AWS (#187).
 #
 # Two callers:
 #   - a cluster admin's laptop (AWS profile): also sets up the cluster-scoped
@@ -23,15 +26,38 @@
 # shell variables into `kubectl apply`.
 set -euo pipefail
 
-sha="${1:?usage: deploy-eks.sh <git-sha> [namespace] [values-file]}"
+sha="${1:?usage: deploy-eks.sh <git-sha> [namespace] [values-file ...]}"
 namespace="${2:-collab-prod}"
-values="${3:-deploy/helm/collab-editor/values-prod.yaml}"
+shift $(( $# < 2 ? $# : 2 ))
+values=("$@")
+[[ ${#values[@]} -gt 0 ]] || values=(deploy/helm/collab-editor/values-prod.yaml)
 region="ap-southeast-2"
 traefik_chart_version="43.1.0"
 dev_parameter="/collab-editor/dev/runtime"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# Before anything touches AWS, raised load-test limits are kept out of
+# production twice. By the file: an overlay named values-loadtest*.yaml or
+# flagged loadTest: true. By the values themselves, which a renamed or
+# unflagged copy cannot dodge: the chart is rendered offline with exactly the
+# files and namespace of this deploy, and its own check fails in collab-prod
+# for an edge limit above production's (templates/_helpers.tpl).
+values_args=()
+for f in "${values[@]}"; do
+  [[ -f "$f" ]] || { echo "values file $f not found" >&2; exit 1; }
+  if [[ "$namespace" == "collab-prod" ]] \
+    && { [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" == values-loadtest*.y*ml ]] \
+      || grep -Eiq '^loadTest:[[:space:]]*["'"'"']?(true|yes|on)' "$f"; }; then
+    echo "deploy: $f is a load-test overlay and must not be deployed to collab-prod" >&2
+    exit 1
+  fi
+  values_args+=(-f "$f")
+done
+helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
+  "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \
+  || { echo "deploy: the chart refused these values for $namespace; nothing was deployed" >&2; exit 1; }
 
 tf_out() { terraform -chdir=infra/environments/prod output -raw "$1"; }
 cluster="${CLUSTER_NAME:-$(tf_out eks_cluster_name)}"
@@ -74,7 +100,7 @@ unset runtime_json
 echo "deploy: runtime secret applied"
 
 helm upgrade --install collab-editor deploy/helm/collab-editor \
-  --namespace "$namespace" -f "$values" \
+  --namespace "$namespace" "${values_args[@]}" \
   --set image.repository="$repo" --set image.tag="$sha" \
   --rollback-on-failure --wait --timeout 10m
 

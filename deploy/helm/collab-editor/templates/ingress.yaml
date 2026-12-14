@@ -1,3 +1,4 @@
+{{- include "collab.edgeRateLimit.check" . }}
 {{- if .Values.ingress.enabled }}
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -6,8 +7,8 @@ metadata:
   labels: {{- include "collab.labels" . | nindent 4 }}
 spec:
   rateLimit:
-    average: {{ .Values.ingress.rateLimit.average }}
-    burst: {{ .Values.ingress.rateLimit.burst }}
+    average: {{ int64 .Values.ingress.rateLimit.average }}
+    burst: {{ int64 .Values.ingress.rateLimit.burst }}
     sourceCriterion:
       ipStrategy:
         # The ALB appends the real client address as the last X-Forwarded-For

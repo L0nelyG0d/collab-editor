@@ -307,11 +307,13 @@ one address, so:
   subnet: trusting a private range changes nothing, and trusting public AWS
   addresses, which are reassigned once an instance stops, would let whoever
   gets one next choose their own login rate-limit key if the entry were
-  left behind. Production runs above smoke therefore wait for the raised,
-  time-boxed load-test limits of #183 (app, shared and configurable limits)
-  and #187 (ingress overlay); a 1K run already starts about 17 sessions a
-  minute from one address. Until both are merged and deployed for the
-  test window, the paid tiers cannot run.
+  left behind. Runs above smoke therefore need the raised, time-boxed
+  load-test limits of #183 (app, shared and configurable limits) and #187
+  (`values-loadtest-edge.yaml`, the ingress limit per Traefik replica); a
+  1K run already starts about 17 sessions a minute from one address. Both
+  overlays are refused for `collab-prod`, so the paid tiers run against
+  another namespace with a route (an owner decision, `_docs/deploy.md`
+  "Load-test window").
 
 ## Load generators
 

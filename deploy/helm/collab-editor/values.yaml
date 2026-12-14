@@ -55,7 +55,13 @@ ingress:
   # Empty host matches any Host (the temporary ALB DNS name). Set the .kz
   # name once DNS and TLS exist.
   host: ""
-  # Per-client-IP rate limit at the edge (Traefik middleware).
+  # Per-client-IP rate limit at the edge (Traefik middleware): requests per
+  # second on average, and the burst. Counted in memory by each Traefik
+  # replica, so with 2 Traefik replicas (deploy/k8s/traefik-values.yaml) one
+  # client gets up to 2 x these numbers. These are the production values,
+  # and the chart refuses anything higher in collab-prod (ceiling in
+  # templates/_helpers.tpl). Raise them only for a load-test window outside
+  # collab-prod with values-loadtest-edge.yaml (_docs/deploy.md).
   rateLimit:
     average: 50
     burst: 100

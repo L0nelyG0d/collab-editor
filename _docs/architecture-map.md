@@ -48,8 +48,8 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | `Makefile`, `scripts/` | Local commands, test database; `deploy-eks.sh` deploys one image to one namespace | Local PostgreSQL 16; for the deploy script the Helm chart, ECR, EKS and Secrets Manager |
 | `.github/workflows/ci.yml` | Checks on every pull request and push to `main` | `backend/`, `frontend/`, `openapi.yaml`, `Dockerfile` |
 | `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod | `ci.yml`, `Dockerfile`, `scripts/deploy-eks.sh`, the OIDC role from `infra/` |
-| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml` | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
-| `deploy/k8s/` | Traefik values, RBAC of the CI deployer | The EKS cluster and deploy role from `infra/` |
+| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml`, `values-loadtest-edge.yaml` (raised edge limit for a load test, refused for collab-prod; `scripts/helm-render-test.sh`) | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
+| `deploy/k8s/` | Traefik values (2 replicas, PDB, #187), RBAC of the CI deployer | The EKS cluster and deploy role from `infra/` |
 | `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC | AWS; `environments/prod` keeps its state in the bucket from `bootstrap` |
 
 ## Where to make a change

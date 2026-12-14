@@ -1,0 +1,26 @@
+# Load-test overlay for the edge (#187, #175): raises the per-client-IP
+# Traefik limit (ingress.rateLimit, 50 / 100 in production) for one test
+# window, because a load generator on a few addresses sends hundreds of
+# requests per second from each. Per Traefik replica: with 2 replicas one
+# address gets up to 2 x these numbers.
+#
+# Layer it over the namespace's own values file, for a namespace other than
+# collab-prod that has a route (ingress.enabled: true):
+#
+#   scripts/deploy-eks.sh <git-sha> <namespace> \
+#     deploy/helm/collab-editor/values-<env>.yaml \
+#     deploy/helm/collab-editor/values-loadtest-edge.yaml
+#
+# Never for collab-prod: the chart fails there for any ingress.rateLimit above
+# the production limit, whatever the file is called, and deploy-eks.sh renders
+# the chart before it touches AWS. Revert when the window ends by deploying
+# again without this file (_docs/deploy.md, "Load-test window").
+# Marks a load-test overlay (deploy-eks.sh also refuses it by this flag and by
+# its name); the refusal that cannot be renamed away is the chart's check of
+# the limits themselves.
+loadTest: true
+
+ingress:
+  rateLimit:
+    average: 2000
+    burst: 4000

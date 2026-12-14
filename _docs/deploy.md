@@ -32,6 +32,50 @@ helm -n collab-prod rollback collab-editor <revision> --wait
 
 Then revert the commit on `main`, or the next deploy brings the fault back. The schema is not rolled back, so schema changes must stay additive.
 
+## Traefik
+
+Traefik (`deploy/k8s/traefik-values.yaml`, #187) runs **2 replicas** with a PodDisruptionBudget of `maxUnavailable: 1`, requests 100m CPU / 256Mi and a 768Mi limit each (about 500 MB for 10,000 proxied WebSockets in all, so one replica can carry them all while the other restarts). A rollout replaces one pod at a time with no surge pod. On SIGTERM a pod keeps accepting for 5 s, gives open requests 30 s, and then closes its WebSockets; those clients reconnect through the other replica, whose sockets are not touched.
+
+Only `scripts/deploy-eks.sh` run as a cluster admin (without `DEPLOY_APP_ONLY`) installs or upgrades Traefik; the Deploy workflow does not. To apply a change of the values file (owner step, $0):
+
+```sh
+helm upgrade --install traefik traefik/traefik --version 43.1.0 \
+  -n traefik --create-namespace -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
+kubectl -n traefik get pods,pdb      # 2 pods Running, PDB ALLOWED DISRUPTIONS 1
+```
+
+Check that losing one pod keeps the site up: in one terminal `while true; do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" --max-time 5 "$PROD_URL/healthz"; sleep 0.5; done`, in another `kubectl -n traefik delete pod <one of the two>`. The loop must not show a failure longer than the ALB health check interval, and only the sockets of that pod reconnect.
+
+Room: on today's single `t3.small` node the second replica is the 9th of 11 pods (`_docs/alerts.md`, "Pod capacity"). It needs no new node; PgBouncer (#186) or a second app replica does (#188).
+
+**The edge rate limit is per Traefik replica.** `ingress.rateLimit` (50 requests/s average, burst 100 per client address) is counted in memory by each replica, and the NodePort Service spreads one client's connections over both, so a client gets up to 2 x 50 / 2 x 100. A cluster-wide limit would need Redis (out of scope, #176).
+
+## Load-test window (edge rate limit)
+
+A load generator on a few addresses sends hundreds of requests per second from each, so at 50 per address the test would measure the edge limiter, not the app. `deploy/helm/collab-editor/values-loadtest-edge.yaml` raises `ingress.rateLimit` to 2000 / 4000 (per Traefik replica) for one test window. Production keeps 50 / 100:
+
+- The chart fails in `collab-prod` for any `ingress.rateLimit` above 50 / 100, whatever the file is called and whether it came from a file or `--set` (the ceiling is in `templates/_helpers.tpl`, not in values). Only a reviewed chart change can move it.
+- `scripts/deploy-eks.sh` refuses, before any AWS call, a file named `values-loadtest*.yaml` or flagged `loadTest: true` for `collab-prod`, and renders the chart with the exact files and namespace of the deploy, so the chart's check stops a renamed or unflagged copy too.
+- The Helm workflow (`scripts/helm-render-test.sh`, `make test-helm`) checks all of this on every change to the chart, the script or the Traefik values.
+
+The target namespace needs a route: `collab-dev` has `ingress.enabled: false` until the `.kz` domain exists, so where the load test runs (dev with `ingress.host: dev.<domain>`, or a namespace of its own) is an owner decision, as for the app limits of #183.
+
+Open the window (owner step):
+
+```sh
+scripts/deploy-eks.sh <git-sha> <namespace> \
+  deploy/helm/collab-editor/values-<env>.yaml \
+  deploy/helm/collab-editor/values-loadtest-edge.yaml
+kubectl -n <namespace> get middleware collab-editor-ratelimit -o jsonpath='{.spec.rateLimit}'   # average 2000
+```
+
+Revert when the window ends: deploy the same SHA again without the overlay, and check the limit is back:
+
+```sh
+scripts/deploy-eks.sh <git-sha> <namespace> deploy/helm/collab-editor/values-<env>.yaml
+kubectl -n <namespace> get middleware collab-editor-ratelimit -o jsonpath='{.spec.rateLimit}'   # average 50, burst 100
+```
+
 ## Troubleshooting
 
 | Symptom | Look at |
@@ -44,7 +88,9 @@ Then revert the commit on `main`, or the next deploy brings the fault back. The 
 | Pod runs but is not ready | `/healthz` pings the database: `kubectl -n collab-prod logs deploy/collab-editor`, then the RDS status |
 | Pod restarts | `kubectl -n collab-prod describe pod`: `OOMKilled` means the memory limit in `values.yaml` |
 | 502 or 503 from the address | Traefik (`kubectl -n traefik get pods`), then the ALB target health |
-| 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml`. Login limits: `backend/ratelimit.go` |
+| 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml` (per Traefik replica; a load-test overlay left in place, section Load-test window). Login limits: `backend/ratelimit.go` |
+| `... is above the production edge limit and must not be deployed to collab-prod` | A values file or `--set` raises `ingress.rateLimit` for `collab-prod`; drop it (section Load-test window) |
+| Traefik pod `OOMKilled` or one Traefik pod `Pending` | `kubectl -n traefik describe pod`: memory limit in `deploy/k8s/traefik-values.yaml`, or no room on the node (section Traefik) |
 | Log in works but the session is lost | `APP_ENV` is `production` on plain HTTP, so the browser drops the Secure cookie |
 
 Never print the runtime Secret or the Secrets Manager value in a terminal that is shared or logged.

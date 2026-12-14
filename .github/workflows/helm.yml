@@ -1,0 +1,44 @@
+name: Helm
+
+# Renders the charts offline (scripts/helm-render-test.sh): the app chart for
+# dev and prod, its refusal of raised edge rate limits in collab-prod
+# (#187), the same refusal in scripts/deploy-eks.sh before any cloud call
+# (stub cloud tools, no credentials), and the Traefik values against the
+# pinned traefik chart. No cluster is contacted.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - deploy/helm/collab-editor/**
+      - deploy/k8s/traefik-values.yaml
+      - scripts/deploy-eks.sh
+      - scripts/helm-render-test.sh
+      - .github/workflows/helm.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same Helm as the Deploy workflow.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Render and check the charts
+        env:
+          REQUIRE_TRAEFIK_CHART: "1"
+        run: scripts/helm-render-test.sh
