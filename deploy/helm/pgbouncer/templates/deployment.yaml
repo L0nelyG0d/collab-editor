@@ -1,0 +1,121 @@
+{{- if .Values.enabled }}
+{{- if not .Values.image.digest }}{{ fail "image.digest is required: the image is pinned by digest" }}{{ end }}
+{{- if not (hasPrefix "sha256:" .Values.image.digest) }}{{ fail "image.digest must start with sha256:" }}{{ end }}
+{{- if not .Values.upstreamSecret.name }}{{ fail "upstreamSecret.name is required" }}{{ end }}
+{{- if not .Values.upstreamSecret.key }}{{ fail "upstreamSecret.key is required" }}{{ end }}
+{{- $poolSize := include "pgbouncer.poolSize" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pgbouncer.name" . }}
+  labels: {{- include "pgbouncer.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 5
+  # values.yaml "rollout": with maxSurge 0 a rollout never runs more pods
+  # than replicaCount, so RDS never sees more than serverConnections.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: {{ .Values.rollout.maxSurge }}
+      maxUnavailable: {{ .Values.rollout.maxUnavailable }}
+  selector:
+    matchLabels: {{- include "pgbouncer.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "pgbouncer.labels" . | nindent 8 }}
+      annotations:
+        # A new start script restarts the pods.
+        checksum/start-script: {{ .Files.Get "files/start.sh" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.securityContext.runAsUser }}
+        runAsGroup: {{ .Values.securityContext.runAsGroup }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if gt (int .Values.replicaCount) 1 }}
+      # Spread the replicas over nodes when there is more than one node.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "pgbouncer.selector" . | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: pgbouncer
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # files/start.sh writes the config and the userlist into the
+          # in-memory /run/pgbouncer, then execs PgBouncer as PID 1.
+          command: ["/bin/sh", "/opt/pgbouncer/start.sh"]
+          ports:
+            - name: postgres
+              containerPort: {{ .Values.port }}
+          env:
+            # The direct RDS URL with the database user's password. Only
+            # start.sh reads it; it is never printed.
+            - name: PGBOUNCER_UPSTREAM_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.upstreamSecret.name }}
+                  key: {{ .Values.upstreamSecret.key }}
+            - name: PGBOUNCER_PORT
+              value: {{ .Values.port | quote }}
+            - name: PGBOUNCER_POOL_SIZE
+              value: {{ $poolSize | quote }}
+            - name: PGBOUNCER_MAX_CLIENT_CONN
+              value: {{ .Values.maxClientConn | quote }}
+            - name: PGBOUNCER_MAX_PREPARED_STATEMENTS
+              value: {{ .Values.maxPreparedStatements | quote }}
+            - name: PGBOUNCER_SERVER_TLS_SSLMODE
+              value: {{ .Values.serverTLSSSLMode | quote }}
+            - name: PGBOUNCER_RUN_DIR
+              value: /run/pgbouncer
+          volumeMounts:
+            - name: start
+              mountPath: /opt/pgbouncer
+              readOnly: true
+            - name: run
+              mountPath: /run/pgbouncer
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            tcpSocket:
+              port: postgres
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            tcpSocket:
+              port: postgres
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            failureThreshold: 3
+          lifecycle:
+            # Let the Service drop this pod first, then a safe shutdown
+            # (SIGINT): PgBouncer stops taking new clients, lets running
+            # transactions finish and exits. The app's pooled connections to
+            # this pod stay open until then, so the next query on each of
+            # them fails once (08P01 "server shutting down"; pgx does not
+            # retry) before pgx dials the other replica (#234, deploy.md).
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5; kill -INT 1; while kill -0 1 2>/dev/null; do sleep 1; done"]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: start
+          configMap:
+            name: {{ include "pgbouncer.name" . }}
+            defaultMode: 0444
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+{{- end }}

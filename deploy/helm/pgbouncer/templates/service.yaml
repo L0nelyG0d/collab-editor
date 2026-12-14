@@ -1,0 +1,16 @@
+{{- if .Values.enabled }}
+# The app's DATABASE_URL points here (scripts/deploy-eks.sh):
+# pgbouncer.<namespace>.svc.cluster.local:<port>.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pgbouncer.name" . }}
+  labels: {{- include "pgbouncer.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "pgbouncer.selector" . | nindent 4 }}
+  ports:
+    - name: postgres
+      port: {{ .Values.port }}
+      targetPort: postgres
+{{- end }}

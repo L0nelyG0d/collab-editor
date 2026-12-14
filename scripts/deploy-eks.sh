@@ -22,6 +22,16 @@
 # the same RDS instance, from an SSM parameter (Terraform and
 # scripts/setup-dev-db.sh), so dev cannot reach prod data.
 #
+# PgBouncer (#186): deploy/helm/pgbouncer/values-<env>.yaml (env = the
+# namespace without "collab-"; PGBOUNCER_VALUES overrides the file) decides.
+# Off (the default): the app's DATABASE_URL goes straight to RDS and a
+# pgbouncer release left from before is removed after the app is rolled out.
+# On: the chart is installed first, then DATABASE_URL is pointed at its
+# Service (transaction pooling); if the app then fails to roll out, the direct
+# URL is put back and the app restarted before the deploy fails (#232).
+# Either way DATABASE_LISTEN_URL is the direct RDS URL, for session
+# connections (scripts/runtime-secret.sh).
+#
 # No secret value is printed: Secrets Manager JSON goes through pipes and
 # shell variables into `kubectl apply`.
 set -euo pipefail
@@ -84,17 +94,56 @@ else
     --secret-id "$secret_id" --query SecretString --output text)"
 fi
 
-jq '{apiVersion: "v1", kind: "Secret", type: "Opaque",
-     metadata: {name: "collab-editor-runtime", namespace: "'"$namespace"'"},
-     stringData: .}' <<<"$runtime_json" \
-  | kubectl apply -f - >/dev/null
-unset runtime_json
+pgbouncer_values="${PGBOUNCER_VALUES:-deploy/helm/pgbouncer/values-${namespace#collab-}.yaml}"
+route=direct
+if [[ -f "$pgbouncer_values" ]]; then
+  # Rendered first, not piped into grep -q: with pipefail an early grep exit
+  # could fail helm and silently pick "direct".
+  pgbouncer_manifest="$(helm template pgbouncer deploy/helm/pgbouncer --namespace "$namespace" -f "$pgbouncer_values")"
+  if grep -q '^kind: Deployment$' <<<"$pgbouncer_manifest"; then
+    route=pgbouncer
+  fi
+fi
+echo "deploy: database route $route"
+
+# The direct URL in both keys first: PgBouncer reads its upstream from
+# DATABASE_LISTEN_URL, and an app pod that restarts before PgBouncer is ready
+# still reaches RDS.
+scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
 echo "deploy: runtime secret applied"
 
-helm upgrade --install collab-editor deploy/helm/collab-editor \
+if [[ "$route" == "pgbouncer" ]]; then
+  helm upgrade --install pgbouncer deploy/helm/pgbouncer \
+    --namespace "$namespace" -f "$pgbouncer_values" \
+    --rollback-on-failure --wait --timeout 5m
+  kubectl -n "$namespace" rollout status deployment/pgbouncer --timeout 5m
+  scripts/runtime-secret.sh "$namespace" pgbouncer <<<"$runtime_json" | kubectl apply -f - >/dev/null
+  echo "deploy: runtime secret points DATABASE_URL at PgBouncer"
+fi
+
+if ! helm upgrade --install collab-editor deploy/helm/collab-editor \
   --namespace "$namespace" "${values_args[@]}" \
   --set image.repository="$repo" --set image.tag="$sha" \
-  --rollback-on-failure --wait --timeout 10m
+  --set pgbouncer.enabled="$([[ "$route" == "pgbouncer" ]] && echo true || echo false)" \
+  --rollback-on-failure --wait --timeout 10m \
+  || ! kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m; then
+  # PgBouncer is Ready as soon as it listens, even when it cannot log in to
+  # RDS (#232), so a failed app rollout may be the pooled route. Helm has
+  # rolled the app back, but the Secret would still send every pod that
+  # starts later to PgBouncer: put the direct URL back and restart the app.
+  if [[ "$route" == "pgbouncer" ]]; then
+    scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
+    kubectl -n "$namespace" rollout restart deployment/collab-editor
+    kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m || true
+    echo "deploy: app rollout failed; runtime secret back on direct RDS and the app restarted" >&2
+  fi
+  exit 1
+fi
+unset runtime_json
 
-kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m
+# Switched off: the app no longer uses PgBouncer, so remove it.
+if [[ "$route" == "direct" ]] && helm status pgbouncer --namespace "$namespace" >/dev/null 2>&1; then
+  helm uninstall pgbouncer --namespace "$namespace" --wait --timeout 5m
+  echo "deploy: pgbouncer removed"
+fi
 echo "deploy: done ($sha)"
