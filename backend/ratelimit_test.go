@@ -43,9 +43,8 @@ func takeAttempt(t *testing.T, l *limiter, keys []string, limits []int) time.Dur
 	return w
 }
 
-// The counters live in the database now (#183): there is no key cap and no
-// eviction, so a blocking entry stays blocking however many other keys are
-// counted, and an expired entry starts a new window.
+// A live blocking entry stays blocking while other keys are counted, and
+// an expired entry starts a new window.
 func TestLimiterEvictionKeepsBlockingEntries(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

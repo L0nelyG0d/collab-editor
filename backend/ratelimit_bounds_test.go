@@ -11,6 +11,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func cleanupRateLimitRows(t *testing.T, l *limiter) {
+	t.Helper()
+	t.Cleanup(func() {
+		if _, err := l.db.Exec(context.Background(), "DELETE FROM rate_limits WHERE starts_with(key, $1)", l.prefix); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 // Fill a bucket through cheap register requests from distinct IPv6 /64s,
 // then race across two pods for the final slot. Keep this serial so other
 // fixtures cannot add rows to the bucket while it is being counted.
@@ -21,16 +30,20 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 		_, _ = db.Exec(context.Background(), "DELETE FROM rate_limits WHERE starts_with(key, $1)", prefix)
 	})
 	const capacity = 256
-	var bucket int
-	if err := db.QueryRow(t.Context(), "SELECT b FROM generate_series(0,255) b WHERE NOT EXISTS (SELECT 1 FROM rate_limits WHERE (hashtext(key) & 255) = b) LIMIT 1").Scan(&bucket); err != nil {
+	var bucket, existing int
+	if err := db.QueryRow(t.Context(), "SELECT b, count(key) FROM generate_series(0,255) b LEFT JOIN rate_limits ON (hashtext(key) & 255) = b GROUP BY b ORDER BY count(key), b LIMIT 1").Scan(&bucket, &existing); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := db.Query(t.Context(), "SELECT addr FROM (SELECT '2001:db8:' || to_hex(i / 65535 + 1) || ':' || to_hex(i % 65535 + 1) || '::' AS addr FROM generate_series(1,262144) i) candidates WHERE (hashtext($1 || 'register|' || addr || '/64') & 255) = $2 LIMIT $3", prefix, bucket, capacity+7)
+	fill := capacity - existing - 1
+	if fill < 1 {
+		t.Fatalf("test database has at least %d rows in every bucket; want space for fixture keys", existing)
+	}
+	rows, err := db.Query(t.Context(), "SELECT addr FROM (SELECT '2001:db8:' || to_hex(i / 65535 + 1) || ':' || to_hex(i % 65535 + 1) || '::' AS addr FROM generate_series(1,262144) i) candidates WHERE (hashtext($1 || 'register|' || addr || '/64') & 255) = $2 LIMIT $3", prefix, bucket, fill+8)
 	if err != nil {
 		t.Fatal(err)
 	}
 	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(addresses) != capacity+7 {
+	if err != nil || len(addresses) != fill+8 {
 		t.Fatalf("colliding addresses: got %d, err=%v", len(addresses), err)
 	}
 
@@ -43,7 +56,7 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 		return rec
 	}
 	ha, hb := a.srv.Handler(), b.srv.Handler()
-	for _, addr := range addresses[:capacity-1] {
+	for _, addr := range addresses[:fill] {
 		if rec := attempt(ha, addr); rec.Code != http.StatusBadRequest {
 			t.Fatalf("register below capacity: status %d, want 400", rec.Code)
 		}
@@ -53,14 +66,14 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 		if i%2 == 0 {
 			h = hb
 		}
-		rec := attempt(h, addresses[capacity-1+i])
+		rec := attempt(h, addresses[fill+i])
 		if rec.Code != http.StatusBadRequest && (rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "") {
 			t.Errorf("register at capacity: status %d, want 400 or 429 with Retry-After", rec.Code)
 		}
 		return rec.Code == http.StatusBadRequest
 	})
 	var count int
-	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM rate_limits WHERE starts_with(key, $1)", prefix).Scan(&count); err != nil {
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM rate_limits WHERE (hashtext(key) & 255) = $1", bucket).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if admitted != 1 || count != capacity {
@@ -76,6 +89,7 @@ func TestRegisterLimiterBoundsRowsAcrossPods(t *testing.T) {
 // The constraint affects the shared table, so this test runs serially.
 func TestRefusedLoginDoesNotWriteUnneededKeys(t *testing.T) {
 	env := newTestEnv(t)
+	cleanupRateLimitRows(t, env.srv.limiter)
 	env.srv.RateLimits.LoginPerIP = 1
 	env.srv.RateLimits.LoginPerUser = 1
 	h, db := env.srv.Handler(), env.srv.DB

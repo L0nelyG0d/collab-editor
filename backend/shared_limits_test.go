@@ -17,8 +17,8 @@ import (
 // Shared login and register limits and one purge per cluster (#183).
 
 // sharedEnvs returns two servers on the test database that count against the
-// same rate-limit keys and share one clock, as two pods behind one load
-// balancer do.
+// same rate-limit keys. They share the application clock for auth tests;
+// PostgreSQL supplies the time for the limiter itself.
 func sharedEnvs(t *testing.T) (*testEnv, *testEnv) {
 	t.Helper()
 	a, b := newTestEnv(t), newTestEnv(t)
@@ -431,6 +431,7 @@ func TestPurgeSkipsLockedRateLimitRows(t *testing.T) {
 func TestLimiterUsesDatabaseClockAcrossPods(t *testing.T) {
 	t.Parallel()
 	a, b := sharedEnvs(t)
+	cleanupRateLimitRows(t, a.srv.limiter)
 	b.clock.Advance(2 * limitWindow)
 	b.srv.Now = b.clock.Now
 	key := "skew"
@@ -446,6 +447,7 @@ func TestLimiterUsesDatabaseClockAcrossPods(t *testing.T) {
 // This runs serially because purgeOnce affects the shared test database.
 func TestLimiterUsesDatabaseClockForPurge(t *testing.T) {
 	env := newTestEnv(t)
+	cleanupRateLimitRows(t, env.srv.limiter)
 	env.clock.Advance(-2 * limitWindow)
 	ctx := t.Context()
 	db := env.srv.DB
