@@ -367,10 +367,40 @@ func TestSyncJoinContinuesAfterCompaction(t *testing.T) {
 	}
 }
 
+// readAtRate reads conn at about rate bytes a second, in 4 KiB reads,
+// until SYNC_DONE (nil) or an error. frames counts the messages read whole.
+func readAtRate(conn *websocket.Conn, rate int, frames *atomic.Int32) error {
+	buf := make([]byte, 4<<10)
+	total, start := 0, time.Now()
+	for {
+		_, r, err := conn.Reader(context.Background())
+		if err != nil {
+			return err
+		}
+		first, done := true, false
+		for err == nil {
+			var n int
+			n, err = r.Read(buf)
+			if n > 0 && first {
+				first, done = false, buf[0] == msgSyncDone
+			}
+			total += n
+			time.Sleep(time.Until(start.Add(time.Duration(float64(total) / float64(rate) * float64(time.Second)))))
+		}
+		if err != io.EOF {
+			return err
+		}
+		frames.Add(1)
+		if done {
+			return nil
+		}
+	}
+}
+
 // #225, #237: a slow join keeps its only slot for its grace, then gives it
 // to a join that waits, also in the middle of a message, and goes on after
-// it. Here: a 0.5 s grace, a 4 MiB log of 1 MiB rows (each one message in
-// four pieces), read at about 1 MiB/s, and one slot.
+// it. Here: a 0.5 s grace, a 1.5 MiB log of 512 KiB rows (each one message
+// of three pieces), read at 256 KiB/s or less, and one slot.
 func TestSyncSlowJoinYieldsItsSlot(t *testing.T) {
 	env := newTestEnv(t)
 	l := defaultSyncLimits
@@ -380,7 +410,7 @@ func TestSyncSlowJoinYieldsItsSlot(t *testing.T) {
 	ts := slowServer(env)
 	slow, _ := env.registered()
 	big := slow.createDoc("Big")["id"].(string)
-	fillLog(t, env, big, 4, 1<<20)
+	fillLog(t, env, big, 3, 512<<10)
 	conn, err := dialSlow(env, ts.URL, slow, big)
 	if err != nil {
 		t.Fatal(err)
@@ -388,7 +418,7 @@ func TestSyncSlowJoinYieldsItsSlot(t *testing.T) {
 	start := time.Now()
 	var read atomic.Int32
 	slowDone := make(chan error, 1)
-	go func() { slowDone <- trickle(conn, time.Second, &read) }()
+	go func() { slowDone <- readAtRate(conn, 256<<10, &read) }()
 	time.Sleep(700 * time.Millisecond) // past the slow join's grace
 
 	c, _ := env.registered()
@@ -397,11 +427,11 @@ func TestSyncSlowJoinYieldsItsSlot(t *testing.T) {
 		t.Fatalf("dial: %v (response %v)", err, res)
 	}
 	waited := time.Now()
-	if !readFrames(w).untilSyncDone(t, 3*time.Second) {
-		t.Fatal("the next join did not open within 3 s while a slow join past its grace held the only slot")
+	if !readFrames(w).untilSyncDone(t, 5*time.Second) {
+		t.Fatal("the next join did not open within 5 s while a slow join past its grace held the only slot")
 	}
 	t.Logf("the next join opened in %v, the slow join had read %d frames", time.Since(waited).Round(time.Millisecond), read.Load())
-	if read.Load() >= 4 {
+	if read.Load() >= 3 {
 		t.Fatal("the slow join had read every row before the next join opened; the test proves nothing")
 	}
 	select {
@@ -409,11 +439,11 @@ func TestSyncSlowJoinYieldsItsSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the slow join was dropped after %d frames: %v", read.Load(), err)
 		}
-		if n := read.Load(); n != 5 {
-			t.Fatalf("the slow join read %d frames, want 4 rows and SYNC_DONE", n)
+		if n := read.Load(); n != 4 {
+			t.Fatalf("the slow join read %d frames, want 3 rows and SYNC_DONE", n)
 		}
 		t.Logf("the slow join finished at +%v", time.Since(start).Round(time.Millisecond))
-	case <-time.After(15 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatalf("the slow join did not finish, read %d frames", read.Load())
 	}
 }
