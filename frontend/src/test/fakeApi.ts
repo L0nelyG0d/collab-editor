@@ -2,7 +2,7 @@ import type { WebSocketFactory } from '../collab/provider'
 import type { ApiService, ListOptions } from '../services/api'
 import { ApiError } from '../services/http'
 import type { Services } from '../services/ServicesContext'
-import type { AccessRequest, Credentials, DocumentInfo, LinkRole, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
+import type { AccessRequest, Credentials, DocumentInfo, DocumentPage, LinkRole, Member, MemberRole, Role, User, Version, VersionWithState } from '../services/types'
 import { FakeWebSocket } from './fakeSync'
 import { MemoryDocStore } from './memoryDocStore'
 import type { LocalDocStore } from '../collab/localStore'
@@ -193,23 +193,44 @@ export class FakeApi implements ApiService {
     return { id: this.users.get(this.session)!.id, username: this.session }
   }
 
-  async listDocuments(options: ListOptions = {}): Promise<DocumentInfo[]> {
+  async listDocuments(options: ListOptions = {}): Promise<DocumentPage> {
     this.begin('listDocuments', [options])
     const user = this.requireUser()
-    if (options.trashed) {
-      return [...this.docs.values()]
-        .filter((d) => d.owner === user && d.trashedAt)
-        .map((d) => this.view(d, user))
-        .sort((a, b) => b.trashedAt!.localeCompare(a.trashedAt!))
-    }
+    const limit = options.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ApiError(400, 'limit must be a whole number from 1 to 100')
     const q = (options.q ?? '').trim().toLowerCase()
     if ([...q].length > 100) throw new ApiError(400, 'search must be at most 100 characters')
-    return [...this.docs.values()]
-      // Link visitors are not members: their dashboard does not list the document.
-      .filter((d) => !d.trashedAt && (d.owner === user || d.members.has(user)))
-      .filter((d) => d.title.toLowerCase().includes(q))
+    // Like the server: the sort key of each row, compared as a keyset; trash by trashedAt.
+    const key = (d: DocumentInfo): string[] => (options.trashed ? [d.trashedAt!, '', d.id] : [d.updatedAt, d.createdAt, d.id])
+    const before = (a: string[], b: string[]) => {
+      for (let i = 0; i < 2; i++) if (a[i] !== b[i]) return a[i] > b[i]
+      return a[2] < b[2]
+    }
+    const docs = [...this.docs.values()]
+      .filter((d) =>
+        options.trashed
+          ? d.owner === user && d.trashedAt
+          : // Link visitors are not members: their dashboard does not list the document.
+            !d.trashedAt && (d.owner === user || d.members.has(user)) && d.title.toLowerCase().includes(q),
+      )
       .map((d) => this.view(d, user))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .sort((a, b) => (before(key(a), key(b)) ? -1 : 1))
+    const scope = JSON.stringify([user, !!options.trashed, options.trashed ? '' : q])
+    let rest = docs
+    if (options.cursor !== undefined) {
+      let after: string[]
+      try {
+        const parsed = JSON.parse(options.cursor) as { scope: string; key: string[] }
+        if (parsed.scope !== scope) throw new Error('foreign cursor')
+        after = parsed.key
+      } catch {
+        throw new ApiError(400, 'cursor is invalid or belongs to another listing; start again without it')
+      }
+      rest = docs.filter((d) => before(after, key(d)))
+    }
+    const page = rest.slice(0, limit)
+    const nextCursor = rest.length > limit ? JSON.stringify({ scope, key: key(page[page.length - 1]) }) : null
+    return { documents: page, nextCursor }
   }
 
   async createDocument(title: string): Promise<DocumentInfo> {

@@ -251,3 +251,21 @@ GROUP BY u.id;
 -- page the update is HOT and touches no index. Applies to pages written
 -- from now on.
 ALTER TABLE documents SET (fillfactor = 80);
+
+-- Login and register counters shared by every pod (#183, ratelimit.go): one
+-- row per key ("login|<ip>|<username>", "login-ip|<ip>",
+-- "login-user|<username>", "register|<ip>"), never a password or a token.
+-- Rows whose window is over are deleted by the hourly purge.
+CREATE TABLE IF NOT EXISTS rate_limits (
+    key      text        PRIMARY KEY,
+    count    integer     NOT NULL,
+    "limit"  integer     NOT NULL,
+    reset_at timestamptz NOT NULL
+);
+
+-- Cluster-wide jobs that must run once per interval whatever the number of
+-- pods (#183): the hourly purge claims its run here.
+CREATE TABLE IF NOT EXISTS job_runs (
+    job    text        PRIMARY KEY,
+    ran_at timestamptz NOT NULL
+);

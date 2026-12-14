@@ -7,9 +7,10 @@ image:
   tag: ""          # immutable: the git commit SHA the image was built from
   pullPolicy: IfNotPresent
 
-# Collaboration rooms and rate limits live in process memory
-# (backend/sync.go, backend/ratelimit.go). More than one replica splits
-# editors of one document across pods. Keep 1 until cross-pod sync exists.
+# Collaboration rooms live in process memory (backend/sync.go); the login and
+# register limits are shared in PostgreSQL (#183). More than one replica
+# splits editors of one document across pods. Keep 1 until cross-pod sync
+# exists.
 replicaCount: 1
 
 # "production" sets the Secure attribute on the session cookie; a browser
@@ -38,6 +39,23 @@ limits:
   documentsPerUser: 100
   versionsPerDocument: 50
   storageMBPerUser: 200
+
+# Login and register limits (#183): RATE_LIMIT_WINDOW,
+# LOGIN_LIMIT_PER_USER_IP, LOGIN_LIMIT_PER_IP, LOGIN_LIMIT_PER_USER,
+# REGISTER_LIMIT_PER_IP. Counted in the database, so they hold for the whole
+# cluster whatever the replica count. These are the production values; raise
+# them only for a load test with values-loadtest.yaml, which deploy-eks.sh
+# and this chart refuse for collab-prod.
+rateLimits:
+  window: 15m
+  loginPerUserIP: 5
+  loginPerIP: 30
+  loginPerUser: 10
+  registerPerIP: 10
+
+# Set only by values-loadtest.yaml: the chart refuses to render it into the
+# collab-prod namespace.
+loadTest: false
 
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,
 # DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME. Size maxConns so that
