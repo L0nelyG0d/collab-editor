@@ -21,6 +21,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
+| P-12 | P3 | Schema-gate tests (#178) fail through PgBouncer: a `search_path` set at connect does not survive transaction pooling | #229 | open | - |
 
 ## Details
 
@@ -76,3 +77,8 @@ Move the row here with the merge commit; delete it after the next full check.
 | P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
 | P-08 | Members can forge cursor and comment names, or store broken Yjs data | #46 | #46, decision 2026-12-11 |
 | P-10 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | PR #103, `967df52`: owner deletes any version, an editor their own; follow-up flakiness in #111 |
+
+### P-12 Schema-gate tests fail through PgBouncer
+- **Where:** `emptyDatabase` in `backend/schema_gate_test.go` (PR #196); the PgBouncer workflow from #186
+- **Cause:** each test sets `search_path` at connect; in transaction mode the next transaction may run on another server connection without it (42P01).
+- **Left:** once #178 and #186 are merged, give those tests the direct URL (`TEST_DATABASE_LISTEN_URL`, set by `scripts/pgbouncer-test.sh`).
