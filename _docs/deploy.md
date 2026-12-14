@@ -31,7 +31,7 @@ Needs the AWS profile `collab`, Terraform, Helm 4, kubectl, jq and Docker.
 
 The certificate and the HTTPS listener were created in the console and imported (`terraform import`), because ACM `RequestCertificate` and ELB `CreateListener` with a certificate fail with the CLI credentials of `aws login`. Never apply the HTTP redirect before the HTTPS listener answers: the redirect alone takes prod down.
 
-HSTS (#277): Traefik sends `Strict-Transport-Security: max-age=31536000` through a `headers` Middleware in the chart (`ingress.hsts` in `values.yaml`; `forceSTSHeader`, because TLS ends at the ALB). `includeSubDomains` and `preload` are off until `api.`, `dev.` and `obs.` serve HTTPS. Check after a deploy with `curl -sI https://collabeditor.com | grep -i strict`. `make test-chart` renders the chart and checks it.
+HSTS (#277): Traefik sends `Strict-Transport-Security: max-age=31536000` through a `headers` Middleware in the chart (`ingress.hsts` in `values.yaml`; `forceSTSHeader`, because TLS ends at the ALB). `includeSubDomains` and `preload` are off until `api.`, `dev.` and `obs.` serve HTTPS. Check after a deploy with `curl -sI https://collabeditor.com | grep -i strict`. `make test-chart` renders the chart and checks it. SSL Labs (2026-12-15): A+ on both ALB addresses, see `docs/infra/tls-proof.png`. To roll HSTS back, serve `max-age=0` over HTTPS (set `ingress.hsts.maxAge: 0`) rather than removing the header, so browsers forget the pin.
 
 The zone has `prevent_destroy`: a new zone gets new name servers, so the registrar would have to be changed again.
 
