@@ -15,7 +15,9 @@
 #      and layers the overlay for another namespace
 #   5. a load test never gets production traffic or secrets (#242): outside
 #      collab-prod a route needs a host, a load test (loadTest: true or a
-#      raised edge limit) a loadtest.* host that collab-prod refuses, and
+#      raised edge limit) a loadtest.* host that collab-prod refuses, any
+#      other release a dev.* or loadtest.* host, never production's (the ALB
+#      name or the domain, #250), and
 #      deploy-eks.sh gives a namespace other than collab-dev and collab-prod
 #      only its own runtime secret, on its own database and user (as pgx
 #      reads the URL, query parameters included) and with a JWT_SECRET that
@@ -157,6 +159,26 @@ render -n collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest.yaml
 	|| fail "the app-limit overlay without a route no longer renders for collab-dev"
 render -n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=collab.invalid >/dev/null \
 	|| fail "a production host no longer renders for collab-prod"
+# Outside collab-prod only dev.* and loadtest.* hosts, which collab-prod
+# refuses, so no other release can name the host production is served on and
+# outrank its host-less Ingress (#250): the ALB name in any spelling, the
+# domain, a wildcard; also with the app-limit overlay unflagged.
+alb=k8s-alb-123.ap-southeast-2.elb.amazonaws.com
+for ns in collab-dev collab-loadtest collab-prod-x; do
+	for host in "$alb" "K8S-ALB-123.ap-southeast-2.elb.amazonaws.com" "$alb." collab.invalid "*.collab.invalid" \
+		www.collab.invalid dev "dev." "DEV.collab.invalid" "dev.collab.invalid."; do
+		expect_refused "first label must be dev or start with loadtest" \
+			-n "$ns" -f "$chart/values-prod.yaml" --set ingress.enabled=true --set-string "ingress.host=$host"
+	done
+done
+expect_refused "first label must be dev or start with loadtest" -n collab-loadtest -f "$chart/values-prod.yaml" \
+	-f "$chart/values-loadtest.yaml" --set loadTest=false --set-string "ingress.host=$alb"
+expect_refused "is for other namespaces and must not be deployed to collab-prod" \
+	-n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=dev.collab.invalid
+render -n collab-dev -f "$chart/values-dev.yaml" --set ingress.enabled=true --set ingress.host=dev.collab.invalid >/dev/null \
+	|| fail "a dev.* host no longer renders for collab-dev"
+render -n collab-prod-x -f "$chart/values-prod.yaml" --set ingress.host=loadtest-x.collab.invalid >/dev/null \
+	|| fail "a loadtest* host no longer renders outside collab-prod"
 
 # deploy-eks.sh: refused before any cloud call without a load-test host or a
 # secret of the namespace's own; never the production secret or database.
@@ -177,6 +199,12 @@ if NAMESPACE_RUNTIME_SECRET_ID=s deploy collab-loadtest "${lt_files[@]}" "$base/
 fi
 grep -q "is the production runtime secret" "$base/deploy.log" || fail "prod secret id: refused without saying why: $(cat "$base/deploy.log")"
 [ ! -e "$base/calls" ] || fail "prod secret id: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+printf 'loadTest: false\ningress:\n  host: %s\n' "$alb" >"$base/alb-host.yaml"
+if NAMESPACE_RUNTIME_SECRET_ID=lt-secret deploy collab-loadtest "$chart/values-prod.yaml" "$chart/values-loadtest.yaml" "$base/alb-host.yaml"; then
+	fail "deploy-eks.sh deployed collab-loadtest on production's ALB host"
+fi
+grep -q "first label must be dev or start with loadtest" "$base/deploy.log" || fail "ALB host: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/calls" ] || fail "ALB host: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
 # The documented window sets no RUNTIME_SECRET_ID, so the name is what
 # catches production's secret there (#249).
 for id in collab-editor-prod/runtime \
