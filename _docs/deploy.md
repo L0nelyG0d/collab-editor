@@ -60,6 +60,7 @@ How it works:
 ### Switch it on (owner step)
 
 1. Try dev first: set `enabled: true` in `deploy/helm/pgbouncer/values-dev.yaml` and merge. The Deploy workflow's `scripts/deploy-eks.sh` then applies the runtime Secret with the direct URL, installs PgBouncer and waits for it, points `DATABASE_URL` at it and rolls the app (the pod annotation `collab-editor/database-route` changes to `pgbouncer`). The log line `deploy: database route pgbouncer` confirms it.
+   If that deploy fails or is cancelled after the Secret points at PgBouncer, the script puts the direct URL back before it exits and says so (`deploy: ... runtime secret back on direct RDS`); if putting it back fails, it prints `could not put the runtime secret back on direct RDS`: then follow "Roll back to direct RDS" below (#244). A cancelled run is handled once the running command returns (a `helm --wait` can take up to 10 minutes).
 2. Check it (commands below): `SHOW POOLS` lists the app's database; the app's `/healthz` is green; the smoke test passes.
 3. Practise the rollback once on dev (below), then switch it on again.
 4. Do the same with `values-prod.yaml` for `collab-prod`.
