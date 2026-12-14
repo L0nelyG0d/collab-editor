@@ -15,6 +15,9 @@
 #   6. dev serves dev.collabeditor.com only, with HSTS (#289)
 #   7. obs.collabeditor.com redirects (302) to obs.redirectURL in prod only,
 #      and nothing renders while the URL is empty
+#   8. a pre-install/pre-upgrade hook Job runs `migrate` on the direct RDS URL
+#      with the Deployment's image and security context (#295);
+#      migrate.enabled=false removes it
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

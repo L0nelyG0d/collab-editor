@@ -5,6 +5,9 @@
 # with a cluster admin, so apply this file as an admin:
 #
 #   kubectl apply -f deploy/k8s/deployer-rbac.yaml
+#
+# batch/jobs: the migrate hook Job of the chart (#295). Apply this file before
+# the first deploy that contains it, or helm cannot create the Job.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -34,6 +37,9 @@ rules:
     verbs: [get, create]
   - apiGroups: [apps]
     resources: [deployments, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
@@ -68,6 +74,9 @@ rules:
     verbs: [get, create]
   - apiGroups: [apps]
     resources: [deployments, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
