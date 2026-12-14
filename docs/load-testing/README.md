@@ -288,10 +288,12 @@ whether it was started by run.sh or by `k6 run` directly:
 
 ## Rate limits
 
-The server limits register to 10 per client address and login to 30 per
-address per 15 minutes (`backend/ratelimit.go`), and the ingress to 50
-requests per second per address (`ingress.rateLimit`). One load generator is
-one address, so:
+The server limits register to 10 per client address and login to 30 failed
+or in-flight attempts per address per 15 minutes (`backend/ratelimit.go`):
+a successful login gives its attempts back, so logins with the right
+password are not counted once they finish. The ingress limits each address
+to 50 requests per second (`ingress.rateLimit`). One load generator is one
+address, so:
 
 - **Locally** (and in the GitHub Actions workflow) the suite sends one
   `X-Forwarded-For` address per session (10.x.y.z, from a hash), and the
@@ -307,16 +309,25 @@ one address, so:
   subnet: trusting a private range changes nothing, and trusting public AWS
   addresses, which are reassigned once an instance stops, would let whoever
   gets one next choose their own login rate-limit key if the entry were
-  left behind. Production runs above smoke therefore wait for raised,
-  time-boxed limits; a 1K run already starts about 17 sessions a minute
-  from one address. #183 made the app limits shared and configurable
-  (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`, `REGISTER_LIMIT_PER_IP`; Helm
-  overlay `deploy/helm/collab-editor/values-loadtest.yaml`), but
-  `scripts/deploy-eks.sh` and the chart refuse that overlay for
-  `collab-prod`, so raised limits can be deployed to `collab-dev` only.
-  How a production run gets them is still to be decided, together with the
-  ingress overlay of #187; until then the paid tiers cannot run against
-  production.
+  left behind.
+
+  What stops a paid tier on production is creating accounts, not logging
+  in. A run with a new `RUN_ID` creates its accounts through the API. A
+  production run always sets `RUN_ID`, so `signIn(true)` tries to log in
+  first, and each new account costs one failed login (401; 30 per address
+  per window) and one registration (10 per address per window), while a 1K
+  run starts about 17 sessions a minute. Logging in to accounts that
+  already exist is bounded only by about 30 logins in flight per address
+  (QA of #183: 120 sequential successful logins from one address all
+  answered 200; 60 at once, 30 answered 200 and 30 answered 429). So a
+  production run needs its accounts created before the run without the
+  API (not built yet; the suite of #175 registers through the API) and
+  the ingress limit of #187. It does not need raised app limits:
+  production keeps today's values (#176 section 3), and
+  `scripts/deploy-eks.sh` and the chart refuse the load-test overlay
+  `deploy/helm/collab-editor/values-loadtest.yaml` for `collab-prod`; it
+  raises the limits (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`,
+  `REGISTER_LIMIT_PER_IP`, #183) on `collab-dev` only.
 
 ## Load generators
 
@@ -479,10 +490,12 @@ owner's approval.
 
 Not started by #175. Each needs the owner's approval and the steps above:
 
-1. Deploy the load-test limits of #183 and #187 for the test window (both
-   must be merged first; see "Rate limits"), and `EXTERNAL_APIS=sandbox` or
-   `mock` once §2.5 integrations exist ("External APIs"). Never add
-   generator addresses to `TRUSTED_PROXIES`.
+1. Create the run's accounts before the run without the API, and deploy
+   the ingress limit of #187 for the test window (see "Rate limits"); keep
+   production's app limits as they are (the load-test overlay of #183 is
+   refused for `collab-prod`). Set `EXTERNAL_APIS=sandbox` or `mock` once
+   §2.5 integrations exist ("External APIs"). Never add generator
+   addresses to `TRUSTED_PROXIES`.
 2. Run `1k` from one c7i.xlarge in ap-southeast-2 against production
    (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
    row in REPORT.md and check the generator sizing assumptions.
@@ -491,7 +504,7 @@ Not started by #175. Each needs the owner's approval and the steps above:
 4. Run `25k`, `50k`, `75k` and `100k` with the generator fleets above, with
    HPA and replicas enabled first (`_docs/updates.md`, section A).
 5. Fill in REPORT.md, the bottleneck log and the before/after graphs, then
-   restore the normal rate limits and scale down.
+   restore the normal ingress limit and scale down.
 6. Delete every run's accounts and documents with `cleanup.sql` and its
    `RUN_ID` ("Cleaning up a run"), and check that its dry run then counts 0.
 
