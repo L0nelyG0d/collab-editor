@@ -156,7 +156,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "CPU usage (cores)",
-      "description": "The app sets no CPU limit, so this is usage in cores, not % of limit.",
+      "description": "Usage in cores, not % of limit. The app's CPU limit in prod is 1.5 cores (#319).",
       "datasource": {
         "type": "prometheus",
         "uid": "${prom}"

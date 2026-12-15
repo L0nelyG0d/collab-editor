@@ -37,7 +37,9 @@
 // job that runs before a rollout; when the database already records this
 // schema version and hash, or a newer version, it changes nothing (#178,
 // #204). A server start does the same check, so a start against a current
-// schema takes no table locks.
+// schema takes no table locks. A failure is logged without the database
+// host, user or name and without the server's message (migrate_error.go,
+// #299).
 package main
 
 import (
@@ -135,7 +137,9 @@ func main() {
 	slog.SetDefault(newLogger(os.Stdout))
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
 		if err := migrate(os.Getenv); err != nil {
-			slog.Error("migrate failed", slog.Any("error", err))
+			// Never the raw error: it names the database host and user and
+			// can quote rows (#299).
+			slog.Error("migrate failed", slog.String("error", migrateErrorSummary(err)))
 			os.Exit(1)
 		}
 		return
@@ -170,7 +174,7 @@ const migrateTimeout = 5 * time.Minute
 func migrate(getenv func(string) string) error {
 	url := getenv("DATABASE_URL")
 	if url == "" {
-		return errors.New("DATABASE_URL is required")
+		return errNoDatabaseURL
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

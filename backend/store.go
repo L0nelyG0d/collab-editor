@@ -80,7 +80,7 @@ func schemaHash(sql string) string {
 func schemaFileVersion(sql string) (int, error) {
 	m := schemaVersionLine.FindStringSubmatch(sql)
 	if m == nil {
-		return 0, errors.New("apply schema: schema.sql has no \"-- schema-version: N\" line")
+		return 0, errNoSchemaVersion
 	}
 	return strconv.Atoi(m[1])
 }

@@ -53,3 +53,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 295 | Run schema migrations as a forward-only pre-deploy Job (#11 criterion 8) | 11, 178 | feature, infra, ci-cd, devops |
 | 296 | Production environment: restrict to main and prevent self-review (prod OIDC role reachable from any branch) | 11 | bug, devops, ci-cd, security |
 | 297 | Prod Terraform drift: #141 RDS log export and on-call Lambda/IAM changes merged but not applied | 11, 141, 118 | bug, infra, observability |
+| 315 | deploy-eks.sh: a failed apply of the runtime Secret prints its values into the public Actions log | 299 | bug, infra, ci-cd, security |
