@@ -28,8 +28,15 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | in review (then owner settings + apply) | `issue-296-prod-env-guard` |
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 | P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
+| P-21 | P2 | A failed `kubectl apply` of the runtime Secret prints its values into the public Actions log | #315 | in review | `issue-315-secret-apply-stderr` |
 
 ## Details
+
+### P-21 A failed Secret apply prints the Secret
+- **Where:** the three `kubectl apply -f -` of the runtime Secret in `scripts/deploy-eks.sh`
+- **Cause:** only stdout was hidden. On a refused or dropped patch kubectl prints the whole patch on stderr, with the database password and the JWT secret. Found by QA of PR #311. The logs of all 98 finished Deploy runs were searched on 2026-12-15: no such output, so no rotation.
+- **Done:** one function, `apply_runtime_secret`, hides kubectl's stderr and prints the step and the server's one-word reason. `scripts/test-deploy-eks.sh` 5 covers the direct route, the PgBouncer route and the fallback.
+- **Left:** QA and review; a green Deploy run after the merge.
 
 ### P-17 No pre-deploy migration Job
 - **Where:** `deploy/helm/collab-editor/templates/` (no hook), `scripts/deploy-eks.sh`, `deploy/k8s/deployer-rbac.yaml` (no `jobs` rule), `backend/main.go` (`server migrate`, start-time `ensureSchema`)
