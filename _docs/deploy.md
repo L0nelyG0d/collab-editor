@@ -33,9 +33,54 @@ Needs the AWS profile `collab`, Terraform, Helm 4, kubectl, jq and Docker.
 
 1. `infra/bootstrap` creates the state bucket and the budget alert. Set `TF_VAR_budget_alert_email`; never commit it.
 2. `infra/environments/prod`: run `terraform init -backend-config="bucket=<state bucket>"`, then `terraform plan`, have it approved, then `terraform apply`.
-3. In GitHub, set the secrets `AWS_DEPLOY_DEV_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (outputs `github_deploy_dev_role_arn` and `github_deploy_role_arn`) and required reviewers on the `production` environment.
+3. In GitHub, set the secrets `AWS_DEPLOY_DEV_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (outputs `github_deploy_dev_role_arn` and `github_deploy_role_arn`) and the `production` environment as in "Production environment (#296)" below: deployment branches `main` only, required reviewers, "Prevent self-review" on.
 4. Push an image to ECR, then run `AWS_PROFILE=collab scripts/deploy-eks.sh <sha> collab-prod` once as a cluster admin. This also creates the namespaces, the CI permissions and Traefik, which the workflow cannot do.
 5. Run `AWS_PROFILE=collab scripts/setup-dev-db.sh` once. It creates the dev database and its user `collab_dev`, which cannot connect to the prod database.
+
+## Production environment (#296)
+
+Three layers keep prod credentials away from any branch but `main`:
+
+| Layer | Where | What it allows |
+|---|---|---|
+| GitHub environment `production` | repository Settings (owner) | deployment branches `main` only; a required reviewer approves, never the person who started the run |
+| `deploy-prod` guard | `scripts/prod-env-guard.sh`, first step after checkout in `deploy.yml` | refuses, before any AWS access, a run whose `GITHUB_REF` is not `refs/heads/main` or whose workflow is not `deploy.yml@refs/heads/main`, and refuses while the environment settings above are missing (no branch policy, other branches, no reviewers, self-review allowed). Admin bypass on gives a warning only. Tests: `scripts/test-prod-env-guard.sh` (CI job `workflows`) |
+| AWS trust of `collab-editor-prod-github-deploy` | `infra/environments/prod/oidc.tf` | `StringEquals` on `sub` = `repo:L0nelyG0d@161339364/collab-editor@1485008150:environment:production`, `ref` = `refs/heads/main` and `job_workflow_ref` = `L0nelyG0d/collab-editor/.github/workflows/deploy.yml@refs/heads/main`. A workflow on another branch gets no prod credentials even if the environment lets it in. Tests: `infra/environments/prod/tests/test_github_oidc_trust.py` (Oncall workflow, `terraform-validate`) |
+
+The guard is in `main`'s workflow, so a branch's own workflow can drop it; the environment's branch policy and the AWS trust are what stop such a branch. The `job_workflow_ref` claim carries the repository's name: after a rename, update `github_repository` in `variables.tf` and apply, or prod deploys fail at the AWS login.
+
+### Owner steps (once; the merge alone changes nothing in GitHub or AWS)
+
+Do 1 and 2 before the merge: once merged, `deploy-prod` refuses to run until they are done (the current settings fail the guard).
+
+1. **Settings > Environments > production > Deployment branches and tags:** "Selected branches and tags", add the rule `main` (type Branch), and remove every other rule.
+2. **Same page, Required reviewers:** keep the reviewers and tick "Prevent self-review". From then on, the person whose push to `main` started the run cannot approve it: another reviewer must. **Allow administrators to bypass configured protection rules:** untick it (recommended), or keep it and record the reason on #296; the guard prints a warning while it is on.
+3. Check:
+
+   ```sh
+   gh api repos/L0nelyG0d/collab-editor/environments/production \
+     --jq '{branch_policy: .deployment_branch_policy, admins_bypass: .can_admins_bypass, reviewers: [.protection_rules[] | select(.type == "required_reviewers") | {prevent_self_review, n: (.reviewers | length)}]}'
+   # branch_policy {"protected_branches":false,"custom_branch_policies":true}, prevent_self_review true, n >= 1
+   gh api repos/L0nelyG0d/collab-editor/environments/production/deployment-branch-policies --jq '[.branch_policies[] | {name, type}]'
+   # [{"name":"main","type":"branch"}]
+   ```
+
+4. **AWS trust of the prod role** (plan, approval, apply; only this resource, because the prod state holds other changes that are not applied yet, see #297):
+
+   ```sh
+   cd infra/environments/prod
+   terraform plan -target=aws_iam_role.github_deploy
+   # Expected: aws_iam_role.github_deploy updated in place, assume_role_policy only:
+   #   + "token.actions.githubusercontent.com:job_workflow_ref" = "L0nelyG0d/collab-editor/.github/workflows/deploy.yml@refs/heads/main"
+   #   + "token.actions.githubusercontent.com:ref"              = "refs/heads/main"
+   # 0 to add, 1 to change, 0 to destroy. The dev role shows no change.
+   terraform apply -target=aws_iam_role.github_deploy
+   aws iam get-role --profile collab --role-name collab-editor-prod-github-deploy \
+     --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition.StringEquals'
+   ```
+
+   It can be applied before or after the merge: today's `deploy.yml` on `main` already sends these claims. If the next `deploy-prod` fails at "configure-aws-credentials" with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, put the old trust back with `git checkout e692e5c -- oidc.tf` (only this file: an older `variables.tf` lacks variables that `main` uses now) and the same targeted apply, and report it on #296.
+5. Watch the next Deploy run: "Refuse a run outside main or a loose production environment" prints `prod-env-guard: deploy.yml on refs/heads/main; ...`, and the approval is given by someone other than the person who pushed.
 
 ## Domain and HTTPS
 
