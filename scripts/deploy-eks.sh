@@ -6,8 +6,7 @@
 # The image <ecr-repo>:<git-sha> must already be in ECR. Several values files
 # are layered in order (helm -f), for example values-dev.yaml and then the
 # load-test overlay values-loadtest.yaml. The load-test overlay raises the
-# login and register limits (#183) and is refused for collab-prod, and so is
-# any value looser than production's, whatever file sets it (#224).
+# login and register limits (#183) and is refused for collab-prod.
 #
 # Two callers:
 #   - a cluster admin's laptop (AWS profile): also sets up the cluster-scoped
@@ -55,24 +54,22 @@ dev_parameter="/collab-editor/dev/runtime"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-# Before anything touches AWS, raised load-test limits are kept out of
-# production twice. By the file: an overlay named values-loadtest*.yaml or
-# flagged loadTest: true. By the values themselves, which a renamed or
-# unflagged copy cannot dodge (#224): the chart is rendered offline with
-# exactly the files and namespace of this deploy, and its own checks fail in
-# collab-prod for loadTest: true and for login and register limits looser
-# than production's (templates/_helpers.tpl).
+# Before anything touches AWS: raised load-test limits never reach production,
+# whether the overlay is named values-loadtest*.yaml or sets loadTest: true.
 values_args=()
 for f in "${values[@]}"; do
   [[ -f "$f" ]] || { echo "values file $f not found" >&2; exit 1; }
   if [[ "$namespace" == "collab-prod" ]] \
-    && { [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" == values-loadtest*.y*ml ]] \
-      || grep -Eiq '^loadTest:[[:space:]]*["'"'"']?(true|yes|on)' "$f"; }; then
+    && { [[ "$(basename "$f")" == values-loadtest*.yaml ]] || grep -Eq '^loadTest:[[:space:]]*true' "$f"; }; then
     echo "deploy: $f raises the login and register limits for load tests and must not be deployed to collab-prod" >&2
     exit 1
   fi
   values_args+=(-f "$f")
 done
+# By value too (#224): a renamed or unflagged copy of the overlay cannot dodge
+# the chart's own checks, which fail in collab-prod for loadTest: true and for
+# login and register limits looser than production's (templates/_helpers.tpl).
+# Rendered offline with exactly the files and namespace of this deploy.
 command -v helm >/dev/null || { echo "deploy: helm is not installed; nothing was deployed" >&2; exit 1; }
 helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
   "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \

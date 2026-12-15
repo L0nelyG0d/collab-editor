@@ -7,11 +7,12 @@
 #     deploy/helm/collab-editor/values-loadtest.yaml
 #
 # Never for collab-prod: scripts/deploy-eks.sh refuses this file there, and
-# the chart refuses loadTest: true in that namespace and, by value, any limit
-# looser than production's, with or without the flag (#224). Redeploy without it
+# the chart refuses loadTest: true in that namespace. Redeploy without it
 # when the test window ends. The edge limit of Traefik is separate (#187).
 loadTest: true
 
+# In collab-prod the chart also refuses these by value, with or without
+# loadTest (#224).
 rateLimits:
   window: 15m
   loginPerUserIP: 1000

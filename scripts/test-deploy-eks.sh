@@ -75,8 +75,9 @@ else
 	echo "ok 2 # SKIP helm not installed"
 fi
 
-# 3. collab-dev takes the overlay.
-deploy collab-dev "$chart/values-dev.yaml" "$chart/values-loadtest.yaml" \
+# 3. collab-dev takes the overlay, as the Deploy workflow runs it
+# (DEPLOY_APP_ONLY=1: only the app namespace).
+DEPLOY_APP_ONLY=1 deploy collab-dev "$chart/values-dev.yaml" "$chart/values-loadtest.yaml" \
 	|| fail "deploy-eks.sh refused the load-test overlay for collab-dev: $(cat "$base/deploy.log")"
 grep -q -- "upgrade --install collab-editor .* -f $chart/values-dev.yaml -f $chart/values-loadtest.yaml" "$base/calls" \
 	|| fail "deploy-eks.sh did not layer both values files: $(cat "$base/calls")"

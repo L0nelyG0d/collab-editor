@@ -1,6 +1,6 @@
+{{- include "collab.rateLimits.check" . }}
 {{- if not .Values.image.repository }}{{ fail "image.repository is required" }}{{ end }}
 {{- if not .Values.image.tag }}{{ fail "image.tag is required (git SHA)" }}{{ end }}
-{{- include "collab.rateLimits.check" . }}
 {{- if and .Values.loadTest (eq .Release.Namespace "collab-prod") }}{{ fail "values-loadtest.yaml (loadTest: true) raises the login and register limits and must not be deployed to collab-prod" }}{{ end }}
 apiVersion: apps/v1
 kind: Deployment
