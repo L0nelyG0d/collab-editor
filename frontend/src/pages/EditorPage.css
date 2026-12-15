@@ -139,6 +139,15 @@
   font-weight: 600;
 }
 
+/* "+N" after the first people on narrow screens (#313); see People.tsx. */
+.people__more {
+  display: none;
+}
+
+.people__badge--more {
+  background: var(--ink-soft);
+}
+
 @media (max-width: 600px) {
   .editor-title {
     font-size: 17px;
@@ -197,4 +206,40 @@
 
 .need-access__back {
   margin-top: 24px !important;
+}
+
+/*
+ * Phones, 320 to 600 px (#313): the status, "Retry now" and the people wrap
+ * instead of pushing the page wider than the window. Kept apart from the
+ * 600 px block above and the wider ranges (#301).
+ */
+@media (max-width: 600px) {
+  .editor-meta {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    min-width: 0;
+    row-gap: 8px;
+  }
+  .sync-status {
+    min-width: 0;
+    white-space: normal;
+  }
+  .sync-status__retry {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  /* People.tsx's NARROW_SHOWN: the fourth person on stays for screen readers only. */
+  .people--more .people__person:nth-child(n + 4) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .people--more .people__more {
+    display: block;
+    margin-left: -6px;
+  }
 }
