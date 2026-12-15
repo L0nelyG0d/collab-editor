@@ -18,7 +18,13 @@
 #   8. a pre-install/pre-upgrade hook Job runs `migrate` on the direct RDS URL
 #      with the Deployment's image and security context (#295);
 #      migrate.enabled=false removes it
-#   9. every release served through the ALB (HTTPS) sets COOKIE_SECURE=true,
+#   9. the login and register limits (#183): in collab-prod no count above
+#      production's and no window shorter than 15m, whatever sets them (an
+#      overlay without loadTest, --set, a renamed load-test file), so the
+#      check is on the values, not on the overlay's name or flag (#224);
+#      dev with the load-test overlay renders its raised limits
+#  10. helm lint passes for dev, prod and dev + the load-test overlay
+#  11. every release served through the ALB (HTTPS) sets COOKIE_SECURE=true,
 #      dev included and whatever appEnv says (#294); the chart refuses
 #      cookieSecure: false for a release with an Ingress or in collab-prod
 set -euo pipefail
@@ -161,7 +167,80 @@ off="$(render_ns collab-prod --set migrate.enabled=false)"
 grep -q 'kind: Deployment' <<<"$off" || fail "migrate.enabled=false removed the Deployment"
 echo "ok 8 - the migrate hook Job runs 'migrate' on direct RDS before an install or upgrade, and migrate.enabled=false removes it"
 
-# 9. The session cookie is Secure on every HTTPS release (#294). Dev runs with
+# 9. The login and register limits in collab-prod (#224): the check is on
+# the values themselves, so neither the overlay's name nor loadTest matters.
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+# env <rendered> <NAME>: the value of a Deployment env entry.
+env_value() { grep -A1 -E "^ +- name: $2$" <<<"$1" | sed -n 's/^ *value: //p' | tr -d '"'; }
+
+out="$(render_ns collab-prod | template deployment.yaml)"
+for want in RATE_LIMIT_WINDOW=15m LOGIN_LIMIT_PER_USER_IP=5 LOGIN_LIMIT_PER_IP=30 LOGIN_LIMIT_PER_USER=10 REGISTER_LIMIT_PER_IP=10; do
+	got="$(env_value "$out" "${want%%=*}")"
+	[[ "$got" == "${want#*=}" ]] || fail "prod renders ${want%%=*}='$got', want ${want#*=}"
+done
+
+# limit_refused <why> [helm args...]: collab-prod with values-prod.yaml and
+# the args must not render, and must say it is the limit check.
+limit_refused() {
+	local why="$1" out
+	shift
+	if out="$(render_ns collab-prod "$@")"; then
+		fail "$why: rendered in collab-prod with LOGIN_LIMIT_PER_IP=$(env_value "$out" LOGIN_LIMIT_PER_IP) REGISTER_LIMIT_PER_IP=$(env_value "$out" REGISTER_LIMIT_PER_IP) RATE_LIMIT_WINDOW=$(env_value "$out" RATE_LIMIT_WINDOW)"
+	fi
+	grep -q 'rateLimits' <<<"$out" || fail "$why: refused, but not by the rate limit check: $out"
+}
+printf 'rateLimits:\n  loginPerIP: 99999\n' >"$tmp/raised.yaml"
+limit_refused "an overlay without loadTest" -f "$tmp/raised.yaml"
+cp "$chart/values-loadtest.yaml" "$tmp/limits.yaml"
+sed -i.bak '/^loadTest:/d' "$tmp/limits.yaml"
+limit_refused "a renamed copy of the load-test overlay without its flag" -f "$tmp/limits.yaml"
+limit_refused "the load-test overlay with loadTest=false" -f "$chart/values-loadtest.yaml" --set loadTest=false
+for key in loginPerUserIP=6 loginPerIP=31 loginPerUser=11 registerPerIP=11 loginPerIP=1e6 window=14m window=899s window=10m30s window=1m window=1s; do
+	limit_refused "--set rateLimits.$key" --set "rateLimits.$key"
+done
+for bad in loginPerIP=30.5 loginPerIP=0 loginPerIP=-1 loginPerIP=1000001; do
+	limit_refused "--set rateLimits.$bad" --set "rateLimits.$bad"
+done
+limit_refused "--set-string rateLimits.loginPerIP=99999" --set-string rateLimits.loginPerIP=99999
+for bad in 900 15min 0.25h "" 15m15m; do
+	limit_refused "rateLimits.window=$bad" --set-string "rateLimits.window=$bad"
+done
+limit_refused "no rateLimits.registerPerIP" --set rateLimits.registerPerIP=null
+# Production's values and stricter ones render.
+out="$(render_ns collab-prod)" || fail "collab-prod refused production's limits: $out"
+for ok in loginPerUserIP=1 loginPerIP=10 loginPerUser=10 registerPerIP=3; do
+	out="$(render_ns collab-prod --set "rateLimits.$ok")" || fail "collab-prod refused the lower rateLimits.$ok: $out"
+done
+for ok in 1h 15m0s 900s 1h30m 24h; do
+	out="$(render_ns collab-prod --set-string "rateLimits.window=$ok")" || fail "collab-prod refused the longer rateLimits.window=$ok: $out"
+done
+# In every namespace a count is a whole number from 1 to 1000000, as the
+# server takes it (backend/ratelimit.go), never a string or a float.
+for bad in loginPerIP=0 loginPerIP=30.5 registerPerIP=1000001; do
+	if out="$(render_ns collab-dev --set "rateLimits.$bad")"; then fail "dev rendered rateLimits.$bad"; fi
+	grep -q 'rateLimits' <<<"$out" || fail "dev refused rateLimits.$bad, but not by the rate limit check: $out"
+done
+if out="$(render_ns collab-dev --set-string rateLimits.loginPerIP=30)"; then fail "dev rendered a string rateLimits.loginPerIP"; fi
+# A values file reads numbers as floats; 1000000 must still render as digits.
+printf 'rateLimits:\n  loginPerIP: 1000000\n' >"$tmp/million.yaml"
+out="$(render_ns collab-dev -f "$tmp/million.yaml" | template deployment.yaml)" || fail "dev refused rateLimits.loginPerIP: 1000000: $out"
+[[ "$(env_value "$out" LOGIN_LIMIT_PER_IP)" == 1000000 ]] || fail "rateLimits.loginPerIP: 1000000 renders as '$(env_value "$out" LOGIN_LIMIT_PER_IP)', which the server cannot read"
+# The load-test overlay keeps working outside collab-prod.
+out="$(render_ns collab-dev -f "$chart/values-loadtest.yaml" | template deployment.yaml)" || fail "dev + values-loadtest.yaml does not render: $out"
+[[ "$(env_value "$out" LOGIN_LIMIT_PER_IP)" == 100000 ]] || fail "dev + values-loadtest.yaml renders LOGIN_LIMIT_PER_IP=$(env_value "$out" LOGIN_LIMIT_PER_IP), want 100000"
+[[ "$(env_value "$out" REGISTER_LIMIT_PER_IP)" == 100000 ]] || fail "dev + values-loadtest.yaml renders REGISTER_LIMIT_PER_IP=$(env_value "$out" REGISTER_LIMIT_PER_IP), want 100000"
+if out="$(render_ns collab-prod -f "$chart/values-loadtest.yaml")"; then fail "prod + values-loadtest.yaml rendered"; fi
+echo "ok 9 - collab-prod refuses login and register limits above production's however they are set; dev takes the load-test overlay"
+
+# 10. helm lint, as each deploy layers the values files.
+lint() { helm lint "$chart" --strict --set image.repository=example/collab --set image.tag=test "$@" >"$tmp/lint.log" 2>&1 || fail "helm lint $*: $(cat "$tmp/lint.log")"; }
+lint --namespace collab-dev -f "$chart/values-dev.yaml"
+lint --namespace collab-prod -f "$chart/values-prod.yaml"
+lint --namespace collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest.yaml"
+echo "ok 10 - helm lint passes for dev, prod and dev + the load-test overlay"
+
+# 11. The session cookie is Secure on every HTTPS release (#294). Dev runs with
 # appEnv: development but is public on https://dev.collabeditor.com.
 # cookie_secure: the COOKIE_SECURE value the Deployment renders (stdin).
 cookie_secure() { template deployment.yaml | grep -A1 -E '^ +- name: COOKIE_SECURE$' | sed -n 's/^ *value: //p' | tr -d '"'; }
@@ -188,4 +267,4 @@ not_secure_refused "prod behind the ALB" collab-prod
 not_secure_refused "prod without an Ingress" collab-prod --set ingress.enabled=false
 out="$(render_ns collab-dev --set cookieSecure=false --set ingress.enabled=false)" || fail "cookieSecure=false without an Ingress outside collab-prod does not render: $out"
 [[ "$(cookie_secure <<<"$out")" == false ]] || fail "cookieSecure=false renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want false"
-echo "ok 9 - every HTTPS release, dev included, sets COOKIE_SECURE=true whatever appEnv says"
+echo "ok 11 - every HTTPS release, dev included, sets COOKIE_SECURE=true whatever appEnv says"

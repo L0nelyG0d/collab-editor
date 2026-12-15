@@ -27,6 +27,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
 | P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | open | - |
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
+| P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
 
 ## Details
 
