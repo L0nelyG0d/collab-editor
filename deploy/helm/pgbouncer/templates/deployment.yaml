@@ -7,6 +7,9 @@
 {{- $drain := int .Values.drainSeconds }}
 {{- if lt $drain 1 }}{{ fail "drainSeconds must be at least 1" }}{{ end }}
 {{- if lt (int .Values.terminationGracePeriodSeconds) (add $drain 15) }}{{ fail "terminationGracePeriodSeconds must be at least drainSeconds + 15 (5 s for the Service, 10 s to exit)" }}{{ end }}
+{{- $minReady := add $drain 5 }}
+{{- if not (kindIs "invalid" .Values.rollout.minReadySeconds) }}{{ $minReady = int .Values.rollout.minReadySeconds }}{{ end }}
+{{- if lt $minReady (add $drain 5) }}{{ fail "rollout.minReadySeconds must be at least drainSeconds + 5 (5 s for the Service, then the drain), or a rollout drains two pods at once" }}{{ end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,8 +18,12 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 5
-  # values.yaml "rollout": with maxSurge 0 a rollout never runs more pods
-  # than replicaCount, so RDS never sees more than serverConnections.
+  # values.yaml "rollout": maxSurge 0 replaces one pod at a time. The
+  # controller does not count a terminating pod, so a replacement counts as
+  # available only after minReadySeconds (drainSeconds + 5 by default), when
+  # the old pod it replaced has drained; only then is the next old pod
+  # stopped. RDS sees at most one draining pool on top of serverConnections.
+  minReadySeconds: {{ $minReady }}
   strategy:
     type: RollingUpdate
     rollingUpdate:

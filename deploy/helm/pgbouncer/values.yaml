@@ -36,18 +36,27 @@ securityContext:
 # Two replicas behind one Service.
 replicaCount: 2
 
-# maxSurge 0: a rollout replaces one pod at a time and never runs more than
-# replicaCount pods, so RDS never sees more than serverConnections.
+# maxSurge 0: a rollout replaces one pod at a time. A stopping pod keeps
+# its server connections while it drains (drainSeconds, below) and its
+# replacement already has its own, so RDS sees serverConnections plus one
+# pod's pool during a rollout. minReadySeconds (empty: drainSeconds + 5, the
+# chart refuses less) keeps a replacement from counting as available until
+# the pod it replaced has drained, so the rollout never drains two pods at
+# once; each pod takes about drainSeconds + 5 s longer to roll. A node drain
+# does not wait for minReadySeconds (the PodDisruptionBudget counts Ready
+# pods), so it can still drain two pods at once: _docs/deploy.md "Budget".
 rollout:
   maxSurge: 0
   maxUnavailable: 1
+  minReadySeconds:
 
 # Server connections to RDS for the whole deployment, split evenly across
 # the replicas (pool_size = serverConnections / replicaCount per pod). Must
 # be a multiple of replicaCount. RDS max_connections on db.t4g.micro is
 # about 80-110 (read it with SHOW max_connections); prod 40 + dev 10 + one
 # session connection per app pod (DATABASE_LISTEN_URL, #184) + admin must
-# stay below it.
+# stay below it, plus the pools of pods still draining (rollout, above):
+# _docs/deploy.md "Budget".
 serverConnections: 40
 
 # Client connections each replica accepts (all app pods' pools together:
