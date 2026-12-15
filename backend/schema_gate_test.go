@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -906,7 +910,10 @@ func TestSchemaApplyGetsThroughSteadyRequestTraffic(t *testing.T) {
 // When requests hold users and documents in both orders all the time, no
 // attempt gets both without waiting for one while it holds the other, so the
 // apply gets through only in its last resort, where it waits as before #220
-// and a request may be the deadlock victim (#240).
+// and a request may be the deadlock victim (#240). The requests in a cycle
+// with it began to wait before it did, so their deadlock checks come first
+// and they are the victims: its first last-resort attempt gets through, and
+// the apply itself never loses a deadlock there (#285).
 func TestSchemaApplyGetsThroughSaturatedTrafficAsALastResort(t *testing.T) {
 	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=12") // requests, the apply and spares
 	ctx := context.Background()
@@ -914,6 +921,7 @@ func TestSchemaApplyGetsThroughSaturatedTrafficAsALastResort(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed, _ := laterSchema(t, 1)
+	logs := captureDefaultLog(t)
 	stop := requestTraffic(t, pool, 8, 0)
 
 	budget := schemaLastResort + 3*time.Second
@@ -927,10 +935,50 @@ func TestSchemaApplyGetsThroughSaturatedTrafficAsALastResort(t *testing.T) {
 			t.Errorf("a request during the schema apply failed: %v; want only deadlock victims", rerr)
 		}
 	}
+	for _, lost := range lastResortDeadlocks(t, logs) {
+		t.Errorf("a last-resort attempt was the deadlock victim: %v; want the requests in the cycle to be the victims", lost)
+	}
 	if err != nil || !applied {
 		t.Fatalf("apply under saturated traffic: applied %t after %.1f s, %v; want applied", applied, took.Seconds(), err)
 	}
 	t.Logf("applied after %.1f s", took.Seconds())
+}
+
+// captureDefaultLog sends the default slog logger, which the schema apply
+// logs its retries to, to a buffer as JSON (and to stderr) until the test
+// ends. Tests that use it must not run in parallel.
+func captureDefaultLog(t *testing.T) *logBuffer {
+	t.Helper()
+	logs := &logBuffer{}
+	prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(newLogger(io.MultiWriter(logs, os.Stderr)))
+	t.Cleanup(func() {
+		// Restoring the default handler does not undo the redirect of the
+		// log package that SetDefault made.
+		slog.SetDefault(prev)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+	return logs
+}
+
+// lastResortDeadlocks returns the errors of the apply's retries that lost a
+// deadlock (40P01) after it entered its last resort.
+func lastResortDeadlocks(t *testing.T, logs *logBuffer) []string {
+	t.Helper()
+	var lost []string
+	lastResort := false
+	for _, rec := range logs.records(t) {
+		msg, _ := rec["msg"].(string)
+		errText, _ := rec["error"].(string)
+		switch {
+		case strings.HasPrefix(msg, "schema: still not applied"):
+			lastResort = true
+		case lastResort && msg == "schema: a table is busy; retrying" && strings.Contains(errText, "SQLSTATE 40P01"):
+			lost = append(lost, errText)
+		}
+	}
+	return lost
 }
 
 // requestTraffic runs workers that each lock their own users row and read
