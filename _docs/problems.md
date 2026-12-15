@@ -52,7 +52,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Cause:** a run waiting for the `production` approval held the group; newer runs queued behind it; approving the old run deployed an old image.
 - **Done:** no workflow-level group; job-level groups (never cancelling a running rollout); a `supersede` job cancels older runs that are only waiting; `deploy-prod` refuses a SHA that is not the head of `main` before any AWS access. Test: `scripts/test-deploy-guard.sh` (CI job `chart`), reproduced first as `test: reproduce #281`.
 - **Left:** QA and review. actionlint was not run locally (no Docker); the CI `workflows` job runs it. An old run is cancelled only when a newer one reaches the gate.
-- **#291:** the `supersede` selection moved to `scripts/supersede.sh` (older run, `waiting`, `production` only, not the head of `main`, same workflow, branch and repository; read again before the cancel) with offline tests `scripts/test-supersede.sh` (CI job `chart`); `deploy-prod` no longer needs `supersede` to succeed. In review on `issue-291-supersede-tests`.
+- **#291:** the `supersede` selection moved to `scripts/supersede.sh` (older run, `waiting`, `production` only, not the head of `main`, same workflow, branch and repository; read again before the cancel) with offline tests `scripts/test-supersede.sh` (CI job `chart`); `deploy-prod` no longer needs `supersede` to succeed (`!cancelled()`). Reproduced first as `test: reproduce #291`.
 
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`
