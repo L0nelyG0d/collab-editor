@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -370,6 +371,11 @@ func TestSyncJoinContinuesAfterCompaction(t *testing.T) {
 // readAtRate reads conn at about rate bytes a second, in 4 KiB reads,
 // until SYNC_DONE (nil) or an error. frames counts the messages read whole.
 func readAtRate(conn *websocket.Conn, rate int, frames *atomic.Int32) error {
+	return readAtRateInto(conn, rate, frames, io.Discard)
+}
+
+// readAtRateInto is readAtRate that also writes every byte read to sink.
+func readAtRateInto(conn *websocket.Conn, rate int, frames *atomic.Int32, sink io.Writer) error {
 	buf := make([]byte, 4<<10)
 	total, start := 0, time.Now()
 	for {
@@ -381,6 +387,7 @@ func readAtRate(conn *websocket.Conn, rate int, frames *atomic.Int32) error {
 		for err == nil {
 			var n int
 			n, err = r.Read(buf)
+			sink.Write(buf[:n]) //nolint:errcheck // a bytes.Buffer or io.Discard
 			if n > 0 && first {
 				first, done = false, buf[0] == msgSyncDone
 			}
@@ -578,5 +585,69 @@ func TestSyncSlowJoinsYieldSlotsToWaitingJoin(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// #246: a join past its lease yields its slot between the 64 KiB fragments
+// of a snapshot, not only between its 255 KiB pieces, so a client that
+// reads each fragment just within its write timeout keeps another user's
+// join waiting for about one fragment, not for the rest of the piece. Here:
+// one slot, a 0.5 s grace, a 240 KiB snapshot (one piece, four fragments)
+// read at 48 KiB/s, about 1.3 s a fragment and 5 s for the piece. The next
+// join must open within 3 s, and the slow join then gets the snapshot
+// byte for byte.
+func TestSyncSlowSnapshotYieldsBetweenFragments(t *testing.T) {
+	env := newTestEnv(t)
+	l := defaultSyncLimits
+	l.MaxJoins = 1
+	env.srv.hub.setLimits(l)
+	env.srv.hub.joinGrace = 500 * time.Millisecond
+	ts := slowServer(env)
+	slow, _ := env.registered()
+	big := slow.createDoc("Big")["id"].(string)
+	const size = 240 << 10
+	fillSnapshots(t, env, []string{big}, size)
+	var want []byte
+	if err := env.srv.DB.QueryRow(context.Background(),
+		`SELECT snapshot FROM documents WHERE id = $1::uuid`, big).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dialSlow(env, ts.URL, slow, big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read atomic.Int32
+	var got bytes.Buffer
+	slowDone := make(chan error, 1)
+	go func() { slowDone <- readAtRateInto(conn, 48<<10, &read, &got) }()
+	time.Sleep(700 * time.Millisecond) // past the slow join's grace
+
+	c, _ := env.registered()
+	w, res, err := env.dial(c, c.createDoc("Small")["id"].(string))
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	waited := time.Now()
+	if !readFrames(w).untilSyncDone(t, 3*time.Second) {
+		t.Fatal("the next join did not open within 3 s: the slow join past its grace kept the only slot for the rest of its snapshot piece")
+	}
+	t.Logf("the next join opened in %v", time.Since(waited).Round(time.Millisecond))
+	if read.Load() > 0 {
+		t.Fatal("the slow join had read its whole snapshot before the next join opened; the test proves nothing")
+	}
+	select {
+	case err := <-slowDone:
+		if err != nil {
+			t.Fatalf("the slow join was dropped after %d frames: %v", read.Load(), err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("the slow join did not finish, read %d frames", read.Load())
+	}
+	b := got.Bytes()
+	if n := read.Load(); n != 2 || len(b) != 9+size+9 {
+		t.Fatalf("the slow join read %d messages of %d bytes, want the snapshot and SYNC_DONE, %d bytes", n, len(b), 9+size+9)
+	}
+	if b[0] != msgState || !bytes.Equal(b[9:9+size], want) || b[9+size] != msgSyncDone {
+		t.Fatal("the snapshot that the slow join read differs from the stored one")
 	}
 }
