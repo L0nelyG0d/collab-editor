@@ -43,9 +43,8 @@ func takeAttempt(t *testing.T, l *limiter, keys []string, limits []int) time.Dur
 	return w
 }
 
-// The counters live in the database now (#183): there is no key cap and no
-// eviction, so a blocking entry stays blocking however many other keys are
-// counted, and an expired entry starts a new window.
+// A live blocking entry stays blocking while other keys are counted, and
+// an expired entry starts a new window.
 func TestLimiterEvictionKeepsBlockingEntries(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
@@ -66,7 +65,7 @@ func TestLimiterEvictionKeepsBlockingEntries(t *testing.T) {
 		}
 	}
 	// Expired entries start a new window.
-	env.clock.Advance(limitWindow)
+	env.expireRateLimits()
 	if w := takeAttempt(t, l, []string{"A"}, []int{1}); w != 0 {
 		t.Fatal("expired entry still blocking")
 	}
@@ -329,7 +328,7 @@ func TestLoginLimitPerUsernameAcrossAddresses(t *testing.T) {
 		t.Fatalf("other account = %d, want 200", rec.Code)
 	}
 	// The window passes.
-	env.clock.Advance(limitWindow)
+	env.expireRateLimits()
 	if rec := loginAs(h, "203.0.113.13:1000", u.Username, "password123"); rec.Code != 200 {
 		t.Fatalf("login after the window = %d, want 200", rec.Code)
 	}

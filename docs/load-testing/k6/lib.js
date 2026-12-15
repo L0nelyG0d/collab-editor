@@ -9,6 +9,7 @@ import { Counter, Rate, Trend } from 'k6/metrics'
 import { clearInterval, clearTimeout, setInterval, setTimeout } from 'k6/timers'
 import { WebSocket } from 'k6/websockets'
 
+import { KeyCoalescer } from './coalesce.js'
 import { BEHAVIOUR, checkTarget, loadConfig } from './config.js'
 import { Writer, awarenessUpdate, randomClientID } from './yjs.js'
 
@@ -27,6 +28,7 @@ export const metrics = {
   wsBroadcasts: new Counter('ws_broadcasts_received'), // UPDATE frames from other writers
   wsAwareness: new Counter('ws_awareness_received'),
   wsUpdatesSent: new Counter('ws_updates_sent'),
+  wsKeysSent: new Counter('ws_keys_sent'), // keystrokes in typed UPDATEs (COALESCE_MS batches them)
   wsCompactRequests: new Counter('ws_compact_requests'), // asked, not answered by protocol VUs
   rateLimited: new Counter('rate_limited'), // 429 from register or login
   sessionFailed: new Rate('session_failed'), // a persona session that could not sign in or open its document
@@ -375,21 +377,30 @@ export class SyncSocket {
   }
 
   /**
-   * Types text keystroke by keystroke at TYPING_CPM, one UPDATE per key as
-   * the editor sends them, and waits for every ACK. newParagraph starts a
+   * Types text keystroke by keystroke at TYPING_CPM and sends the keys as the
+   * editor does after #181: the first key opens a COALESCE_MS window and the
+   * keys typed in it go out as one UPDATE when it closes (KeyCoalescer), so
+   * at most one UPDATE per window; COALESCE_MS=0 sends one UPDATE per key.
+   * Waits for the last window and every ACK. newParagraph starts a
    * paragraph with the first key. Resolves false when the socket failed.
    */
   async type(text, newParagraph = false) {
     const keyMs = 60_000 / cfg.typingCPM
     const acks = []
-    for (let i = 0; i < text.length && this.isOpen; i++) {
-      const key = text[i]
-      const update = (newParagraph && i === 0) || !this.writer.lastChar ? this.writer.paragraph(key) : this.writer.type(key)
+    let keysSent = 0
+    const send = (update, keys) => {
+      keysSent += keys
+      if (this.isOpen) metrics.wsKeysSent.add(keys, this.tags)
       acks.push(this.sendUpdate(update).catch(() => null))
+    }
+    const batch = new KeyCoalescer(this.writer, cfg.coalesceMs, send, { setTimeout, clearTimeout })
+    for (let i = 0; i < text.length && this.isOpen; i++) {
+      batch.key(text[i], newParagraph && i === 0)
       await sleep(keyMs * (0.5 + Math.random()))
     }
+    await batch.drained()
     const seqs = await Promise.all(acks)
-    return seqs.every((s) => s !== null) && seqs.length === text.length
+    return seqs.every((s) => s !== null) && keysSent === text.length
   }
 
   /** Sends a whole update (seed content, a restored version) and waits for its ACK. */

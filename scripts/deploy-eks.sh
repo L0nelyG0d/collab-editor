@@ -32,6 +32,12 @@
 # Either way DATABASE_LISTEN_URL is the direct RDS URL, for session
 # connections (scripts/runtime-secret.sh).
 #
+# Schema (#295): the chart's pre-install/pre-upgrade hook Job runs
+# `server migrate` on direct RDS before the Deployment changes; `helm
+# --wait` blocks on it, a failure stops the deploy with the old pods serving
+# (--rollback-on-failure). The Job's logs are printed only outside GitHub
+# Actions (#299).
+#
 # No secret value is printed: Secrets Manager JSON goes through pipes and
 # shell variables into `kubectl apply`.
 set -euo pipefail
@@ -112,11 +118,41 @@ echo "deploy: database route $route"
 scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
 echo "deploy: runtime secret applied"
 
+# From the moment the Secret may point at PgBouncer until the app runs on
+# it, every way out of the script puts the direct URL back (#244): a failed
+# step (set -e), a cancelled run or Ctrl-C (INT, TERM; bash handles them
+# once the running command returns), or a failed rollout below. A fallback
+# that fails itself says so, since pods that start later would then use the
+# pooled route.
+pooled_pending=0
+direct_secret() {
+  scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
+}
+direct_secret_failed() {
+  echo "deploy: could not put the runtime secret back on direct RDS: DATABASE_URL may still point at PgBouncer; follow _docs/deploy.md \"Roll back to direct RDS\"" >&2
+}
+on_exit() {
+  local status=$?
+  if [[ "$pooled_pending" == 1 ]]; then
+    pooled_pending=0
+    if direct_secret; then
+      echo "deploy: stopped (exit $status) before the app ran on PgBouncer; runtime secret back on direct RDS" >&2
+    else
+      direct_secret_failed
+    fi
+  fi
+  exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 if [[ "$route" == "pgbouncer" ]]; then
   helm upgrade --install pgbouncer deploy/helm/pgbouncer \
     --namespace "$namespace" -f "$pgbouncer_values" \
     --rollback-on-failure --wait --timeout 5m
   kubectl -n "$namespace" rollout status deployment/pgbouncer --timeout 5m
+  pooled_pending=1
   scripts/runtime-secret.sh "$namespace" pgbouncer <<<"$runtime_json" | kubectl apply -f - >/dev/null
   echo "deploy: runtime secret points DATABASE_URL at PgBouncer"
 fi
@@ -127,18 +163,42 @@ if ! helm upgrade --install collab-editor deploy/helm/collab-editor \
   --set pgbouncer.enabled="$([[ "$route" == "pgbouncer" ]] && echo true || echo false)" \
   --rollback-on-failure --wait --timeout 10m \
   || ! kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m; then
+  # A failed migrate hook Job (#295) is kept until the next deploy
+  # (hook-succeeded only deletes a good one) and `helm --wait` stopped before
+  # the Deployment changed: show why. In GitHub Actions the log is public and
+  # the migrate error names the database host and may quote rows (#299), so
+  # only the state and the reason are printed there, never `kubectl logs`.
+  if kubectl -n "$namespace" get job/collab-editor-migrate >/dev/null 2>&1; then
+    echo "deploy: migrate Job failed or did not finish:" >&2
+    kubectl -n "$namespace" get job/collab-editor-migrate >&2 || true
+    kubectl -n "$namespace" get job/collab-editor-migrate \
+      -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}' >&2 || true
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+      echo "deploy: read the Job logs with cluster access: kubectl -n $namespace logs job/collab-editor-migrate" >&2
+    else
+      kubectl -n "$namespace" logs job/collab-editor-migrate --all-containers --tail=100 >&2 || true
+    fi
+  fi
   # PgBouncer is Ready as soon as it listens, even when it cannot log in to
   # RDS (#232), so a failed app rollout may be the pooled route. Helm has
   # rolled the app back, but the Secret would still send every pod that
   # starts later to PgBouncer: put the direct URL back and restart the app.
   if [[ "$route" == "pgbouncer" ]]; then
-    scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
-    kubectl -n "$namespace" rollout restart deployment/collab-editor
-    kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m || true
-    echo "deploy: app rollout failed; runtime secret back on direct RDS and the app restarted" >&2
+    pooled_pending=0
+    if ! direct_secret; then
+      direct_secret_failed
+      exit 1
+    fi
+    if kubectl -n "$namespace" rollout restart deployment/collab-editor; then
+      kubectl -n "$namespace" rollout status deployment/collab-editor --timeout 5m || true
+      echo "deploy: app rollout failed; runtime secret back on direct RDS and the app restarted" >&2
+    else
+      echo "deploy: app rollout failed; runtime secret back on direct RDS, but the app restart failed: run kubectl -n $namespace rollout restart deployment/collab-editor so no pod keeps the pooled URL" >&2
+    fi
   fi
   exit 1
 fi
+pooled_pending=0
 unset runtime_json
 
 # Switched off: the app no longer uses PgBouncer, so remove it.

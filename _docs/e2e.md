@@ -60,8 +60,8 @@ When something goes wrong:
 1. **Pull request:** `ci.yml` runs gofmt, vet, Go tests with PostgreSQL, frontend tests and build, OpenAPI lint, actionlint, gitleaks and an image build. There is no browser test on `main` yet (#9).
 2. **Merge to `main`:** the same CI, then `deploy.yml` starts if it is green.
 3. **Build:** one image tagged with the commit SHA; Trivy blocks fixable HIGH and CRITICAL findings; push to ECR (tags are immutable). AWS access is GitHub OIDC only.
-4. **Dev:** `scripts/deploy-eks.sh` writes the runtime Secret from Secrets Manager and runs Helm in `collab-dev` (database `collab_dev`, no public address), then a smoke test. Dev is separated from prod by namespace and database name only: its database URL keeps the shared RDS credentials, and both deploy jobs assume the same AWS role. Separate roles and database users are pending in #44.
+4. **Dev:** `scripts/deploy-eks.sh` writes the runtime Secret from Secrets Manager and runs Helm in `collab-dev` (database `collab_dev`, no public address), then a smoke test; before the Deployment changes, the chart's hook Job `server migrate` applies the schema on direct RDS and a failure stops the deploy with the old pods serving (#295). Dev is separated from prod by namespace and database name only: its database URL keeps the shared RDS credentials, and both deploy jobs assume the same AWS role. Separate roles and database users are pending in #44.
 5. **Prod:** a person approves the `production` environment, then the same image goes to `collab-prod`. Helm rolls back if the pod does not become ready.
-6. **Start:** the server applies `schema.sql`, then `/healthz` (database ping) opens it for traffic.
+6. **Start:** the server checks `schema.sql` (version and hash; normally already applied by the migrate Job, so it skips), then `/healthz` (database ping) opens it for traffic.
 
 State on 2026-12-10: prod runs `f95e0d8` on a plain HTTP ALB address with `APP_ENV=development`, because there is no domain and no TLS yet (#11). The ALB ends client connections, and Traefik adds the edge rate limit.

@@ -1,4 +1,13 @@
 {{- if .Values.ingress.enabled }}
+{{- if not .Values.ingress.hosts }}
+{{- include "collab.checkHost" (dict "ns" .Release.Namespace "host" "") }}
+{{- end }}
+{{- range .Values.ingress.hosts }}
+{{- include "collab.checkHost" (dict "ns" $.Release.Namespace "host" .) }}
+{{- end }}
+{{- if and .Values.ingress.healthCheckRoute (ne .Release.Namespace "collab-prod") }}
+{{- fail (printf "route check (#250) in %s: ingress.healthCheckRoute (the host-less /healthz rule for the ALB health check) is for collab-prod only" .Release.Namespace) }}
+{{- end }}
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -13,6 +22,22 @@ spec:
         # The ALB appends the real client address as the last X-Forwarded-For
         # entry; earlier entries are caller-supplied and not trusted.
         depth: 1
+{{- if .Values.ingress.hsts.enabled }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "collab.name" . }}-hsts
+  labels: {{- include "collab.labels" . | nindent 4 }}
+spec:
+  headers:
+    stsSeconds: {{ int64 .Values.ingress.hsts.maxAge }}
+    stsIncludeSubdomains: {{ .Values.ingress.hsts.includeSubDomains }}
+    stsPreload: {{ .Values.ingress.hsts.preload }}
+    # TLS ends at the ALB and Traefik sees plain HTTP, where it would
+    # otherwise not send the header.
+    forceSTSHeader: true
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -21,20 +46,35 @@ metadata:
   labels: {{- include "collab.labels" . | nindent 4 }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-{{ include "collab.name" . }}-ratelimit@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-{{ include "collab.name" . }}-ratelimit@kubernetescrd{{ if .Values.ingress.hsts.enabled }},{{ .Release.Namespace }}-{{ include "collab.name" . }}-hsts@kubernetescrd{{ end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:
-    - {{- with .Values.ingress.host }}
-      host: {{ . | quote }}
-      {{- end }}
+    {{- range .Values.ingress.hosts }}
+    - host: {{ . | toString | lower | trimSuffix "." | quote }}
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
+                name: {{ include "collab.name" $ }}
+                port:
+                  name: http
+    {{- end }}
+    {{- if .Values.ingress.healthCheckRoute }}
+    # The ALB health check sends the node's IP as Host, which matches none of
+    # the hosts above. Exact path only: every other path of an unknown Host
+    # gets Traefik's 404, and a release with a host still outranks this rule
+    # for its own /healthz.
+    - http:
+        paths:
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
                 name: {{ include "collab.name" . }}
                 port:
                   name: http
+    {{- end }}
 {{- end }}

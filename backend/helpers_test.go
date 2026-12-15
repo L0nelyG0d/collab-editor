@@ -18,7 +18,7 @@ import (
 
 var testSecret = []byte("test-only-secret-0123456789abcdef0123")
 
-// fakeClock is an injectable clock for expiry and rate-limit windows.
+// fakeClock is an injectable application clock for expiry.
 type fakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -216,4 +216,12 @@ func setCookieLine(h http.Header, name string) string {
 		}
 	}
 	return ""
+}
+
+// expireRateLimits expires this fixture's database windows without waiting.
+func (e *testEnv) expireRateLimits() {
+	e.t.Helper()
+	if _, err := e.srv.DB.Exec(e.t.Context(), "UPDATE rate_limits SET reset_at = statement_timestamp() WHERE starts_with(key, $1)", e.srv.limiter.prefix); err != nil {
+		e.t.Fatal(err)
+	}
 }

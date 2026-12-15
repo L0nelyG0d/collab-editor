@@ -17,8 +17,8 @@ import (
 // Shared login and register limits and one purge per cluster (#183).
 
 // sharedEnvs returns two servers on the test database that count against the
-// same rate-limit keys and share one clock, as two pods behind one load
-// balancer do.
+// same rate-limit keys. They share the application clock for auth tests;
+// PostgreSQL supplies the time for the limiter itself.
 func sharedEnvs(t *testing.T) (*testEnv, *testEnv) {
 	t.Helper()
 	a, b := newTestEnv(t), newTestEnv(t)
@@ -57,7 +57,7 @@ func TestLoginLimitSharedAcrossServers(t *testing.T) {
 	if rec := loginAs(hb, "192.0.2.51:1000", u.Username, "password123"); rec.Code != http.StatusOK {
 		t.Fatalf("another address = %d, want 200", rec.Code)
 	}
-	a.clock.Advance(limitWindow)
+	a.expireRateLimits()
 	if rec := loginAs(hb, ip, u.Username, "password123"); rec.Code != http.StatusOK {
 		t.Fatalf("after the window = %d, want 200", rec.Code)
 	}
@@ -425,4 +425,44 @@ func TestPurgeSkipsLockedRateLimitRows(t *testing.T) {
 		t.Fatalf("after the purge: held row kept=%v (want true), free expired row kept=%v (want false)", heldLeft, freeLeft)
 	}
 	_, _ = db.Exec(context.Background(), "DELETE FROM rate_limits WHERE key = $1", held)
+}
+
+// A peer's application clock must not restart a window opened by another pod.
+func TestLimiterUsesDatabaseClockAcrossPods(t *testing.T) {
+	t.Parallel()
+	a, b := sharedEnvs(t)
+	cleanupRateLimitRows(t, a.srv.limiter)
+	b.clock.Advance(2 * limitWindow)
+	b.srv.Now = b.clock.Now
+	key := "skew"
+	if wait := takeAttempt(t, a.srv.limiter, []string{key}, []int{1}); wait != 0 {
+		t.Fatalf("first attempt refused for %v", wait)
+	}
+	if wait := takeAttempt(t, b.srv.limiter, []string{key}, []int{1}); wait <= 0 || wait > limitWindow {
+		t.Errorf("attempt on a fast pod returned wait %v, want a live database window", wait)
+	}
+}
+
+// The purge and limiter must agree about whether a window is still live.
+// This runs serially because purgeOnce affects the shared test database.
+func TestLimiterUsesDatabaseClockForPurge(t *testing.T) {
+	env := newTestEnv(t)
+	cleanupRateLimitRows(t, env.srv.limiter)
+	env.clock.Advance(-2 * limitWindow)
+	ctx := t.Context()
+	db := env.srv.DB
+	if _, err := db.Exec(ctx, "DELETE FROM job_runs WHERE job = $1", purgeJob); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(context.Background(), "DELETE FROM job_runs WHERE job = $1", purgeJob) })
+	key := "skew-purge"
+	if wait := takeAttempt(t, env.srv.limiter, []string{key}, []int{1}); wait != 0 {
+		t.Fatalf("first attempt refused for %v", wait)
+	}
+	if ran, _, err := purgeOnce(ctx, db); err != nil || !ran {
+		t.Fatalf("purge: ran=%v, err=%v", ran, err)
+	}
+	if wait := takeAttempt(t, env.srv.limiter, []string{key}, []int{1}); wait <= 0 || wait > limitWindow {
+		t.Errorf("attempt after purge on a slow pod returned wait %v, want a live database window", wait)
+	}
 }

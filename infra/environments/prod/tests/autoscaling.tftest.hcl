@@ -27,6 +27,25 @@ mock_provider "tls" {
   }
 }
 
+# Since #289 the certificate's validation records are keyed by what ACM
+# returns; give the mocked certificate ACM's two options for the apex and the
+# wildcard (one shared CNAME) so the plan knows the keys.
+override_resource {
+  target          = aws_acm_certificate.app
+  override_during = plan
+  values = {
+    arn = "arn:aws:acm:ap-southeast-2:111122223333:certificate/mock"
+    domain_validation_options = [
+      for domain in ["collabeditor.com", "*.collabeditor.com"] : {
+        domain_name           = domain
+        resource_record_name  = "_mock.collabeditor.com."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_mock.acm-validations.aws."
+      }
+    ]
+  }
+}
+
 # Plan only, with the values the checks need known at plan time.
 override_resource {
   target          = aws_eks_cluster.main

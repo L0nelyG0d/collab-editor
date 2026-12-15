@@ -61,6 +61,14 @@ mock_provider "tls" {
   }
 }
 
+# No certificate, DNS records or HTTPS listener here (#289, tested by
+# test_subdomains.py): the validation records are keyed by values ACM computes,
+# which a mocked apply cannot give consistently, and none of them touches the
+# node group.
+variables {
+  domain_name = null
+}
+
 run "node_group_created_with_one_node" {
   command = apply
 

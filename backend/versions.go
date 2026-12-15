@@ -80,9 +80,9 @@ func (s *Server) saveVersion(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONLimit(w, r, &req, maxVersionBody) {
 		return
 	}
-	name, ok := validTitle(req.Name)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "name must be 1 to 200 characters")
+	name, msg := validTitle("name", req.Name)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if len(req.State) == 0 {
