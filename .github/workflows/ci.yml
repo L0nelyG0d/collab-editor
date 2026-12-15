@@ -106,6 +106,8 @@ jobs:
         run: scripts/test-chart.sh
       - name: Test deploy-eks.sh with stub cloud tools (load-test limits kept out of prod #183 #224, no Job logs #299)
         run: scripts/test-deploy-eks.sh
+      - name: Test the Deploy image push (same-commit race on the immutable tag, #290)
+        run: scripts/test-ecr-push.sh
       - name: Test the prod deploy guard (stale runs, #281)
         run: scripts/test-deploy-guard.sh
 
