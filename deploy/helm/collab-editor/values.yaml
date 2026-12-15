@@ -13,10 +13,17 @@ image:
 # exists.
 replicaCount: 1
 
-# "production" sets the Secure attribute on the session cookie; a browser
-# drops a Secure cookie on plain HTTP, so an HTTP-only endpoint needs
-# "development" until TLS is in front.
+# APP_ENV. It no longer decides the cookies' Secure attribute in a release:
+# cookieSecure (COOKIE_SECURE) does, whatever appEnv says (#294).
 appEnv: production
+
+# COOKIE_SECURE: the session cookie is Secure and named __Host-session, so a
+# sibling subdomain cannot set or shadow it (#294). Every release is served
+# over HTTPS through the shared ALB, dev included (#289), so the chart refuses
+# false for a release with an Ingress and in collab-prod. false is only for a
+# plain-HTTP endpoint without TLS in front (a browser drops a Secure cookie
+# there).
+cookieSecure: true
 
 # Proxies allowed to name the client in X-Forwarded-For (login and register
 # limits). The ALB and Traefik both have addresses in the VPC

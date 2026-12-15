@@ -130,6 +130,11 @@ test('the target itself must say development, or ALLOW_PROD=yes (#199)', () => {
   assert.throws(() => config.checkTarget({}, prod), /ALLOW_PROD=yes/)
   assert.throws(() => config.checkTarget({}, ['session=; Path=/; secure']), /ALLOW_PROD=yes/)
   assert.equal(config.checkTarget({ ALLOW_PROD: 'yes' }, prod), 'production')
+  // #294: a Secure server names it __Host-session; still refused, and for
+  // being Secure, not for setting no session cookie.
+  const hostProd = ['__Host-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax']
+  assert.throws(() => config.checkTarget({}, hostProd), /its session cookie is Secure/)
+  assert.equal(config.checkTarget({ ALLOW_PROD: 'yes' }, hostProd), 'production')
   // Not the collab-editor (no session cookie at all): refused unless allowed.
   assert.throws(() => config.checkTarget({}, []), /cannot confirm/)
   assert.throws(() => config.checkTarget({}, ['other=1; Path=/']), /cannot confirm/)

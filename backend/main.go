@@ -5,8 +5,13 @@
 //	PORT          listen port (default 8080)
 //	DATABASE_URL  PostgreSQL connection string (required)
 //	JWT_SECRET    session signing key, at least 32 bytes (required)
-//	APP_ENV       "development" drops the Secure attribute of the session
-//	              cookie (plain-HTTP localhost); any other value keeps it
+//	COOKIE_SECURE "true" or "false": the Secure attribute of the session and
+//	              known-device cookies; with Secure the session cookie is
+//	              __Host-session, without it session (#294). Unset, APP_ENV
+//	              decides: "development" drops Secure (plain-HTTP
+//	              localhost), any other value keeps it. Every release the
+//	              chart serves over HTTPS sets "true", dev included
+//	APP_ENV       see COOKIE_SECURE
 //	MAX_DOCUMENTS_PER_USER, MAX_VERSIONS_PER_DOCUMENT,
 //	MAX_STORAGE_MB_PER_USER, MAX_MEMBERSHIPS_PER_USER  storage and
 //	              membership limits (defaults in limits.go)
@@ -69,11 +74,14 @@ type config struct {
 
 func configFromEnv(getenv func(string) string) (config, error) {
 	c := config{
-		Port:         getenv("PORT"),
-		DatabaseURL:  getenv("DATABASE_URL"),
-		JWTSecret:    getenv("JWT_SECRET"),
-		CookieSecure: getenv("APP_ENV") != "development",
-		StaticDir:    getenv("STATIC_DIR"),
+		Port:        getenv("PORT"),
+		DatabaseURL: getenv("DATABASE_URL"),
+		JWTSecret:   getenv("JWT_SECRET"),
+		StaticDir:   getenv("STATIC_DIR"),
+	}
+	var err error
+	if c.CookieSecure, err = cookieSecureFromEnv(getenv); err != nil {
+		return c, err
 	}
 	if c.Port == "" {
 		c.Port = "8080"
@@ -84,7 +92,6 @@ func configFromEnv(getenv func(string) string) (config, error) {
 	if len(c.JWTSecret) < minJWTSecret {
 		return c, fmt.Errorf("JWT_SECRET is required and must be at least %d bytes", minJWTSecret)
 	}
-	var err error
 	if c.TrustedProxies, err = parseTrustedProxies(getenv("TRUSTED_PROXIES")); err != nil {
 		return c, err
 	}
@@ -95,6 +102,22 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	return c, nil
+}
+
+// cookieSecureFromEnv reads COOKIE_SECURE; unset, only APP_ENV=development
+// turns Secure off. Once set it alone decides, so a release served over
+// HTTPS stays Secure whatever APP_ENV says (#294, dev is public).
+func cookieSecureFromEnv(getenv func(string) string) (bool, error) {
+	switch v := getenv("COOKIE_SECURE"); v {
+	case "":
+		return getenv("APP_ENV") != "development", nil
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("COOKIE_SECURE must be true or false, got %q", v)
+	}
 }
 
 func main() {
