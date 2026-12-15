@@ -21,6 +21,7 @@
 
 .dashboard__head {
   display: flex;
+  flex-wrap: wrap; /* at 320 px "New document" goes under the heading (#313) */
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -248,6 +249,8 @@
     text-align: left;
     margin-top: 6px;
     margin-left: -8px;
+    /* Rename, Make a copy and Move to trash do not fit one line at 320 px (#313). */
+    white-space: normal;
   }
 }
 
