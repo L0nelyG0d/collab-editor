@@ -57,7 +57,7 @@ func emitSyncStats(h *hub, db *pgxpool.Pool, logger *slog.Logger) {
 			slog.Int("pool_max", int(p.MaxConns())),
 			slog.Int64("pool_acquire_count", p.AcquireCount()),
 			slog.Int64("pool_empty_acquire_count", p.EmptyAcquireCount()),
-			slog.Duration("pool_acquire_wait", p.AcquireDuration()),
+			slog.Duration("pool_acquire_wait", p.EmptyAcquireWaitTime()),
 		)
 	}
 	logger.Info("sync_stats", attrs...)

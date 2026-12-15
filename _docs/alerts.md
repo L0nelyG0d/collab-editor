@@ -37,8 +37,8 @@ last_over_time({namespace="collab-prod"} | json | msg="sync_stats" | unwrap join
 Replace `joined_sockets` with `open_sockets`, `rooms`, `joins_in_progress`,
 `queued_bytes`, `frames_in`, `frames_out`, `pool_acquired`, `pool_idle`,
 `pool_max`, `pool_acquire_count`, `pool_empty_acquire_count` or
-`pool_acquire_wait` to inspect another field. `pool_acquire_wait` is cumulative
-duration in nanoseconds. Frame counts are deltas since the previous record;
+`pool_acquire_wait` to inspect another field. `pool_acquire_wait` is the cumulative time in
+nanoseconds spent waiting for a connection when the pool was empty. Frame counts are deltas since the previous record;
 other values are gauges or cumulative pool statistics.
 
 - The alarms use the ALB's own metrics, so no application code or agent is needed.
