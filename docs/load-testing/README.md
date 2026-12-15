@@ -318,10 +318,11 @@ whether it was started by run.sh or by `k6 run` directly:
   production lands on `localhost:8080`, the default `BASE_URL`. So before
   setup writes anything, it sends `POST /api/logout` without a session
   (stores nothing) and looks at the cleared session cookie: the server sets
-  its `Secure` attribute unless it runs with `APP_ENV=development`
-  (`backend/main.go`). A target whose cookie is `Secure`, or that sets no
-  session cookie at all, stops the run with exit code 108 unless
-  `ALLOW_PROD=yes`. Local stacks run with `APP_ENV=development` (Quick
+  its `Secure` attribute (and names it `__Host-session`, #294) unless it
+  runs with `COOKIE_SECURE=false`, or with `APP_ENV=development` and no
+  `COOKIE_SECURE` (`backend/main.go`). A target whose cookie is `Secure`,
+  or that sets no session cookie at all, stops the run with exit code 108
+  unless `ALLOW_PROD=yes`. Local stacks run with `APP_ENV=development` (Quick
   start, compose and the GitHub Actions workflow all do).
 
 ## Rate limits

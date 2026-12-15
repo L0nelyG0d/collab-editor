@@ -345,6 +345,6 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 | 404 from Traefik on a hostname | No Ingress rule for that Host: `kubectl get ingress -A` (hosts in `values-prod.yaml` / `values-dev.yaml`, section "Hostnames"); a render error `route check (#250)` means a release asked for a host it may not serve |
 | ALB targets unhealthy after a deploy | The host-less `/healthz` rule is gone: `ingress.healthCheckRoute: true` in `values-prod.yaml` |
 | 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml`. Login limits: `backend/ratelimit.go` |
-| Log in works but the session is lost | `APP_ENV` is `production` on plain HTTP, so the browser drops the Secure cookie |
+| Log in works but the session is lost | The cookie is Secure (`COOKIE_SECURE=true`, or `APP_ENV` not `development` when it is unset) on plain HTTP, so the browser drops it. Every chart release is HTTPS and sets `cookieSecure: true` (#294) |
 
 Never print the runtime Secret or the Secrets Manager value in a terminal that is shared or logged.

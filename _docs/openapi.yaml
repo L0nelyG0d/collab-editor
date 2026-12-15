@@ -1069,7 +1069,8 @@
     "session":
       "type": "apiKey"
       "in": "cookie"
-      "name": "session"
+      "name": "__Host-session"
+      "description": "HttpOnly, SameSite=Lax, Path=/, no Domain. Named __Host-session with Secure on every HTTPS deployment; `session` without Secure only when COOKIE_SECURE=false (or APP_ENV=development with COOKIE_SECURE unset), for plain-HTTP localhost (#294)."
   "schemas":
     "Error":
       "type": "object"

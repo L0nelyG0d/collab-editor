@@ -75,6 +75,13 @@ func TestConfigFromEnv(t *testing.T) {
 			config{Port: "9000", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: false}, false},
 		{"production keeps Secure", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "APP_ENV": "production"},
 			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true}, false},
+		// #294: dev is public on HTTPS with APP_ENV=development; once
+		// COOKIE_SECURE is set it alone decides.
+		{"COOKIE_SECURE=true wins over APP_ENV=development (#294)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "APP_ENV": "development", "COOKIE_SECURE": "true"},
+			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true}, false},
+		{"COOKIE_SECURE=false (#294)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "APP_ENV": "production", "COOKIE_SECURE": "false"},
+			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: false}, false},
+		{"invalid COOKIE_SECURE is refused (#294)", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "COOKIE_SECURE": "yes please"}, config{}, true},
 		{"trusted proxies", map[string]string{"DATABASE_URL": "postgres://x", "JWT_SECRET": secret32, "TRUSTED_PROXIES": "10.42.0.0/16, fd00::/8"},
 			config{Port: "8080", DatabaseURL: "postgres://x", JWTSecret: secret32, CookieSecure: true,
 				TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("fd00::/8")}}, false},

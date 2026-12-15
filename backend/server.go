@@ -28,7 +28,7 @@ const defaultBodyReadTimeout = 60 * time.Second
 type Server struct {
 	DB           *pgxpool.Pool
 	JWTSecret    []byte
-	CookieSecure bool             // Secure attribute on the session cookie
+	CookieSecure bool             // Secure attribute on the cookies; with it the session cookie is __Host-session
 	Now          func() time.Time // injectable clock
 	// BodyReadTimeout bounds reading a request body (408 when exceeded).
 	BodyReadTimeout time.Duration
