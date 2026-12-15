@@ -310,4 +310,16 @@ run "autoscaler_manifest_matches_the_cluster" {
     ])
     error_message = "The Deployment must run as the ServiceAccount of the Pod Identity association."
   }
+
+  # #321: the 1.37 autoscaler waits for these caches before it does anything.
+  # Read only: exactly one rule for the API group, with these verbs.
+  assert {
+    condition = jsonencode([
+      for r in flatten([
+        for d in split("\n---\n", file("${path.module}/../../../deploy/k8s/cluster-autoscaler.yaml")) :
+        yamldecode(d).rules if try(yamldecode(d).kind, "") == "ClusterRole"
+      ]) : [sort(r.resources), sort(r.verbs)] if contains(r.apiGroups, "resource.k8s.io")
+    ]) == jsonencode([[["deviceclasses", "resourceclaims", "resourceslices"], ["get", "list", "watch"]]])
+    error_message = "The autoscaler's ClusterRole must allow get, list and watch on deviceclasses, resourceclaims and resourceslices (#321)."
+  }
 }
