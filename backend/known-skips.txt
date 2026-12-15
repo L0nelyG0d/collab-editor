@@ -152,3 +152,7 @@ TestRefusedLoginDoesNotWriteUnneededKeys
 TestFailedParseRetriedOnTheSameConnection
 TestExpiredRowsDoNotHoldBucketCapacity
 TestPgBouncerStopFailsNoQuery
+TestAIActionDisabledWithoutKey
+TestAIAction
+TestAIActionErrors
+TestAIActionRateLimit

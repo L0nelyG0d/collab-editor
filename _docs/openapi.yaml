@@ -873,6 +873,114 @@
                 "username":
                   "type": "string"
                   "description": "A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user"
+  "/api/documents/{id}/ai":
+    "parameters":
+      -
+        "name": "id"
+        "in": "path"
+        "required": true
+        "schema":
+          "type": "string"
+    "post":
+      "operationId": "aiAction"
+      "summary": "AI action on text: summarize or improve"
+      "responses":
+        "200":
+          "description": "The model's answer as plain text"
+          "content":
+            "application/json":
+              "schema":
+                "type": "object"
+                "required":
+                  - "text"
+                "properties":
+                  "text":
+                    "type": "string"
+        "400":
+          "description": "Invalid input"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "403":
+          "description": "Not allowed"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "404":
+          "description": "Not found"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "408":
+          "description": "Request body took too long"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "413":
+          "description": "Request body too large"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "415":
+          "description": "Content-Type must be application/json"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "422":
+          "description": "The AI service could not process this text"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "429":
+          "description": "Too many requests"
+          "headers":
+            "Retry-After":
+              "description": "Seconds until another request can be made"
+              "schema":
+                "type": "integer"
+                "minimum": 1
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "503":
+          "description": "AI actions are off, the provider or rate limiter is unavailable, or the circuit breaker is open (error ai_unavailable)"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "required":
+                - "action"
+                - "text"
+              "properties":
+                "action":
+                  "type": "string"
+                  "enum":
+                    - "summarize"
+                    - "improve"
+                "text":
+                  "type": "string"
+                  "minLength": 1
+                  "maxLength": 20000
   "/api/documents/{id}/versions":
     "parameters":
       -

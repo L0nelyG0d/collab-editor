@@ -72,6 +72,10 @@ type config struct {
 	DBPool poolSettings
 	// RateLimits: the login and register limits, see ratelimit.go.
 	RateLimits rateLimits
+	// GeminiKey and GeminiModel: the AI actions, see ai.go. No key turns
+	// them off.
+	GeminiKey   string
+	GeminiModel string
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -80,6 +84,8 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		DatabaseURL: getenv("DATABASE_URL"),
 		JWTSecret:   getenv("JWT_SECRET"),
 		StaticDir:   getenv("STATIC_DIR"),
+		GeminiKey:   getenv("GEMINI_API_KEY"),
+		GeminiModel: getenv("GEMINI_MODEL"),
 	}
 	var err error
 	if c.CookieSecure, err = cookieSecureFromEnv(getenv); err != nil {
@@ -236,6 +242,9 @@ func run() error {
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies
 	srv.RateLimits = cfg.RateLimits
+	if cfg.GeminiKey != "" {
+		srv.AI = newGeminiClient(cfg.GeminiKey, cfg.GeminiModel, time.Now)
+	}
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),
 		Handler:           srv.Handler(),
