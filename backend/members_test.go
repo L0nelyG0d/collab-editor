@@ -213,7 +213,7 @@ func TestRoleChangeClosesThatUsersSockets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env.clock.Advance(limitWindow) // stay clear of the register rate limit
+			env.expireRateLimits() // stay clear of the register rate limit
 			s := env.sharedDoc()
 			viewerName := s.viewer.do("GET", "/api/me", nil).Body["username"].(string)
 			owner, _, _ := env.join(s.owner, s.id)

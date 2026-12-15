@@ -40,7 +40,7 @@ ports:
         readTimeout: 0
         idleTimeout: 3600s
   websecure:
-    # TLS ends at the ALB (ACM) once the .kz domain exists.
+    # TLS ends at the ALB (ACM) once the domain exists.
     expose:
       default: false
 

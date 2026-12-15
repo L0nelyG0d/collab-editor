@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -116,7 +117,6 @@ func rateLimitsFromEnv(getenv func(string) string) (rateLimits, error) {
 // deleted by the hourly purge (purgeOnce).
 type limiter struct {
 	db     *pgxpool.Pool
-	now    func() time.Time
 	window func() time.Duration
 	// prefix is put before every key. Empty in production; tests give each
 	// Server its own, so servers on the shared test database do not count
@@ -127,84 +127,100 @@ type limiter struct {
 // newLimiterPrefix returns the key prefix of a new Server (tests replace it).
 var newLimiterPrefix = func() string { return "" }
 
-func newLimiter(db *pgxpool.Pool, now func() time.Time, window func() time.Duration) *limiter {
-	return &limiter{db: db, now: now, window: window, prefix: newLimiterPrefix()}
+func newLimiter(db *pgxpool.Pool, window func() time.Duration) *limiter {
+	return &limiter{db: db, window: window, prefix: newLimiterPrefix()}
 }
 
-// takeSQL counts one attempt for every key ($1, limits $2) in one statement.
-// A key whose window is over ($4 = now) starts a new window that ends at $3.
-// A key that is at its limit is left as it is and not returned, so a key is
-// never counted past its limit, however many attempts run at once: each row
-// is changed under its row lock, against the latest committed count. Rows
-// are taken in key order, so concurrent attempts cannot deadlock.
-const takeSQL = `INSERT INTO rate_limits AS r (key, count, "limit", reset_at)
-SELECT k.key, 1, k.lim, $3 FROM unnest($1::text[], $2::int[]) AS k(key, lim) ORDER BY k.key
-ON CONFLICT (key) DO UPDATE SET
-	count = CASE WHEN r.reset_at > $4 THEN r.count + 1 ELSE 1 END,
-	"limit" = excluded."limit",
-	reset_at = CASE WHEN r.reset_at > $4 THEN r.reset_at ELSE excluded.reset_at END
-WHERE r.reset_at <= $4 OR r.count < excluded."limit"
-RETURNING r.key`
+// Cap new keys at 256 live rows per bucket, or 65,536 per database. Full
+// buckets still service existing keys. Only live rows count: an expired row
+// no longer holds a slot, so rows that wait for the hourly purge cannot keep
+// a bucket full (#222 red-team). Expired rows are bounded by the purge: at
+// most the keys of the windows that ended since the last purge.
+const rateLimitBucketRows = 256
 
-// releaseSQL gives one attempt back for every key in $1 and drops the keys in
-// $2, in key order like takeSQL; a key whose count reaches 0 is deleted. Its
-// result is the latest window end among the keys in $3 that are still live at
-// $4 (NULL when there is none): how long a refused attempt has to wait.
-const releaseSQL = `WITH locked AS (
+// Lock only affected buckets and always in bucket order. The two-integer
+// advisory lock namespace is separate from the job and schema locks. The
+// following statement must take a fresh READ COMMITTED snapshot after waiting.
+const lockRateLimitBucketsSQL = `SELECT pg_advisory_xact_lock(222, bucket)
+FROM (SELECT DISTINCT hashtext(k) & 255 AS bucket FROM unnest($1::text[]) AS keys(k)
+      ORDER BY bucket) AS buckets`
+
+// takeSQL makes one admission decision for all requested keys. It avoids
+// even attempting inserts or updates when any key blocks or any new slot
+// would exceed capacity. The bucket index bounds the cost of counting slots.
+const takeSQL = `WITH requested AS MATERIALIZED (
+	SELECT key, lim FROM unnest($1::text[], $2::int[]) AS k(key, lim)
+), blocked AS (
+	SELECT max(r.reset_at) AS reset_at
+	FROM requested k JOIN rate_limits r USING (key)
+	WHERE r.reset_at > statement_timestamp() AND r.count >= k.lim
+), missing AS (
+	SELECT hashtext(k.key) & 255 AS bucket, count(*) AS slots
+	FROM requested k
+	WHERE (SELECT reset_at FROM blocked) IS NULL
+	  AND NOT EXISTS (SELECT 1 FROM rate_limits r WHERE r.key = k.key)
+	GROUP BY 1
+), at_capacity AS (
+	SELECT 1 FROM missing m
+	WHERE m.slots + (SELECT count(*) FROM rate_limits r
+	                 WHERE (hashtext(r.key) & 255) = m.bucket AND r.reset_at > statement_timestamp()) > $4
+), counted AS (
+	INSERT INTO rate_limits AS r (key, count, "limit", reset_at)
+	SELECT k.key, 1, k.lim, statement_timestamp() + make_interval(secs => $3)
+	FROM requested k
+	WHERE (SELECT reset_at FROM blocked) IS NULL AND NOT EXISTS (SELECT 1 FROM at_capacity)
+	ORDER BY k.key
+	ON CONFLICT (key) DO UPDATE SET
+		count = CASE WHEN r.reset_at > statement_timestamp() THEN r.count + 1 ELSE 1 END,
+		"limit" = excluded."limit",
+		reset_at = CASE WHEN r.reset_at > statement_timestamp() THEN r.reset_at ELSE excluded.reset_at END
+	WHERE r.reset_at <= statement_timestamp() OR r.count < excluded."limit"
+	RETURNING 1
+)
+SELECT COALESCE(EXTRACT(EPOCH FROM reset_at - statement_timestamp())::double precision,
+	CASE WHEN EXISTS (SELECT 1 FROM at_capacity) THEN LEAST($3, 60) ELSE 0 END),
+	(SELECT count(*) FROM counted)
+FROM blocked`
+
+// settleSQL gives one attempt back for keys in $1 and drops keys in $2.
+// It only decreases counts or deletes rows. Sort the locks like takeSQL.
+const settleSQL = `WITH locked AS (
 	SELECT key, count FROM rate_limits WHERE key = ANY($1::text[]) OR key = ANY($2::text[])
 	ORDER BY key FOR UPDATE
 ), dropped AS (
 	DELETE FROM rate_limits r USING locked l
 	WHERE r.key = l.key AND (l.key = ANY($2::text[]) OR l.count <= 1)
-), back AS (
-	UPDATE rate_limits r SET count = r.count - 1 FROM locked l
-	WHERE r.key = l.key AND NOT l.key = ANY($2::text[]) AND l.count > 1
 )
-SELECT max(reset_at) FROM rate_limits WHERE key = ANY($3::text[]) AND reset_at > $4`
+UPDATE rate_limits r SET count = r.count - 1 FROM locked l
+WHERE r.key = l.key AND NOT l.key = ANY($2::text[]) AND l.count > 1`
 
-// take counts one attempt for every key, all or nothing. It returns 0 when
-// the attempt is allowed, else how long until the first full key frees up
-// (and nothing stays counted). An error means the database could not be
-// asked; the caller refuses the attempt.
-//
-// Cost: one statement for an allowed attempt. A refused one gives back the
-// keys it counted in a second statement; until then a concurrent attempt may
-// see those counts one higher, which can only refuse it, never admit it.
+// take counts one attempt for every key, all or nothing. A positive wait
+// means the request was refused. An error fails closed at the caller.
 func (l *limiter) take(ctx context.Context, keys []string, limits []int) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
 	defer cancel()
-	now := l.now()
+
 	full := l.keys(keys)
-	rows, err := l.db.Query(ctx, takeSQL, full, limits, now.Add(l.window()), now)
-	if err != nil {
-		return 0, err
-	}
-	counted := make([]string, 0, len(full))
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			rows.Close()
-			return 0, err
+	var seconds float64
+	err := pgx.BeginTxFunc(ctx, l.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockRateLimitBucketsSQL, full); err != nil {
+			return err
 		}
-		counted = append(counted, k)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	if len(counted) == len(full) {
-		return 0, nil
-	}
-	var blocked []string
-	for _, k := range full {
-		if !slices.Contains(counted, k) {
-			blocked = append(blocked, k)
+		var counted int
+		if err := tx.QueryRow(ctx, takeSQL, full, limits, l.window().Seconds(), rateLimitBucketRows).Scan(&seconds, &counted); err != nil {
+			return err
 		}
-	}
-	until, err := l.release(ctx, counted, nil, blocked, now)
-	if err != nil {
+		// During a rolling update an older pod may write without taking
+		// bucket locks. Fail closed and roll back any partial admission.
+		if seconds == 0 && counted != len(full) {
+			return fmt.Errorf("rate limiter counted %d of %d keys", counted, len(full))
+		}
+		return nil
+	})
+	if err != nil || seconds == 0 {
 		return 0, err
 	}
-	return max(until.Sub(now), time.Second), nil
+	return max(time.Duration(seconds*float64(time.Second)), time.Second), nil
 }
 
 // giveBack returns one counted attempt for each key.
@@ -217,19 +233,8 @@ func (l *limiter) giveBack(ctx context.Context, keys ...string) error {
 func (l *limiter) settle(ctx context.Context, back, drop []string) error {
 	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
 	defer cancel()
-	_, err := l.release(ctx, l.keys(back), l.keys(drop), nil, l.now())
+	_, err := l.db.Exec(ctx, settleSQL, l.keys(back), l.keys(drop))
 	return err
-}
-
-// release runs releaseSQL on full keys; the zero time means no live key of
-// blocked was found.
-func (l *limiter) release(ctx context.Context, back, drop, blocked []string, now time.Time) (time.Time, error) {
-	var until *time.Time
-	err := l.db.QueryRow(ctx, releaseSQL, nonNil(back), nonNil(drop), nonNil(blocked), now).Scan(&until)
-	if err != nil || until == nil {
-		return time.Time{}, err
-	}
-	return *until, nil
 }
 
 // keys returns keys with the limiter's prefix.
@@ -239,15 +244,6 @@ func (l *limiter) keys(keys []string) []string {
 		out[i] = l.prefix + k
 	}
 	return out
-}
-
-// nonNil turns a nil slice into an empty one: pgx sends nil as NULL, and
-// "key = ANY(NULL)" is NULL, not false.
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
 }
 
 // Limiter keys: a kind, then the client address and the username, joined by

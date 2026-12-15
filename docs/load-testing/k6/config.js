@@ -2,6 +2,8 @@
 // No k6 import: k6 loads it with __ENV, and Node (plan.mjs, the unit tests)
 // with process.env, so the plan printed before a run is the plan k6 runs.
 
+import { DEFAULT_COALESCE_MS, keysPerWindow } from './coalesce.js'
+
 /** Persona order, also the order of the user-index interleaving in main.js. */
 export const PERSONAS = ['reader', 'editor', 'power', 'heavy']
 
@@ -250,6 +252,8 @@ function buildConfig(env) {
     // puts many shared rooms behind one owner's account lock (REPORT.md, log #1).
     seedDocsPerOwner: num(env, 'SEED_DOCS_PER_OWNER', 50, { min: 1, integer: true }),
     typingCPM: num(env, 'TYPING_CPM', 200, { min: 1 }),
+    // The editor's batching window (#181): at most one UPDATE per window per typist.
+    coalesceMs: num(env, 'COALESCE_MS', DEFAULT_COALESCE_MS, { min: 0 }),
     thinkScale: num(env, 'THINK_SCALE', 1, { min: THINK_SCALE_MIN }),
     runID: env.RUN_ID ? String(env.RUN_ID) : '',
     allowProd: env.ALLOW_PROD === 'yes',
@@ -290,7 +294,7 @@ export function checkSafety(env, cfg) {
   if (cfg.users > free.users) over.push(`${cfg.users} users`)
   if (cfg.concurrent > free.concurrent + 1e-9) over.push(`${Math.ceil(cfg.concurrent)} concurrent sessions`)
   if (cfg.browserVUs > free.browserVUs) over.push(`${cfg.browserVUs} browsers`)
-  // THINK_SCALE and TYPING_CPM change the rate per user, RAMP_UP and HOLD the length.
+  // THINK_SCALE, TYPING_CPM and COALESCE_MS change the rate per user, RAMP_UP and HOLD the length.
   const est = estimate(cfg)
   const above = (v, bar) => v > bar * (1 + 1e-9)
   if (above(est.httpPerS, free.httpPerS)) over.push(`~${fmt1(est.httpPerS)} HTTP req/s (1k: ~${fmt1(free.httpPerS)})`)
@@ -416,6 +420,9 @@ export function estimate(cfg) {
   const keystroke = 60 / cfg.typingCPM
   const burst = avg(B.burstChars)
   const burstS = burst * keystroke
+  // One UPDATE per COALESCE_MS window, not per key (#181): the keys of a
+  // burst go out in about burst / keysPerWindow frames, at least one.
+  const burstUpdates = Math.max(1, burst / keysPerWindow(keystroke * 1000, cfg.coalesceMs))
 
   // reader: per visit GET document + socket, dwell, back to the list.
   const visitS = avg(B.readDwell) * s + think
@@ -424,7 +431,7 @@ export function estimate(cfg) {
 
   // editor: one document per session, typing bursts and pauses.
   const editCycleS = burstS + avg(B.editPause) * s
-  const editor = { http: (sign + 1.5) / sessionMin, updates: (60 / editCycleS) * burst, joins: 1 / sessionMin }
+  const editor = { http: (sign + 1.5) / sessionMin, updates: (60 / editCycleS) * burstUpdates, joins: 1 / sessionMin }
 
   // power: a search, sometimes a result (3 requests) or the trash.
   const pThink = avg(B.powerThink) * s
@@ -436,7 +443,7 @@ export function estimate(cfg) {
   // member sharing (5 requests), duplicate and delete the copy (3), with a
   // think between the four groups. The restore is one UPDATE.
   const heavyCycleS = burstS + 4 * think
-  const heavy = { http: (60 / heavyCycleS) * 11, updates: (60 / heavyCycleS) * (burst + 1), joins: 1 / sessionMin }
+  const heavy = { http: (60 / heavyCycleS) * 11, updates: (60 / heavyCycleS) * (burstUpdates + 1), joins: 1 / sessionMin }
 
   const per = { reader, editor, power, heavy }
   let httpPerS = 0

@@ -1,0 +1,59 @@
+{{- if .Values.migrate.enabled }}
+# Applies db/schema.sql (`server migrate`) before an install or upgrade
+# replaces any pod (#295). A failed or timed-out Job fails `helm upgrade`
+# before the Deployment changes, so the old pods keep serving. The pods'
+# start-time schema check then finds the same version and hash and skips.
+#
+# Direct RDS, never PgBouncer: the schema apply needs one server session
+# (advisory lock, session settings), which transaction pooling breaks. The
+# runtime Secret's DATABASE_URL leads to PgBouncer when pgbouncer.enabled, but
+# its DATABASE_LISTEN_URL is always the direct URL (scripts/runtime-secret.sh),
+# so the Job reads DATABASE_URL from that key and loads no other key (the whole
+# Secret is not mounted). The Secret is applied by scripts/deploy-eks.sh before helm, so it
+# exists on a first install too.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "collab.name" . }}-migrate
+  labels: {{- include "collab.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    # Lower than any other hook; it runs first.
+    helm.sh/hook-weight: "-10"
+    # A failed Job is kept (no TTL) so its logs can be read with kubectl;
+    # the next deploy replaces it.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  # A little above migrateTimeout (5 min) in backend/main.go.
+  activeDeadlineSeconds: 360
+  template:
+    metadata:
+      labels: {{- include "collab.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["migrate"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.runtimeSecretName }}
+                  key: DATABASE_LISTEN_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources: {{- toYaml .Values.migrate.resources | nindent 12 }}
+{{- end }}

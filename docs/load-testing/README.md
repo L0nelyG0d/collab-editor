@@ -15,6 +15,7 @@ No health endpoint is benchmarked. Results go into [REPORT.md](REPORT.md).
 | `k6/lib.js` | Shared helpers: REST client with the session cookie, WebSocket sync client, metrics |
 | `k6/config.js` | Tiers, parameters, Little's Law and the safety switch (no k6 imports) |
 | `k6/yjs.js` | Hand-written Yjs updates the editor can render (no k6 imports) |
+| `k6/coalesce.js` | The editor's batching of keystrokes into one UPDATE per window, and its rate (no k6 imports) |
 | `plan.mjs` | Prints the plan of a run, or the tier table below (Node) |
 | `compose.local.yml` | Compose override for local runs (trusted proxies, see "Rate limits") |
 | `cleanup.sql` | Deletes one run's accounts and documents ("Cleaning up a run") |
@@ -97,7 +98,8 @@ prints it before it starts).
 | `SEED_DOCS` | L / 50, 5 to 2,000 | Shared documents readers open and editors co-edit |
 | `SEED_DOCS_PER_OWNER` | `50` | Seed documents per seed account (at most 100, the per-user limit); all rooms of one owner share that owner's write lock (REPORT.md, log #1) |
 | `SEED_PARAGRAPHS` | `12` | Generated paragraphs written into each new seed document |
-| `TYPING_CPM` | `200` | Keystrokes per minute; one UPDATE per keystroke, as the editor sends |
+| `TYPING_CPM` | `200` | Keystrokes per minute of the editor and heavy personas |
+| `COALESCE_MS` | `300` | The editor's batching window (#181): a typist's first key opens it, and every key typed in it goes out as one UPDATE when it closes, so at most one UPDATE per window per typing user. `0` sends one UPDATE per keystroke, as the editor did before #181 (more UPDATEs than tier `1k`'s plan, so `CONFIRM_COST` applies) |
 | `THINK_SCALE` | `1` | Multiplies every think time, dwell and pause; at least 0.05 (0.3 for quick smoke checks; above smoke it raises the rate, so `CONFIRM_COST` applies) |
 | `RUN_ID` | random | Account prefix `lt<RUN_ID>`; a fixed one reuses accounts and seed documents. 1 to 12 characters a-z, 0-9 locally; a production run needs exactly 12 hex characters (`openssl rand -hex 6`), the only form `cleanup.sql` accepts |
 | `CLIENT_IP_SPOOF` | `1` | Send one `X-Forwarded-For` address per session on local runs (see "Rate limits"); always off on a production run |
@@ -128,7 +130,7 @@ and logs out. Sessions take accounts in turn, so a tier touches each of its
 | Persona | Weight | What one session does |
 |---|---:|---|
 | reader | 60 % | Lists documents, opens a shared seed document (GET, then the sync socket: STATE frames up to SYNC_DONE), announces presence every 15 s, stays 60 to 180 s receiving others' edits, goes back to the list, opens another |
-| editor | 25 % | Opens a shared seed document with general access "editor" (half the time) or one of its own (created if it has none), types bursts of 20 to 60 keystrokes at `TYPING_CPM`, one UPDATE per key, each waiting for its ACK, pauses 10 to 40 s; 30 % of bursts start a new paragraph |
+| editor | 25 % | Opens a shared seed document with general access "editor" (half the time) or one of its own (created if it has none), types bursts of 20 to 60 keystrokes at `TYPING_CPM`, batched as the editor does (one UPDATE per `COALESCE_MS` window, about 1.5 keys each at the defaults), waits for every ACK, pauses 10 to 40 s; 30 % of bursts start a new paragraph |
 | power | 10 % | Searches the list with `?q=` every 2 to 6 s, opens a third of the results (document, members, versions), looks at the trash one time in six |
 | heavy | 5 % | On its own document: types a paragraph, saves a version, lists versions, opens one and restores it (one UPDATE, as the editor does), turns general access on and off, adds, lists and removes a member, duplicates the document and deletes the copy for good; keeps at most 40 versions |
 | browser | `BROWSER_VUS` | Real Chromium: registers two users over the API and shares a new document, logs in through the login form, opens the document from the dashboard, types a sentence, waits for "Saved", lets the second user write a paragraph over the sync socket and waits until it shows (`collab_visible_ms`), reloads (both edits must still be there), then opens a seed document that protocol VUs write |
@@ -152,12 +154,30 @@ paragraph, so the browser renders what protocol VUs write. `test/yjs.test.mjs`
 checks them against the editor's own `yjs` and `y-protocols`, byte for byte
 where Yjs writes the same thing.
 
+**Batching, as the editor.** Since #181 the editor does not send a keystroke
+at once: its first local change opens a 300 ms window, and when the window
+closes everything typed in it goes out as one merged UPDATE (`CollabProvider`
+in `frontend/src/collab/provider.ts`; it also closes the window early on size,
+a hidden page, COMPACT and disconnect). The protocol VUs do the same
+(`KeyCoalescer` in `k6/coalesce.js`, window `COALESCE_MS`): the keys of a
+window become one Yjs update, so a typing user sends at most one UPDATE per
+window. At 200 keystrokes a minute the gap between keys is 150 to 450 ms, so
+a window holds 1.5 keys on average (`keysPerWindow()` in `k6/coalesce.js`)
+and an editor sends about a third fewer UPDATEs than one per key; faster
+typing or a longer window batches more. `ws_updates_sent` counts the UPDATE
+frames and `ws_keys_sent` the keystrokes in them; `ws_ack_ms` is still one
+UPDATE to its ACK, so "Saved" shows up to one window plus the ACK after a
+key. The browser users run the real editor and batch by themselves.
+`test/coalesce.test.mjs` checks the window against the editor's default and
+the batched updates against the editor's `yjs`.
+
 **Limits of the protocol VUs.** They do not answer COMPACT_REQUEST (they
 never decode the document, so they cannot send its full state); the server
 asks the next writer after another 200 rows, and browser users answer as
 usual. Seed documents written only by protocol VUs therefore keep a longer
 update log than real ones, which makes joins somewhat heavier: a
-conservative error. Presence carries a user but no cursor. The accounts and
+conservative error. Presence carries a user but no cursor, so the editor's
+one cursor AWARENESS per window is not modelled either. The accounts and
 documents stay in the database after the run: on a shared database delete
 them with `cleanup.sql` ("Cleaning up a run").
 
@@ -194,33 +214,38 @@ Every active user starts one session of length W in the peak window T, so
 sessions arrive at λ = users / T and, by Little's Law L = λW, the number of
 concurrent sessions (protocol VUs) is L = users × W / T. With W = 10 min and
 T = 60 min, L = users / 6. Request rates follow from the persona behaviour
-per concurrent VU (estimates from `estimate()` in `k6/config.js`; the run
-measures the real values):
+per concurrent VU (estimates from `estimate()` in `k6/config.js`, with the
+editor's batching: one UPDATE per `COALESCE_MS` window; the run measures the
+real values):
 
 | Persona | HTTP requests per minute per VU | Sync UPDATEs per minute per VU |
 |---|---:|---:|
 | reader | 1.35 | 0 (receives broadcasts) |
-| editor | 0.55 | 65 |
+| editor | 0.55 | 43 (65 at one UPDATE per key) |
 | power | 24.4 | 0 |
-| heavy | 17.4 | 65 |
+| heavy | 17.4 | 44 (65 at one UPDATE per key) |
 
 Generated by `node docs/load-testing/plan.mjs`:
 
-| Tier | Active users | Sessions/min (λ) | Concurrent VUs (L = λW): protocol + browser | Target HTTP req/s | Target sync UPDATE/s |
-|---|---:|---:|---:|---:|---:|
-| smoke | 100 | 10.0 | 20 + 1 | 2 | 6 |
-| 1k | 1,000 | 16.7 | 167 + 2 | 12 | 54 |
-| 5k | 5,000 | 83.3 | 833 + 5 | 59 | 270 |
-| 10k | 10,000 | 166.7 | 1,667 + 10 | 118 | 540 |
-| 25k | 25,000 | 416.7 | 4,167 + 20 | 295 | 1,351 |
-| 50k | 50,000 | 833.3 | 8,333 + 30 | 591 | 2,702 |
-| 75k | 75,000 | 1,250.0 | 12,500 + 40 | 886 | 4,053 |
-| 100k | 100,000 | 1,666.7 | 16,667 + 50 | 1,181 | 5,404 |
+| Tier | Active users | Sessions/min (λ) | Concurrent VUs (L = λW): protocol + browser | Target HTTP req/s | Target sync UPDATE/s | One UPDATE per key (`COALESCE_MS=0`, before #181) |
+|---|---:|---:|---:|---:|---:|---:|
+| smoke | 100 | 10.0 | 20 + 1 | 2 | 4 | 6 |
+| 1k | 1,000 | 16.7 | 167 + 2 | 12 | 36 | 54 |
+| 5k | 5,000 | 83.3 | 833 + 5 | 59 | 180 | 270 |
+| 10k | 10,000 | 166.7 | 1,667 + 10 | 118 | 361 | 540 |
+| 25k | 25,000 | 416.7 | 4,167 + 20 | 295 | 902 | 1,351 |
+| 50k | 50,000 | 833.3 | 8,333 + 30 | 591 | 1,805 | 2,702 |
+| 75k | 75,000 | 1,250.0 | 12,500 + 40 | 886 | 2,707 | 4,053 |
+| 100k | 100,000 | 1,666.7 | 16,667 + 50 | 1,181 | 3,610 | 5,404 |
 
 Every UPDATE is one database transaction that locks the owner's account
 (`storeUpdate` in `backend/sync.go`), and every UPDATE on a shared document
 is broadcast to everyone in that room, so the UPDATE column, not the HTTP
-one, is the expected bottleneck. Sign-ups and logins cost one bcrypt hash
+one, is the expected bottleneck. Every UPDATE also gets one ACK, so batching
+cuts the planned UPDATEs, ACKs, database transactions and room broadcasts by
+the same third at every tier (the last two columns); the keystrokes, the HTTP
+requests and the socket joins stay the same. REPORT.md's runs before #235
+sent one UPDATE per key and are measured against the old column. Sign-ups and logins cost one bcrypt hash
 each at λ per second (28 per second at 100K).
 
 ## Thresholds
@@ -233,7 +258,7 @@ A crossed threshold fails the run (exit code 99). All are parameters.
 | `http_req_duration{kind:api}` | p95 < 500 ms, p99 < 1500 ms | `P95_MS`, `P99_MS` | Every API request but register and login |
 | `http_req_duration{kind:auth}` | p95 < 2000 ms | `AUTH_P95_MS` | bcrypt makes register and login slow by design |
 | `ws_join_ms` | p95 < 1000 ms | `WS_JOIN_P95_MS` | Socket open to SYNC_DONE: the time until a document shows |
-| `ws_ack_ms` | p95 < 300 ms | `WS_ACK_P95_MS` | Keystroke to "Saved": one committed transaction |
+| `ws_ack_ms` | p95 < 300 ms | `WS_ACK_P95_MS` | UPDATE (one batching window of keystrokes) to its ACK: one committed transaction |
 | `ws_errors` | rate < 1 % | `ERROR_RATE_MAX` | Sockets closed by the server, join or ACK timeouts |
 | `session_failed` | rate < 1 % | `ERROR_RATE_MAX` | Sessions that could not sign in or open their document |
 | `checks` | rate > 99 % | `CHECKS_MIN` | Status checks of every step |
@@ -244,6 +269,18 @@ A crossed threshold fails the run (exit code 99). All are parameters.
 | `browser_ui_errors` | rate < 1 % | `UI_ERROR_RATE_MAX` | Browser iterations with a failed step (timeout, missing text) or a console error |
 | `collab_visible_ms` | p95 < 2000 ms | `COLLAB_P95_MS` | A collaborator's edit visible in the browser |
 
+### First-visit bytes (bundle budget, #192)
+
+LCP depends on what the first visit downloads, and the app pods serve those files. CI checks the gzip sizes after every build (`scripts/bundle-budget.mjs`, job `frontend`) and fails above the budget:
+
+| Group | Size on 2026-12-14 | Budget |
+|---|---|---|
+| Initial: everything `index.html` loads (entry, React vendor, CSS) | 94.33 KB | 104 KB |
+| Largest lazy chunk (`vendor-prosemirror`, editor route) | 76.36 KB | 84 KB |
+| Total JS and CSS, precached by the PWA on the first visit | 284.73 KB | 314 KB |
+
+Hashed assets are served with `Cache-Control: public, max-age=31536000, immutable` and `index.html` with `no-cache` (`backend/static_test.go`), so a repeat visit downloads only `index.html`.
+
 ## Safety switch
 
 `k6/config.js` runs in k6's init stage, so a refused run sends no request,
@@ -253,7 +290,8 @@ whether it was started by run.sh or by `k6 run` directly:
   more users, concurrent sessions or browsers than tier `1k`, or a planned
   rate above tier `1k`'s defaults (`estimate()` in `k6/config.js`: HTTP
   requests, sync UPDATEs and socket joins per second, so a lower
-  `THINK_SCALE`, a higher `TYPING_CPM` or a heavier `PERSONAS` mix counts),
+  `THINK_SCALE`, a higher `TYPING_CPM`, `COALESCE_MS=0` or a heavier
+  `PERSONAS` mix counts),
   or a longer `RAMP_UP` plus `HOLD` than tier `1k`'s 30 minutes, or more
   setup than tier `1k`'s 5 seed documents and 60 seed UPDATEs
   (`SEED_DOCS` times `SEED_PARAGRAPHS`).
@@ -448,11 +486,11 @@ number is labelled as such in REPORT.md; it is not a measured 100K run.
 | smoke | laptop or Actions, 1 shard | everything | nothing | $0 |
 | 1k | laptop or Actions, 1 shard, compressed | everything at the tier's concurrency (167 + 2 VUs), on one machine | the real 30-minute hold; production network, ALB and RDS | ≈ $0.25 |
 | 5k | laptop or Actions, 1 shard, compressed | everything (833 + 5 VUs), on one machine | as 1k | ≈ $0.50 |
-| 10k | Actions, 2 shards (a 4-vCPU laptop saturates: REPORT.md) | per pod at 5K each, all thresholds | one database for both halves (540 UPDATE/s), cross-pod sync | ≈ $1.40 |
-| 25k | Actions, 8 shards (521 + 2-3 VUs each) | per pod at about 3K each | one database at 1,351 UPDATE/s, 8 pods' sync fan-out, the ingress | ≈ $4.10 |
-| 50k | Actions, 16 shards (521 + 1-2 VUs each) | per pod at about 3K each | one database at 2,702 UPDATE/s, 16 pods, the ingress | ≈ $5.80 |
-| 75k | Actions, 16 shards (781 + 2-3 VUs each) | per pod at about 4.7K each | one database at 4,053 UPDATE/s, 16 pods, the ingress | ≈ $7.80 |
-| 100k | Actions, 16 shards (1,042 + 3-4 VUs each) | per pod at about 6.3K each | one database at 5,404 UPDATE/s, 16 pods, the ingress | ≈ $10.10 |
+| 10k | Actions, 2 shards (a 4-vCPU laptop saturates: REPORT.md) | per pod at 5K each, all thresholds | one database for both halves (361 UPDATE/s), cross-pod sync | ≈ $1.40 |
+| 25k | Actions, 8 shards (521 + 2-3 VUs each) | per pod at about 3K each | one database at 902 UPDATE/s, 8 pods' sync fan-out, the ingress | ≈ $4.10 |
+| 50k | Actions, 16 shards (521 + 1-2 VUs each) | per pod at about 3K each | one database at 1,805 UPDATE/s, 16 pods, the ingress | ≈ $5.80 |
+| 75k | Actions, 16 shards (781 + 2-3 VUs each) | per pod at about 4.7K each | one database at 2,707 UPDATE/s, 16 pods, the ingress | ≈ $7.80 |
+| 100k | Actions, 16 shards (1,042 + 3-4 VUs each) | per pod at about 6.3K each | one database at 3,610 UPDATE/s, 16 pods, the ingress | ≈ $10.10 |
 
 From 10k up a single machine cannot hold the tier's protocol VUs, its
 browsers and the app at once, so only the paid run (or a bigger machine)

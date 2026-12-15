@@ -83,6 +83,18 @@ loadTest: false
 pgbouncer:
   enabled: false
 
+# Pre-install/pre-upgrade hook Job that runs `server migrate` on the direct
+# RDS URL before any pod is replaced (#295). Switch off only for a local
+# `helm template` or an emergency deploy; pods still check the schema at start.
+migrate:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,
 # DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME. Size maxConns so that
 # replicas x maxConns stays below RDS max_connections (or the PgBouncer pool).
@@ -96,13 +108,37 @@ db:
 ingress:
   enabled: true
   className: traefik
-  # Empty host matches any Host (the temporary ALB DNS name). Set the .kz
-  # name once DNS and TLS exist.
-  host: ""
+  # Hosts this release serves (Host + PathPrefix /). Required: a rule without
+  # a host would catch every Host on the shared ALB (#250). Outside collab-prod
+  # the chart refuses production's hosts (collab.productionHosts in
+  # templates/_helpers.tpl), the ALB DNS name (*.elb.amazonaws.com) and
+  # wildcards. All hosts share the ALB's wildcard certificate (#289).
+  hosts: []
+  # Adds a host-less rule for the exact path /healthz, which the ALB health
+  # check calls with the node's IP as Host. collab-prod only.
+  healthCheckRoute: false
   # Per-client-IP rate limit at the edge (Traefik middleware).
   rateLimit:
     average: 50
     burst: 100
+  # Strict-Transport-Security from the edge (#277). Every hostname
+  # (collabeditor.com, api., dev., obs.) is HTTPS only: the ALB redirects
+  # HTTP and its certificate covers *.collabeditor.com (#289), so
+  # includeSubDomains is on. A new subdomain must serve HTTPS from the start.
+  # preload stays off: the preload list is hard to leave.
+  hsts:
+    enabled: true
+    maxAge: 31536000
+    includeSubDomains: true
+    preload: false
+
+# obs.<domain> (#289): a 302 to the observability dashboard, whose own login
+# protects it (today the CloudWatch RED dashboard: AWS console login). Not
+# rendered while redirectURL is empty; set in values-prod.yaml only, and the
+# host is refused outside collab-prod (#250). Needs ingress.enabled.
+obs:
+  host: obs.collabeditor.com
+  redirectURL: ""
 
 # Only meaningful with replicaCount > 1 (see above); a PDB that requires 1 of
 # 1 pod would block node drains forever.

@@ -101,7 +101,11 @@ test_secret() {
 # Runs scripts/deploy-eks.sh for collab-prod with PgBouncer on, against
 # stubs that log every call to $1/calls and keep each applied Secret as
 # $1/secret.N. HELM_FAIL names a stub call that fails ("app": helm upgrade of
-# collab-editor). Prints deploy-eks.sh's exit status.
+# collab-editor). KUBECTL_FAIL: "status" fails the app's rollout status,
+# "apply-after-pool" fails every Secret apply after the pooled one (the
+# fallback, #244). HELM_SIGNAL: a signal the app's helm upgrade sends to
+# deploy-eks.sh, like a cancelled run (#244). Prints deploy-eks.sh's exit
+# status.
 run_deploy() {
 	local base="$1" stubs="$1/stubs"
 	mkdir -p "$stubs"
@@ -115,7 +119,10 @@ run_deploy() {
 		echo "helm $*" >>"$BASE/calls"
 		case "$1 $2 $3" in
 		"template pgbouncer "*) echo "kind: Deployment" ;;
-		"upgrade --install collab-editor") [ "$HELM_FAIL" != app ] || exit 1 ;;
+		"upgrade --install collab-editor")
+			[ -z "$HELM_SIGNAL" ] || kill -"$HELM_SIGNAL" "$PPID"
+			[ "$HELM_FAIL" != app ] || exit 1
+			;;
 		"status pgbouncer "*) exit 1 ;;
 		esac
 	STUB
@@ -125,7 +132,14 @@ run_deploy() {
 		case "$*" in
 		"apply -f -")
 			n=$(ls "$BASE" | grep -c '^secret\.' || true)
+			if [ "$KUBECTL_FAIL" = apply-after-pool ] && [ "$n" -ge 2 ]; then
+				cat >/dev/null
+				exit 1
+			fi
 			cat >"$BASE/secret.$((n + 1))"
+			;;
+		"-n collab-prod rollout status deployment/collab-editor --timeout 5m")
+			[ "$KUBECTL_FAIL" != status ] || exit 1
 			;;
 		esac
 	STUB
@@ -164,6 +178,37 @@ test_deploy() {
 	! grep -qF FAKEpw "$base/deploy.log" || { rm -rf "$base"; fail "deploy-eks.sh printed the password"; }
 	rm -rf "$base"
 	echo "ok - deploy-eks.sh: a failed app rollout puts DATABASE_URL back on RDS and restarts the app"
+
+	# #244: the other ways out after the Secret points at PgBouncer.
+	base="$(mktemp -d)"
+	status="$(KUBECTL_FAIL=status run_deploy "$base")"
+	[ "$status" != 0 ] || { rm -rf "$base"; fail "deploy-eks.sh: a failed rollout status exits 0"; }
+	last="$(find "$base" -name 'secret.*' | sort -V | tail -1)"
+	[ "$(jq -r .stringData.DATABASE_URL "$last")" = "$fake" ] ||
+		{ rm -rf "$base"; fail "deploy-eks.sh: a failed rollout status leaves DATABASE_URL on PgBouncer"; }
+	rm -rf "$base"
+	echo "ok - deploy-eks.sh: a failed rollout status puts DATABASE_URL back on RDS"
+
+	base="$(mktemp -d)"
+	status="$(HELM_SIGNAL=TERM run_deploy "$base")"
+	[ "$status" = 143 ] || { cat "$base/deploy.log" >&2; rm -rf "$base"; fail "deploy-eks.sh: a cancelled run exits $status, want 143"; }
+	last="$(find "$base" -name 'secret.*' | sort -V | tail -1)"
+	[ "$(jq -r .stringData.DATABASE_URL "$last")" = "$fake" ] ||
+		{ rm -rf "$base"; fail "deploy-eks.sh: a cancelled run leaves DATABASE_URL on PgBouncer (#244)"; }
+	grep -q 'runtime secret back on direct RDS' "$base/deploy.log" ||
+		{ rm -rf "$base"; fail "deploy-eks.sh: a cancelled run does not say it restored the direct URL"; }
+	rm -rf "$base"
+	echo "ok - deploy-eks.sh: a cancelled run puts DATABASE_URL back on RDS"
+
+	base="$(mktemp -d)"
+	status="$(HELM_FAIL=app KUBECTL_FAIL=apply-after-pool run_deploy "$base")"
+	[ "$status" != 0 ] || { rm -rf "$base"; fail "deploy-eks.sh: a failed fallback exits 0"; }
+	grep -q 'could not put the runtime secret back on direct RDS' "$base/deploy.log" ||
+		{ cat "$base/deploy.log" >&2; rm -rf "$base"; fail "deploy-eks.sh: a failed fallback is silent (#244)"; }
+	! grep -q 'restarted' "$base/deploy.log" || { rm -rf "$base"; fail "deploy-eks.sh: claims a restart after a failed fallback"; }
+	! grep -qF FAKEpw "$base/deploy.log" || { rm -rf "$base"; fail "deploy-eks.sh printed the password"; }
+	rm -rf "$base"
+	echo "ok - deploy-eks.sh: a failed fallback says DATABASE_URL may still be on PgBouncer"
 }
 
 test_chart() {
