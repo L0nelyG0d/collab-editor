@@ -121,8 +121,8 @@ A node the autoscaler adds lives at least about 20 minutes (10 minutes before it
 Profile `collab`, region `ap-southeast-2`, kube context of `collab-editor-prod`. Do the node roll (steps 4-8) in a quiet window: it restarts the single app pod. Have `jq` at hand.
 
 1. Check that nothing is installed already by hand: `aws eks list-addons --cluster-name collab-editor-prod`. If `vpc-cni`, `metrics-server` or `eks-pod-identity-agent` is listed, import it first, for example `terraform -chdir=infra/environments/prod import 'aws_eks_addon.vpc_cni' collab-editor-prod:vpc-cni`. Also `kubectl -n kube-system get deploy metrics-server cluster-autoscaler` must answer NotFound for both.
-2. `terraform -chdir=infra/environments/prod plan` (add `-var node_max_size=4` only for a load-test window). It must show exactly: **6 to add** (`aws_eks_addon.vpc_cni`, `aws_eks_addon.pod_identity_agent`, `aws_eks_addon.metrics_server`, `aws_iam_role.cluster_autoscaler`, `aws_iam_role_policy.cluster_autoscaler`, `aws_eks_pod_identity_association.cluster_autoscaler`), **1 to change** (`aws_eks_node_group.main`: `scaling_config.max_size` 1 -> 2, in place), **0 to destroy**, plus the two new outputs. If anything says "must be replaced", stop. Post the plan summary on #188, then apply after approval.
-3. What the apply does to running pods: the `vpc-cni` add-on takes over the existing `aws-node` DaemonSet (OVERWRITE) and restarts it once; running pods keep their IPs and traffic, new pods wait a few seconds for an IP. The max size change replaces no node. The two new add-ons start 2-3 pods. **No downtime.** Prefix delegation applies to new IPs at once, but the existing node keeps its 11-pod limit until it is replaced.
+2. `terraform -chdir=infra/environments/prod plan` (add `-var node_max_size=4` only for a load-test window). It must show exactly: **8 to add** (`aws_ec2_subnet_cidr_reservation.prefix[0]` and `[1]`, `aws_eks_addon.vpc_cni`, `aws_eks_addon.pod_identity_agent`, `aws_eks_addon.metrics_server`, `aws_iam_role.cluster_autoscaler`, `aws_iam_role_policy.cluster_autoscaler`, `aws_eks_pod_identity_association.cluster_autoscaler`), **1 to change** (`aws_eks_node_group.main`: `scaling_config.max_size` 1 -> 2, in place), **0 to destroy**, plus the two new outputs. If anything says "must be replaced", stop. Post the plan summary on #188, then apply after approval.
+3. What the apply does to running pods: first the two subnet CIDR reservations (#254, `10.42.0.128/25` and `10.42.1.128/25`, type `prefix`) keep single addresses out of the upper half of each public subnet; addresses already there stay. Then the `vpc-cni` add-on takes over the existing `aws-node` DaemonSet (OVERWRITE) and restarts it once; running pods keep their IPs and traffic, new pods wait a few seconds for an IP. The max size change replaces no node. The two new add-ons start 2-3 pods. **No downtime.** Prefix delegation applies to new IPs at once, but the existing node keeps its 11-pod limit until it is replaced.
 4. Baseline of the old node (#251), before anything moves:
    ```sh
    OLD=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')   # the only node
@@ -164,20 +164,39 @@ Profile `collab`, region `ap-southeast-2`, kube context of `collab-editor-prod`.
 10. Check the Auto Scaling group tags the IAM policy relies on: `aws autoscaling describe-tags --filters Name=auto-scaling-group,Values=$(terraform -chdir=infra/environments/prod output -raw node_group_asg_name)` must list `eks:cluster-name` = `collab-editor-prod`, `eks:nodegroup-name` = `primary`, `k8s.io/cluster-autoscaler/enabled` and `k8s.io/cluster-autoscaler/collab-editor-prod`.
 11. Install the autoscaler, only now that the roll is over (during the gate it could remove the new node, empty for up to 15 minutes, as unneeded): `kubectl apply -f deploy/k8s/cluster-autoscaler.yaml`, then `kubectl -n kube-system logs deploy/cluster-autoscaler | grep -iE 'error|forbidden|AccessDenied'` must print nothing after a minute, and `kubectl -n kube-system get cm cluster-autoscaler-status -o yaml` must show the node group with `maxSize=2` (or the cap you set).
 12. Scale test (acceptance criteria of #188): request more CPU than the node has free, then delete it.
-   ```sh
-   kubectl create namespace ca-test
-   kubectl -n ca-test create deployment fill --image=registry.k8s.io/pause:3.10 --replicas=1
-   kubectl -n ca-test set resources deployment fill --requests=cpu=1200m,memory=64Mi
-   kubectl get nodes -w            # a second node is Ready within about 5 minutes
-   kubectl delete namespace ca-test
-   kubectl get nodes -w            # the extra node is gone within about 15-20 minutes
-   ```
-   Record the times on #188. The node count never goes above `node_max_size`: with a cap of 2, a second `fill` pod would stay Pending.
+    ```sh
+    kubectl create namespace ca-test
+    kubectl -n ca-test create deployment fill --image=registry.k8s.io/pause:3.10 --replicas=1
+    kubectl -n ca-test set resources deployment fill --requests=cpu=1200m,memory=64Mi
+    kubectl get nodes -w            # a second node is Ready within about 5 minutes
+    kubectl delete namespace ca-test
+    kubectl get nodes -w            # the extra node is gone within about 15-20 minutes
+    ```
+    Record the times on #188. The node count never goes above `node_max_size`: with a cap of 2, a second `fill` pod would stay Pending.
 13. IAM scope check: `aws iam simulate-principal-policy --policy-source-arn $(terraform -chdir=infra/environments/prod output -raw cluster_autoscaler_role_arn) --action-names autoscaling:SetDesiredCapacity --resource-arns 'arn:aws:autoscaling:ap-southeast-2:<account>:autoScalingGroup:*:autoScalingGroupName/some-other-asg'` must answer `implicitDeny`.
+14. Room for prefixes (#254), now and before every raise of the cap: count the free aligned /28 blocks in each public subnet.
+    ```sh
+    for i in 1 2; do
+      set -- $(aws ec2 describe-subnets --filters "Name=tag:Name,Values=collab-editor-prod-public-$i" --query 'Subnets[0].[SubnetId,CidrBlock]' --output text)
+      aws ec2 describe-network-interfaces --filters "Name=subnet-id,Values=$1" --output json | python3 -c '
+    import ipaddress, json, sys
+    net = ipaddress.ip_network(sys.argv[1]); used = set(); taken = set()
+    for eni in json.load(sys.stdin)["NetworkInterfaces"]:
+        used |= {ipaddress.ip_address(a["PrivateIpAddress"]) for a in eni.get("PrivateIpAddresses", [])}
+        taken |= {ipaddress.ip_network(p["Ipv4Prefix"]) for p in eni.get("Ipv4Prefixes", [])}
+    reserved_by_aws = set(list(net)[:4] + [net[-1]])
+    free = [b for b in net.subnets(new_prefix=28)
+            if b not in taken and not any(a in b for a in used | reserved_by_aws)]
+    upper = list(net.subnets(new_prefix=25))[1]
+    print(net, "free /28:", len(free), "in the reservation:", sum(b.subnet_of(upper) for b in free), "prefixes in use:", len(taken))
+    ' "$2"
+    done
+    ```
+    A `/24` has 16 aligned `/28` blocks; AWS's own addresses spoil the first and the last, so at most 14 are free, 7 of them in the reservation. Each node takes 2-3 blocks (its used prefixes plus one spare, `WARM_PREFIX_TARGET = 1`), and the nodes are spread over both subnets. Before a cap of N, each subnet needs at least **3 x ceil(N / 2)** free blocks: 3 for the default 2, 6 for 4, 9 for 6. With fewer, keep the cap lower (or move the nodes to their own subnets, a separate change); record the counts on #188.
 
 ### Load-test windows
 
-Raise the cap for the window and lower it after: `terraform apply -var node_max_size=4`, run the tiers, then a plain `terraform apply` (back to 2). Terraform leaves the desired size to the autoscaler, so a max size below the current node count is refused by EKS (desired above max) or, if it goes through, removes nodes without a drain. So delete the load first, wait until `kubectl get nodes` shows one node again (about 20 minutes), then lower the cap.
+Raise the cap for the window and lower it after: check the free `/28` blocks first (Apply, step 14), then `terraform apply -var node_max_size=4`, run the tiers, then a plain `terraform apply` (back to 2). Terraform leaves the desired size to the autoscaler, so a max size below the current node count is refused by EKS (desired above max) or, if it goes through, removes nodes without a drain. So delete the load first, wait until `kubectl get nodes` shows one node again (about 20 minutes), then lower the cap.
 
 ### Roll back
 
@@ -187,7 +206,7 @@ Raise the cap for the window and lower it after: `terraform apply -var node_max_
   1. Delete the autoscaler as above and bring the group to one node (the `update-nodegroup-config` command above; wait until `kubectl get nodes` shows one node).
   2. Turn prefix delegation off and roll the node, as in the bullet above, so that no node uses prefixes any more. After the revert Terraform no longer manages `aws-node`, which keeps the last settings the add-on gave it.
   3. `terraform -chdir=infra/environments/prod state show aws_eks_addon.vpc_cni | grep preserve` must print `preserve = true`. Terraform takes `preserve` from the state when it deletes the add-on; the first apply of #188 stores it. If it prints nothing or `false`, apply this branch's code once more before going on.
-  4. Revert the PR on `main` and `terraform plan`: it must show 6 to destroy (the 3 add-ons, the role, its policy, the Pod Identity association), the node group changed in place to max 1, 0 to add. Apply. EKS stops managing `vpc-cni` but leaves `aws-node` running as a self-managed DaemonSet, as before #188; `metrics-server` and the Pod Identity agent are deleted with their pods (`kubectl top` stops working).
+  4. Revert the PR on `main` and `terraform plan`: it must show 8 to destroy (the 2 subnet CIDR reservations, the 3 add-ons, the role, its policy, the Pod Identity association), the node group changed in place to max 1, 0 to add. Apply. EKS stops managing `vpc-cni` but leaves `aws-node` running as a self-managed DaemonSet, as before #188; `metrics-server` and the Pod Identity agent are deleted with their pods (`kubectl top` stops working).
   5. Check: `kubectl -n kube-system get ds aws-node` shows it ready on every node, and `aws eks list-addons --cluster-name collab-editor-prod` no longer lists `vpc-cni`.
 
 ### Troubleshooting
@@ -196,7 +215,7 @@ Raise the cap for the window and lower it after: `terraform apply -var node_max_
 |---|---|
 | Pods Pending, no node added | `kubectl -n kube-system logs deploy/cluster-autoscaler`: `AccessDenied` means the Pod Identity association or the ASG tags (step 7); "max size reached" means `node_max_size`; "pod didn't trigger scale-up" lists why (a pod larger than one node never fits) |
 | Extra node never removed | `kubectl -n kube-system get cm cluster-autoscaler-status -o yaml`; a pod with a PDB that allows no disruption, or with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, keeps its node |
-| New pods stuck in ContainerCreating with `failed to assign an IP address` | `kubectl -n kube-system logs ds/aws-node -c aws-node`: `InsufficientCidrBlocks` means no free /28 in the public /24 subnets; roll back prefix delegation or add a subnet CIDR reservation |
+| New pods stuck in ContainerCreating with `failed to assign an IP address` | `kubectl -n kube-system logs ds/aws-node -c aws-node`: `InsufficientCidrBlocks` means no free /28 in that public /24 subnet: count them (Apply, step 14), lower the cap or roll back prefix delegation |
 | `kubectl top` says Metrics API not available | `kubectl -n kube-system get pods -l app.kubernetes.io/name=metrics-server` and `aws eks describe-addon --cluster-name collab-editor-prod --addon-name metrics-server` |
 | The app restarted on its own after a deploy | Expected while it has one replica: the autoscaler moved it off a node it removed. #189 (2+ replicas and a PDB) ends this |
 

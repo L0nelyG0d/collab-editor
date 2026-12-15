@@ -119,6 +119,25 @@ run "vpc_cni_removal_keeps_aws_node" {
   }
 }
 
+# #254: each public /24 keeps its upper /25 free of single addresses, so
+# prefix delegation finds whole /28 blocks; created before the add-on.
+run "prefix_room_in_each_public_subnet" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_ec2_subnet_cidr_reservation.prefix) == length(aws_subnet.public) &&
+      alltrue([for r in aws_ec2_subnet_cidr_reservation.prefix : r.reservation_type == "prefix"])
+    )
+    error_message = "Each public subnet needs one subnet CIDR reservation of type prefix (#254)."
+  }
+
+  assert {
+    condition     = [for r in aws_ec2_subnet_cidr_reservation.prefix : r.cidr_block] == ["10.42.0.128/25", "10.42.1.128/25"]
+    error_message = "The reservations cover the upper /25 of 10.42.0.0/24 and 10.42.1.0/24 (#254)."
+  }
+}
+
 run "write_actions_reach_only_this_node_group" {
   command = plan
 

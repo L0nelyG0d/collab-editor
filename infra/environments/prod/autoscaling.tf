@@ -4,13 +4,15 @@
 #
 # - vpc-cni as a managed add-on with prefix delegation: more than 11 pods per
 #   t3.small (#127).
+# - A subnet CIDR reservation per public subnet keeps room for its /28
+#   prefixes (#254).
 # - metrics-server as an EKS add-on: CPU and memory for `kubectl top` and the
 #   HPA (#189).
 # - eks-pod-identity-agent: hands the Cluster Autoscaler its IAM role.
 # - The Cluster Autoscaler itself runs from deploy/k8s/cluster-autoscaler.yaml
 #   (owner step `kubectl apply`, _docs/deploy.md "Node autoscaling").
 #
-# EKS add-ons are free; their pods use node capacity. All three install from
+# EKS add-ons and the reservations are free; the add-ons' pods use node capacity. All three install from
 # the version EKS marks as default for the cluster's Kubernetes version.
 
 locals {
@@ -25,6 +27,24 @@ data "aws_eks_addon_version" "default" {
 
   addon_name         = each.key
   kubernetes_version = aws_eks_cluster.main.version
+}
+
+# Room for prefixes (#254). With prefix delegation each node takes whole,
+# aligned /28 blocks from its subnet. The public /24s also hold the ALB, the
+# EKS control-plane interfaces and every node's own address, and one single
+# address inside a /28 makes that block unusable for a prefix. A reservation of
+# type "prefix" over the upper /25 of each subnet keeps single addresses out of
+# it: 8 blocks (7 usable, AWS keeps the subnet's last address), enough for the
+# 2-3 prefixes per node (WARM_PREFIX_TARGET = 1) of up to 3 nodes per subnet.
+# Addresses already in it stay until released and are not handed out again;
+# the lower /25 (124 usable addresses) takes every single address. Free.
+resource "aws_ec2_subnet_cidr_reservation" "prefix" {
+  count = length(aws_subnet.public)
+
+  subnet_id        = aws_subnet.public[count.index].id
+  cidr_block       = cidrsubnet(aws_subnet.public[count.index].cidr_block, 1, 1)
+  reservation_type = "prefix"
+  description      = "VPC CNI prefix delegation (#188, #254)"
 }
 
 # Takes over the aws-node DaemonSet that EKS installed with the cluster
@@ -54,6 +74,8 @@ resource "aws_eks_addon" "vpc_cni" {
       WARM_PREFIX_TARGET = "1"
     }
   })
+
+  depends_on = [aws_ec2_subnet_cidr_reservation.prefix]
 }
 
 resource "aws_eks_addon" "pod_identity_agent" {
