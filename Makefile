@@ -22,7 +22,7 @@ PGTEST_PORT ?= 54330
 export PGTEST_PORT
 TEST_DATABASE_URL ?= postgres://test@localhost:$(PGTEST_PORT)/collab?sslmode=disable
 
-.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts test-chart test-deploy-guard test-pgbouncer e2e dev up down image
+.PHONY: setup testdb testdb-stop testdb-reset test test-backend test-frontend test-scripts test-chart test-deploy-guard test-deploy-eks test-pgbouncer e2e dev up down image
 
 setup:
 	cd backend && go mod download
@@ -54,6 +54,11 @@ test-scripts:
 # Renders the app chart with helm and checks it (HSTS #277, hosts and route check #250 #289).
 test-chart:
 	scripts/test-chart.sh
+
+# deploy-eks.sh with stub cloud tools: load-test limits kept out of collab-prod
+# by name and by value (#183, #224), no migrate Job logs in CI (#299).
+test-deploy-eks:
+	scripts/test-deploy-eks.sh
 
 test-deploy-guard:
 	scripts/test-deploy-guard.sh

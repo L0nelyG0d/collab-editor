@@ -44,9 +44,10 @@ limits:
 # Login and register limits (#183): RATE_LIMIT_WINDOW,
 # LOGIN_LIMIT_PER_USER_IP, LOGIN_LIMIT_PER_IP, LOGIN_LIMIT_PER_USER,
 # REGISTER_LIMIT_PER_IP. Counted in the database, so they hold for the whole
-# cluster whatever the replica count. These are the production values; raise
-# them only for a load test with values-loadtest.yaml, which deploy-eks.sh
-# and this chart refuse for collab-prod.
+# cluster whatever the replica count. These are the production values, and in
+# collab-prod the chart refuses any count above them or a window shorter than
+# 15m, however set (ceiling in templates/_helpers.tpl, #224). Raise them only
+# for a load test outside collab-prod with values-loadtest.yaml.
 rateLimits:
   window: 15m
   loginPerUserIP: 5
