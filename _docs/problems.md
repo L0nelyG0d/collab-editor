@@ -27,6 +27,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
 | P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | open | - |
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
+| P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
 
 ## Details
 
@@ -77,6 +78,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **In review (2026-12-15):** HSTS through a Traefik `headers` Middleware in the chart, branch `issue-277-hsts`; verify with `curl -sI https://collabeditor.com` after the deploy.
 - **Done (2026-12-15):** HSTS live (#277, `035353b`, run 49379980342): `max-age=31536000` on every path. CI runs the prod Terraform tests (#278, `74bb3f7`); `dns.auto.tfvars` is now tracked. A stale waiting deploy run can no longer roll prod back (#281, `83c4808`). The owner created a certificate for `collabeditor.com` + `*.collabeditor.com` in the console and set it on the HTTPS listener; Terraform still holds the old one until #289 imports it, so do not apply before #289. SSL Labs: **A+** on both ALB addresses, TLS 1.2/1.3 only (`docs/infra/tls-proof.png`, `docs/infra/tls-proof-endpoints.png`).
 - **In review (2026-12-15):** #289 and the route side of #250 on `issue-289-subdomains`: Terraform has the wildcard SAN, one deduplicated validation record and alias records for `api.`, `dev.`, `obs.`; the chart serves `collabeditor.com` + `api.` from prod (plus a host-less `/healthz` for the ALB health check), `dev.` from `collab-dev`, a 302 from `obs.` to the RED dashboard, HSTS `includeSubDomains`, and refuses production's hosts, the ALB name and wildcards outside `collab-prod`. The certificate import and the targeted apply are owner steps (`_docs/deploy.md`, "Import the wildcard certificate"); until the import, a plan would replace the certificate.
+- **In review (2026-12-15):** #284 on `issue-284-hsts-order`: the app Ingress lists the HSTS middleware before the rate limit, so Traefik's own 429 carries `Strict-Transport-Security` (checked with Traefik v3.6 in Docker); `make test-chart` check 9 keeps HSTS first on every Ingress.
 - **Left:** QA and review; the owner's import, plan approval and apply; after the deploy, `curl` checks of the four hosts; a live login and `wss://` check with a real account.
 
 ### P-04 No browser tests on `main`

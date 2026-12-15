@@ -11,6 +11,8 @@
 # when the test window ends. The edge limit of Traefik is separate (#187).
 loadTest: true
 
+# In collab-prod the chart also refuses these by value, with or without
+# loadTest (#224).
 rateLimits:
   window: 15m
   loginPerUserIP: 1000

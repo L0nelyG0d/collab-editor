@@ -102,8 +102,10 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.3
-      - name: Test the app chart (HSTS #277, hosts and route check #250 #289)
+      - name: Test the app chart (HSTS #277, hosts and route check #250 #289, prod login limits #224, helm lint)
         run: scripts/test-chart.sh
+      - name: Test deploy-eks.sh with stub cloud tools (load-test limits kept out of prod #183 #224, no Job logs #299)
+        run: scripts/test-deploy-eks.sh
       - name: Test the Deploy image push (same-commit race on the immutable tag, #290)
         run: scripts/test-ecr-push.sh
       - name: Test the prod deploy guard (stale runs, #281)

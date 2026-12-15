@@ -181,20 +181,33 @@ resource "aws_eks_node_group" "main" {
   capacity_type   = "ON_DEMAND"
   disk_size       = 20
 
+  # Bounds for the Cluster Autoscaler (autoscaling.tf, #188). These change in
+  # place (UpdateNodegroupConfig): no node is replaced. The managed node group
+  # tags its Auto Scaling group with k8s.io/cluster-autoscaler/enabled and
+  # k8s.io/cluster-autoscaler/<cluster>, which the autoscaler discovers.
   scaling_config {
-    desired_size = 1
-    min_size     = 1
-    max_size     = 1
+    desired_size = var.node_desired_size
+    min_size     = var.node_min_size
+    max_size     = var.node_max_size
   }
 
   update_config {
     max_unavailable = 1
   }
 
+  # The autoscaler owns the node count after creation; without this every
+  # apply would reset a scaled-out group to node_desired_size.
+  lifecycle {
+    ignore_changes = [scaling_config[0].desired_size]
+  }
+
+  # The managed VPC CNI (prefix delegation) comes first, so that nodes of a
+  # newly created group get the higher max pods from the start.
   depends_on = [
     aws_iam_role_policy_attachment.node_worker,
     aws_iam_role_policy_attachment.node_ecr,
     aws_iam_role_policy_attachment.node_cni,
+    aws_eks_addon.vpc_cni,
   ]
 }
 
