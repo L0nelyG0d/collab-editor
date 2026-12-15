@@ -7,8 +7,9 @@
 #   make e2e     run the browser flows (Playwright) against the throwaway database
 #   make testdb-stop / testdb-reset  stop or wipe the local cluster
 #   make test-scripts  test the scripts above (uses its own cluster on port 54339)
-#   make test-pgbouncer  backend tests through PgBouncer in transaction mode
-#                      (Docker, Helm; scripts/pgbouncer-test.sh, #186)
+#   make test-pgbouncer  backend tests through PgBouncer in transaction mode and
+#                      a replica stop under load (Docker, Helm;
+#                      scripts/pgbouncer-test.sh, #186, #234)
 #   make up / down     run the app image and PostgreSQL with docker compose
 #                      (.env with random secrets is created on first use)
 #   make image   build the container image collab-editor:local

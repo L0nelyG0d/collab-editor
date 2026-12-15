@@ -65,6 +65,13 @@ loadTest: false
 # only in the Secret.
 pgbouncer:
   enabled: false
+  # DB_MAX_CONN_LIFETIME on the PgBouncer route, in place of
+  # db.maxConnLifetime: a stopping PgBouncer pod keeps serving the app's
+  # connections until they close, for at most drainSeconds (45) of
+  # deploy/helm/pgbouncer/values.yaml, so each connection must close sooner
+  # (with its tenth of jitter) and the pool dials the other replica (#234).
+  # Reconnecting to PgBouncer is cheap; RDS sees no new connections.
+  maxConnLifetime: 30s
 
 # Pre-install/pre-upgrade hook Job that runs `server migrate` on the direct
 # RDS URL before any pod is replaced (#295). Switch off only for a local
@@ -81,7 +88,8 @@ migrate:
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,
 # DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME. Size maxConns so that
 # replicas x maxConns stays below RDS max_connections (or the PgBouncer pool).
-# These win over pool_* parameters in DATABASE_URL.
+# These win over pool_* parameters in DATABASE_URL. On the PgBouncer route
+# pgbouncer.maxConnLifetime replaces maxConnLifetime.
 db:
   maxConns: 10
   minConns: 1
