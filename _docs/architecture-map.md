@@ -10,7 +10,7 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 |---|---|---|
 | `main.go` | Environment config, start, hourly purge (`purgeOnce` in `documents.go`: one pod per hour via `pg_try_advisory_xact_lock` and `job_runs`), graceful shutdown, `healthcheck` subcommand | `server.go`, `store.go` |
 | `server.go` | `Server`, **all routes** (`Handler`), CSRF guard (`guardWrites`, `sameOrigin`), JSON helpers, `/healthz` | every handler file |
-| `auth.go` | Register, log in, log out, JWT cookie, `requireAuth` | `ratelimit.go`, `store.go` |
+| `auth.go` | Register, log in, log out, JWT cookie (`__Host-session` when `COOKIE_SECURE`, else `session`, #294), `requireAuth` | `ratelimit.go`, `store.go` |
 | `ratelimit.go` | Login and register limits in the `rate_limits` table (database-clock windows, bounded key buckets, atomic admission and 503 when the database is down), limit variables, `clientIP`, known-device cookie | `db/schema.sql` |
 | `documents.go` | Document CRUD, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `doclist.go` | `GET /api/documents`: paged list (keyset, signed `cursor`, `limit`), `UNION ALL` of owned documents and memberships so both indexes are used; memberships are looked up by primary key so the plan never scans `documents` (#179, #207) | `documents.go` (`docColumns`, `roleSQL`, `likeEscaper`); `limits.go` bounds memberships per user |
