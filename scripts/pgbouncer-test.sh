@@ -2,7 +2,7 @@
 # Tests for the PgBouncer setup (#186): `make test-pgbouncer`, and CI
 # (.github/workflows/pgbouncer.yml).
 #
-#   scripts/pgbouncer-test.sh [secret|deploy|chart|policy|backend|all]   (default all)
+#   scripts/pgbouncer-test.sh [secret|deploy|chart|policy|backend|stop|all]   (default all)
 #   scripts/pgbouncer-test.sh image    prints the pinned image reference
 #
 #   secret   scripts/runtime-secret.sh: DATABASE_URL through PgBouncer,
@@ -12,7 +12,9 @@
 #            runtime Secret goes back to the direct URL and the app restarts.
 #   chart    deploy/helm/pgbouncer: off by default, pool sizes per
 #            environment, image pinned by digest, no secret in any rendered
-#            file. Needs helm 3.8+ (or HELM="docker run ... alpine/helm").
+#            file, drain timing (grace period, app connection lifetime,
+#            minReadySeconds). Needs helm 3.8+ (or HELM="docker run ...
+#            alpine/helm").
 #   policy   .github/quality/pgbouncer-trivy.rego, the Trivy ignore policy of
 #            the image scan: its tests in pgbouncer-trivy_test.rego, run with
 #            the pinned OPA image (docker; OPA="opa" uses a local one).
@@ -24,12 +26,19 @@
 #            search_path given at connect), checks that the
 #            traffic went through PgBouncer and that LISTEN on the direct URL
 #            receives a NOTIFY sent through PgBouncer.
+#   stop     a PgBouncer replica that stops fails no app query (#234): two
+#            replicas of the pinned image, the app's pool (its pooled URL
+#            from runtime-secret.sh, the DB_* variables of the app chart on
+#            the PgBouncer route) under load on the first one, and the
+#            chart's preStop command run in it (TestPgBouncerStopFailsNoQuery).
+#            Needs helm, like chart.
 #
-# backend needs PGBOUNCER_TEST_UPSTREAM_URL: the direct URL of a throwaway
+# backend and stop need PGBOUNCER_TEST_UPSTREAM_URL: the direct URL of a throwaway
 # database with a password, postgres://user:password@127.0.0.1:port/db
 # (the password is needed even when the server trusts local connections:
 # PgBouncer checks it). PgBouncer listens on 127.0.0.1:PGBOUNCER_TEST_PORT
-# (default 6432). The URL and the password are never printed.
+# (default 6432); stop uses PGBOUNCER_TEST_STOP_PORT and the port after it
+# (default 6433, 6434). The URL and the password are never printed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,6 +49,12 @@ read -r -a HELM_CMD <<<"${HELM:-helm}"
 fail() {
 	echo "FAIL: $*" >&2
 	exit 1
+}
+
+number() { # name value
+	case "$2" in
+	'' | *[!0-9]*) fail "$1 must be a whole number" ;;
+	esac
 }
 
 image() {
@@ -245,6 +260,80 @@ test_chart() {
 		fail "an image without a digest was accepted"
 	fi
 	echo "ok - chart refuses an uneven pool split and an unpinned image"
+
+	# #234: the app closes its connections through PgBouncer before a
+	# stopping replica's drain ends, so the drain fails no query.
+	local lifetime drain secs
+	for env in prod dev; do
+		lifetime="$("${HELM_CMD[@]}" template collab "$ROOT/deploy/helm/collab-editor" --namespace "collab-$env" \
+			-f "$ROOT/deploy/helm/collab-editor/values-$env.yaml" \
+			--set image.repository=example/collab --set image.tag=test --set pgbouncer.enabled=true |
+			rendered_env Deployment DB_MAX_CONN_LIFETIME)"
+		case "$lifetime" in
+		*[0-9]s) secs="${lifetime%s}" ;;
+		*[0-9]m) secs=$((${lifetime%m} * 60)) ;;
+		*) fail "$env: DB_MAX_CONN_LIFETIME on the PgBouncer route is '$lifetime', want whole seconds or minutes" ;;
+		esac
+		number "DB_MAX_CONN_LIFETIME" "$secs"
+		drain="$("${HELM_CMD[@]}" template pgbouncer "$CHART" -f "$CHART/values-$env.yaml" --set enabled=true |
+			sed -n 's/.*kill -TERM 1; .*-lt \([0-9]*\) \].*kill -INT 1.*/\1/p')"
+		[ -n "$drain" ] || fail "$env: the preStop hook does not drain with SIGTERM, then SIGINT"
+		# Lifetime + its tenth of jitter + 5 s for the last transaction.
+		[ $((secs + secs / 10 + 5)) -le "$drain" ] ||
+			fail "$env: the app's connection lifetime on the PgBouncer route ($lifetime) does not end within the drain (${drain}s)"
+	done
+	echo "ok - the app's connections through PgBouncer close within a stopping replica's drain (#234)"
+	if "${HELM_CMD[@]}" template pgbouncer "$CHART" --set enabled=true --set terminationGracePeriodSeconds=30 >/dev/null 2>&1; then
+		fail "a grace period shorter than drainSeconds + 15 was accepted"
+	fi
+	echo "ok - chart refuses a grace period that cuts the drain short"
+
+	# #234, PR #303 M1: a rollout stops the next old pod only once the
+	# previous one has drained. The Deployment controller does not count a
+	# terminating pod, so without minReadySeconds >= drainSeconds + 5 the
+	# second old pod is stopped as soon as the first replacement is Ready, and
+	# RDS sees two draining pools on top of the new ones.
+	local minready
+	for env in prod dev; do
+		out="$("${HELM_CMD[@]}" template pgbouncer "$CHART" -f "$CHART/values-$env.yaml" --set enabled=true)"
+		drain="$(sed -n 's/.*kill -TERM 1; .*-lt \([0-9]*\) \].*kill -INT 1.*/\1/p' <<<"$out")"
+		minready="$(sed -n 's/^  minReadySeconds: \([0-9]*\)$/\1/p' <<<"$out")"
+		[ -n "$minready" ] || fail "$env: the Deployment sets no minReadySeconds, so a rollout drains two pods at once"
+		[ "$minready" -ge $((drain + 5)) ] ||
+			fail "$env: minReadySeconds ($minready) is below drainSeconds + 5 ($((drain + 5)))"
+	done
+	if "${HELM_CMD[@]}" template pgbouncer "$CHART" --set enabled=true --set rollout.minReadySeconds=49 >/dev/null 2>&1; then
+		fail "a minReadySeconds below drainSeconds + 5 was accepted"
+	fi
+	if ! "${HELM_CMD[@]}" template pgbouncer "$CHART" --set enabled=true --set rollout.minReadySeconds=50 >/dev/null 2>&1; then
+		fail "minReadySeconds = drainSeconds + 5 was refused"
+	fi
+	echo "ok - a rollout stops the next PgBouncer pod only after the previous one has drained (minReadySeconds)"
+}
+
+# Containers started by the backend and stop tests, removed on exit.
+CONTAINERS=()
+cleanup() {
+	[ "${#CONTAINERS[@]}" -eq 0 ] || docker rm -f "${CONTAINERS[@]}" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# Starts the pinned image with the chart's files/start.sh in transaction mode
+# on 127.0.0.1:<port> in front of <upstream> and waits until <url> answers.
+start_pgbouncer() { # name port upstream url
+	CONTAINERS+=("$1")
+	docker run -d --name "$1" --network host --read-only \
+		--tmpfs /run/pgbouncer:uid=70,gid=70,mode=0700 \
+		-v "$CHART/files/start.sh:/opt/pgbouncer/start.sh:ro" \
+		-e PGBOUNCER_UPSTREAM_URL="$3" -e PGBOUNCER_PORT="$2" \
+		-e PGBOUNCER_POOL_SIZE=20 -e PGBOUNCER_SERVER_TLS_SSLMODE=disable \
+		--entrypoint /bin/sh "$(image)" /opt/pgbouncer/start.sh >/dev/null
+	local i
+	for i in $(seq 1 30); do
+		psql "$4" -XAtqc 'SELECT 1' >/dev/null 2>&1 && return 0
+		[ "$i" -lt 30 ] || { docker logs "$1" 2>&1 | tail -20 >&2; fail "PgBouncer did not start"; }
+		sleep 1
+	done
 }
 
 test_backend() {
@@ -261,20 +350,7 @@ test_backend() {
 	local app_url="$pooled&default_query_exec_mode=cache_describe"
 	command -v psql >/dev/null || fail "psql is needed"
 
-	docker run -d --name "$name" --network host --read-only \
-		--tmpfs /run/pgbouncer:uid=70,gid=70,mode=0700 \
-		-v "$CHART/files/start.sh:/opt/pgbouncer/start.sh:ro" \
-		-e PGBOUNCER_UPSTREAM_URL="$upstream" -e PGBOUNCER_PORT="$port" \
-		-e PGBOUNCER_POOL_SIZE=20 -e PGBOUNCER_SERVER_TLS_SSLMODE=disable \
-		--entrypoint /bin/sh "$(image)" /opt/pgbouncer/start.sh >/dev/null
-	# shellcheck disable=SC2064 # expand now: name is fixed
-	trap "docker rm -f $name >/dev/null 2>&1 || true" EXIT
-	local i
-	for i in $(seq 1 30); do
-		psql "$pooled" -XAtqc 'SELECT 1' >/dev/null 2>&1 && break
-		[ "$i" -lt 30 ] || { docker logs "$name" 2>&1 | tail -20 >&2; fail "PgBouncer did not start"; }
-		sleep 1
-	done
+	start_pgbouncer "$name" "$port" "$upstream" "$pooled"
 	local admin="${pooled%/*}/pgbouncer?sslmode=disable"
 	[ "$(psql "$admin" -XAtq -F' ' -c 'SHOW CONFIG' | awk '$1 == "pool_mode" {print $2}')" = transaction ] ||
 		fail "PgBouncer is not in transaction mode"
@@ -309,6 +385,66 @@ test_backend() {
 	echo "ok - PgBouncer's log holds no password"
 }
 
+# The value of env variable $2 in the first $1 object of a rendered manifest.
+rendered_env() { # kind name
+	awk -v kind="$1" -v name="$2" '
+		/^kind: / { in_kind = ($2 == kind) && !done }
+		in_kind && $0 ~ "- name: " name "$" { getline; sub(/^ *value: */, ""); gsub(/"/, ""); print; done = 1; exit }'
+}
+
+test_stop() {
+	local upstream="${PGBOUNCER_TEST_UPSTREAM_URL:?PGBOUNCER_TEST_UPSTREAM_URL is required for the stop test}"
+	local port1="${PGBOUNCER_TEST_STOP_PORT:-6433}"
+	local port2=$((port1 + 1))
+	local name="pgbouncer-stop-$$"
+	command -v psql >/dev/null || fail "psql is needed"
+
+	# The app's pooled DATABASE_URL as scripts/runtime-secret.sh builds it,
+	# with the Service replaced by the two replicas: pgx dials the first host
+	# that accepts, as the Service sends new connections to ready pods only.
+	local app_url service
+	app_url="$(jq -n --arg u "$upstream" '{DATABASE_URL: $u}' |
+		"$ROOT/scripts/runtime-secret.sh" collab-prod pgbouncer | jq -r .stringData.DATABASE_URL)"
+	service='@pgbouncer.collab-prod.svc.cluster.local:6432/'
+	[[ "$app_url" == *"$service"* ]] || fail "runtime-secret.sh: unexpected pooled URL"
+	app_url="${app_url/"$service"/@127.0.0.1:$port1,127.0.0.1:$port2/}"
+	local psql_url="${app_url%%\?*}?sslmode=disable"
+
+	# The pool settings of the app on the PgBouncer route (prod values).
+	local app_manifest var value
+	local -a db_env=()
+	app_manifest="$("${HELM_CMD[@]}" template collab "$ROOT/deploy/helm/collab-editor" --namespace collab-prod \
+		-f "$ROOT/deploy/helm/collab-editor/values-prod.yaml" \
+		--set image.repository=example/collab --set image.tag=test --set pgbouncer.enabled=true)"
+	for var in DB_MAX_CONNS DB_MIN_CONNS DB_MAX_CONN_LIFETIME DB_MAX_CONN_IDLE_TIME; do
+		value="$(rendered_env Deployment "$var" <<<"$app_manifest")"
+		[ -n "$value" ] || fail "the app chart sets no $var"
+		db_env+=("$var=$value")
+	done
+
+	# The chart's preStop command (prod values), run in the first replica as
+	# the kubelet runs it in the container.
+	local prestop tmp
+	prestop="$("${HELM_CMD[@]}" template pgbouncer "$CHART" --namespace collab-prod -f "$CHART/values-prod.yaml" --set enabled=true |
+		awk '/preStop:/ { p = 1 } p && /command:/ { sub(/^ *command: */, ""); print; exit }' | jq -r '.[2]')"
+	[ -n "$prestop" ] && [ "$prestop" != null ] || fail "no preStop command in the rendered chart"
+	tmp="$(mktemp -d)"
+	printf '#!/usr/bin/env bash\nexec docker exec %q /bin/sh -c %q\n' "$name-1" "$prestop" >"$tmp/stop"
+	chmod +x "$tmp/stop"
+
+	start_pgbouncer "$name-1" "$port1" "$upstream" "${psql_url/127.0.0.1:$port1,127.0.0.1:$port2/127.0.0.1:$port1}"
+	start_pgbouncer "$name-2" "$port2" "$upstream" "${psql_url/127.0.0.1:$port1,127.0.0.1:$port2/127.0.0.1:$port2}"
+	echo "ok - two PgBouncer replicas up; app pool: ${db_env[*]}"
+
+	local status=0
+	(cd "$ROOT/backend" && env "${db_env[@]}" PGBOUNCER_TEST_STOP_URL="$app_url" PGBOUNCER_TEST_STOP="$tmp/stop" \
+		go test -count=1 -v -run '^TestPgBouncerStopFailsNoQuery$' .) || status=$?
+	rm -rf "$tmp"
+	[ "$status" = 0 ] || fail "app queries failed while a PgBouncer replica stopped (#234)"
+	[ "$(docker inspect -f '{{.State.Running}}' "$name-1")" = false ] || fail "the first replica still runs after its preStop"
+	echo "ok - a PgBouncer replica that stops fails no app query"
+}
+
 case "$what" in
 image) image ;;
 secret) test_secret ;;
@@ -316,12 +452,14 @@ deploy) test_deploy ;;
 chart) test_chart ;;
 policy) test_policy ;;
 backend) test_backend ;;
+stop) test_stop ;;
 all)
 	test_secret
 	test_deploy
 	test_chart
 	test_policy
 	test_backend
+	test_stop
 	;;
-*) fail "usage: $0 [secret|deploy|chart|policy|backend|all|image]" ;;
+*) fail "usage: $0 [secret|deploy|chart|policy|backend|stop|all|image]" ;;
 esac

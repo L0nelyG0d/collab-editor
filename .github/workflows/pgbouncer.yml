@@ -67,6 +67,8 @@ jobs:
           echo "PGBOUNCER_TEST_UPSTREAM_URL=postgres://test:$password@127.0.0.1:5432/collab?sslmode=disable" >>"$GITHUB_ENV"
       - name: Backend suite through PgBouncer (transaction mode)
         run: scripts/pgbouncer-test.sh backend
+      - name: A PgBouncer replica that stops fails no app query (#234)
+        run: scripts/pgbouncer-test.sh stop
       - name: Trivy scan of the pinned image
         run: |
           image="$(scripts/pgbouncer-test.sh image)"
