@@ -10,10 +10,12 @@ on:
     branches: [main]
     paths:
       - infra/**
+      - _docs/deploy.md
       - .github/workflows/oncall.yml
   pull_request:
     paths:
       - infra/**
+      - _docs/deploy.md
       - .github/workflows/oncall.yml
 
 permissions:
