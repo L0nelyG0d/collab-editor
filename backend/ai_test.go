@@ -126,6 +126,44 @@ func TestGeminiDoesNotRetryClientErrors(t *testing.T) {
 	}
 }
 
+func TestGeminiDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+	target, targetServer := newFakeGemini(t, okReply("redirected"))
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetServer.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(source.Close)
+
+	_, err := testGemini(source, newFakeClock()).Generate(context.Background(), "dummy prompt")
+	if got := target.calls.Load(); got != 0 {
+		t.Fatalf("redirect target received %d requests, want 0", got)
+	}
+	var status *aiStatusError
+	if !errors.As(err, &status) || status.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("Generate error = %v, want status 307", err)
+	}
+}
+
+func TestGeminiDoesNotRetryRefusedResponseWithTruncatedBody(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(ts.Close)
+
+	_, err := testGemini(ts, newFakeClock()).Generate(context.Background(), "dummy prompt")
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("HTTP 400 received %d requests, want 1", got)
+	}
+	if !isRequestRefused(err) {
+		t.Fatalf("Generate error = %v, want status 400", err)
+	}
+}
+
 func TestGeminiTimeout(t *testing.T) {
 	t.Parallel()
 	f, ts := newFakeGemini(t, fakeReply{status: http.StatusOK, body: "{}", delay: 5 * time.Second})
@@ -222,6 +260,36 @@ func TestBreakerAllowsOneTrial(t *testing.T) {
 	b.record(outcomeNeutral)
 	if !b.allow() {
 		t.Fatal("a neutral trial must free the half-open slot")
+	}
+}
+
+func TestBreakerIgnoresStaleCompletions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		result outcome
+	}{
+		{"success", outcomeSuccess},
+		{"failure", outcomeFailure},
+		{"neutral", outcomeNeutral},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newFakeClock()
+			b := newBreaker(clock.Now, 1, time.Minute)
+			if !b.allow() || !b.allow() {
+				t.Fatal("closed breaker did not admit both requests")
+			}
+			b.record(outcomeFailure)
+			clock.Advance(time.Minute)
+			if !b.allow() {
+				t.Fatal("half-open breaker refused the probe")
+			}
+			b.record(tc.result)
+			clock.Advance(time.Minute)
+			if b.allow() {
+				t.Fatal("a stale completion released the probe slot")
+			}
+		})
 	}
 }
 
