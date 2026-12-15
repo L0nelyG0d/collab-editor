@@ -61,6 +61,14 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    # Two runs of one commit (a manual run and a workflow_run, or a re-run)
+    # must not build at the same time: both would find no tag, build, and the
+    # second push of the immutable tag would fail (#290). The group is per
+    # commit, so other commits never wait here (#281). The later run then
+    # finds the tag and skips the build; ecr-push.sh covers any race left.
+    concurrency:
+      group: deploy-build-${{ github.event.workflow_run.head_sha || github.sha }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -123,7 +131,7 @@ jobs:
             "${{ steps.ecr.outputs.image }}"
       - name: Push image
         if: steps.exists.outputs.found == 'false'
-        run: docker push "${{ steps.ecr.outputs.image }}"
+        run: scripts/ecr-push.sh "${{ steps.ecr.outputs.image }}"
 
   deploy-dev:
     needs: build

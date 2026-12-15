@@ -104,6 +104,8 @@ jobs:
           version: v4.3.3
       - name: Test the app chart (HSTS #277, hosts and route check #250 #289)
         run: scripts/test-chart.sh
+      - name: Test the Deploy image push (same-commit race on the immutable tag, #290)
+        run: scripts/test-ecr-push.sh
       - name: Test the prod deploy guard (stale runs, #281)
         run: scripts/test-deploy-guard.sh
 

@@ -70,8 +70,11 @@ chmod +x "$stubs/docker" "$stubs/aws"
 
 step="$(yq -r '.jobs.build.steps[] | select(.name == "Push image") | .run' "$workflow")"
 [ -n "$step" ] && [ "$step" != null ] || fail "deploy.yml has no build step named \"Push image\""
+# shellcheck disable=SC2016 # the workflow's literal ${{ }} expressions
 step="${step//'${{ steps.ecr.outputs.image }}'/$image}"
+# shellcheck disable=SC2016
 step="${step//'${{ steps.meta.outputs.sha }}'/$sha}"
+# shellcheck disable=SC2016
 case "$step" in *'${{'*) fail "the push step uses an expression this test does not know: $step" ;; esac
 
 # run_step <push> <describe>: runs the step like Actions does (bash -e,
@@ -110,8 +113,9 @@ echo "ok 4 - a failed push fails when ECR cannot be read"
 
 group="$(yq -r '.jobs.build.concurrency.group' "$workflow")"
 cancel="$(yq -r '.jobs.build.concurrency."cancel-in-progress"' "$workflow")"
-grep -q 'github.event.workflow_run.head_sha' <<<"$group" && grep -q 'github.sha' <<<"$group" ||
+if ! grep -q 'github.event.workflow_run.head_sha' <<<"$group" || ! grep -q 'github.sha' <<<"$group"; then
 	fail "the build job is not serialised per commit (concurrency group: $group)"
+fi
 [ "$cancel" = false ] || fail "the build job's group may cancel a running build (cancel-in-progress: $cancel)"
 [ "$(yq -r '.concurrency' "$workflow")" = null ] || fail "a workflow-level concurrency group is back (#281)"
 echo "ok 5 - builds of one commit are serialised, other commits are not"
