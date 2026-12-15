@@ -113,9 +113,12 @@ echo "ok 4 - a failed push fails when ECR cannot be read"
 
 group="$(yq -r '.jobs.build.concurrency.group' "$workflow")"
 cancel="$(yq -r '.jobs.build.concurrency."cancel-in-progress"' "$workflow")"
-if ! grep -q 'github.event.workflow_run.head_sha' <<<"$group" || ! grep -q 'github.sha' <<<"$group"; then
-	fail "the build job is not serialised per commit (concurrency group: $group)"
-fi
+# The whole string, so a group widened by a fixed prefix or narrowed to one of
+# the two SHAs also fails.
+# shellcheck disable=SC2016 # the GitHub expression is meant literally
+want='deploy-build-${{ github.event.workflow_run.head_sha || github.sha }}'
+[ "$group" = "$want" ] || fail "the build job is not serialised per commit (concurrency group: $group, want: $want)"
+
 [ "$cancel" = false ] || fail "the build job's group may cancel a running build (cancel-in-progress: $cancel)"
 [ "$(yq -r '.concurrency' "$workflow")" = null ] || fail "a workflow-level concurrency group is back (#281)"
 echo "ok 5 - builds of one commit are serialised, other commits are not"

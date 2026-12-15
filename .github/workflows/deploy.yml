@@ -29,6 +29,10 @@ permissions:
 #   - no workflow-level group; deploy-dev and deploy-prod each serialise
 #     themselves with a job-level group and cancel-in-progress: false, so a
 #     rollout (helm upgrade) already running is never cancelled;
+#   - the build job has a per-commit group (deploy-build-<sha>,
+#     cancel-in-progress: false, #290): two runs of one commit build one at a
+#     time and the later one finds the tag and skips the push, while runs of
+#     other commits never wait on it;
 #   - the build job refuses a run whose SHA is not the head of main, so a
 #     re-run of an old commit stops before it builds, deploys to dev or
 #     cancels anything (deploy-dev's group could otherwise replace a newer
