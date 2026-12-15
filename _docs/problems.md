@@ -35,7 +35,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-21 A failed Secret apply prints the Secret
 - **Where:** the three `kubectl apply -f -` of the runtime Secret in `scripts/deploy-eks.sh`
 - **Cause:** only stdout was hidden. On a refused or dropped patch kubectl prints the whole patch on stderr, with the database password and the JWT secret. Found by QA of PR #311. The logs of all 98 finished Deploy runs were searched on 2026-12-15: no such output, so no rotation.
-- **Done:** one function, `apply_runtime_secret`, hides kubectl's stderr and prints the step and the server's one-word reason. `scripts/test-deploy-eks.sh` 5 covers the direct route, the PgBouncer route and the fallback.
+- **Done:** one function, `apply_runtime_secret`, hides kubectl's stderr and prints the step and a one-word reason (also for 401 and 422), and keeps kubectl's exit code. The collab-dev URL check hides jq's error, and the manual recipe in `deploy.md` hides kubectl's. `scripts/test-deploy-eks.sh` 5 covers the direct route, the PgBouncer route and both fallbacks.
 - **Left:** QA and review; a green Deploy run after the merge.
 
 ### P-17 No pre-deploy migration Job

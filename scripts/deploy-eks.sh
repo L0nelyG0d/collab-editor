@@ -100,8 +100,9 @@ fi
 if [[ "$namespace" == "collab-dev" ]]; then
   runtime_json="$(aws ssm get-parameter --region "$region" --name "$dev_parameter" \
     --with-decryption --query Parameter.Value --output text)"
-  # Never let dev run on the prod database. The message must not hold the URL.
-  jq -e '.DATABASE_URL | test("^postgres://collab_dev:[^@]+@[^/]+/collab_dev\\?")' <<<"$runtime_json" >/dev/null \
+  # Never let dev run on the prod database. The message must not hold the URL;
+  # jq's own error would quote the start of a value that is not a string.
+  jq -e '.DATABASE_URL | test("^postgres://collab_dev:[^@]+@[^/]+/collab_dev\\?")' <<<"$runtime_json" >/dev/null 2>&1 \
     || { echo "DATABASE_URL does not point to collab_dev; dev deploy stopped" >&2; exit 1; }
 else
   secret_id="${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}"
@@ -124,19 +125,33 @@ echo "deploy: database route $route"
 # apply_runtime_secret <direct|pgbouncer>: the only place that applies the
 # Secret. When the API server refuses a patch, kubectl prints all of it, the
 # database password included, on stderr, and the Actions log is public (#315).
-# So its stderr is kept out of the output, and only the server's one-word
-# reason (Forbidden, InternalError, ...) is taken from it. runtime-secret.sh
-# names only keys; its own errors stay visible.
+# So its stderr is kept out of the output, and only a one-word reason is taken
+# from it: the server's (Forbidden, InternalError, ...), or a fixed word for
+# the 401 and 422 errors, which kubectl puts in sentences of its own. Returns
+# the exit code of the pipeline. runtime-secret.sh names only keys; its own
+# errors stay visible.
 apply_runtime_secret() {
-  local kubectl_stderr reason=""
-  if kubectl_stderr="$(scripts/runtime-secret.sh "$namespace" "$1" <<<"$runtime_json" | kubectl apply -f - 2>&1 >/dev/null)"; then
-    return 0
-  fi
-  if [[ "$kubectl_stderr" =~ ^Error\ from\ server\ \(([A-Za-z]{1,40})\): ]]; then
-    reason=": ${BASH_REMATCH[1]}"
+  local kubectl_stderr line status=0 reason=""
+  kubectl_stderr="$(scripts/runtime-secret.sh "$namespace" "$1" <<<"$runtime_json" | kubectl apply -f - 2>&1 >/dev/null)" || status=$?
+  [[ "$status" != 0 ]] || return 0
+  if [[ "$status" == 127 ]]; then
+    reason=": kubectl not found"
+  else
+    # By line: warnings may come before the error.
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^Error\ from\ server\ \(([A-Za-z]{1,40})\): ]]; then
+        reason=": ${BASH_REMATCH[1]}"
+      elif [[ "$line" == *"You must be logged in to the server"* \
+        || "$line" == *"the server has asked for the client to provide credentials"* ]]; then
+        reason=": Unauthorized"
+      elif [[ "$line" == "The request is invalid"* || "$line" =~ ^The\ Secret\ .*\ is\ invalid ]]; then
+        reason=": Invalid"
+      fi
+      [[ -z "$reason" ]] || break
+    done <<<"$kubectl_stderr"
   fi
   echo "deploy: could not apply the runtime Secret ($1 route)$reason; kubectl's message is not shown because it can hold the secret values" >&2
-  return 1
+  return "$status"
 }
 
 # The direct URL in both keys first: PgBouncer reads its upstream from
