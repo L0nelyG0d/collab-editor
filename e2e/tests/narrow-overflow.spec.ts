@@ -14,9 +14,14 @@ const TITLE = 'Narrow header'
 const OFFLINE_STATUS = 'Offline, changes not saved yet'
 
 const uniqueName = (role: string) => `e2e-${role}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+/**
+ * The longest username (32 characters, the backend's limit) with no hyphen to break
+ * at and wide letters, so a shared document's "Owner: …" line is as wide as it gets.
+ */
+const longUniqueName = () => `${'w'.repeat(20)}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.slice(0, 32)
 
-async function newUser(browser: Browser, role: string, { fakeClock = false } = {}) {
-  const username = uniqueName(role)
+async function newUser(browser: Browser, role: string, { fakeClock = false, longName = false } = {}) {
+  const username = longName ? longUniqueName() : uniqueName(role)
   const context = await browser.newContext({ viewport: { width: 414, height: 800 } })
   // Runs at the real pace until paused; must be installed before the app loads.
   if (fakeClock) await context.clock.install()
@@ -54,7 +59,8 @@ async function expectInside(locator: Locator, name: string, width: number) {
 
 // Four accounts: register is limited to 10 per address and window, and the other specs use four.
 test('the editor and the dashboard do not scroll sideways at 320 to 414 px', async ({ browser }) => {
-  const owner = await newUser(browser, 'narrow-owner', { fakeClock: true })
+  // The owner's long name shows as "Owner: …" on the guests' dashboards.
+  const owner = await newUser(browser, 'narrow-owner', { fakeClock: true, longName: true })
   const guests = [await newUser(browser, 'narrow-b'), await newUser(browser, 'narrow-c'), await newUser(browser, 'narrow-d')]
 
   try {
@@ -128,6 +134,17 @@ test('the editor and the dashboard do not scroll sideways at 320 to 414 px', asy
       await newDocument.click()
       await expect(page.getByRole('form', { name: 'New document' })).toBeVisible()
       await expectNoSidewaysScroll(page, 'the dashboard with the new document form', 320)
+    })
+
+    await test.step('a guest\'s dashboard at 320 px: "Owner: …" with a 32-character name', async () => {
+      const { page } = guests[0]
+      await page.setViewportSize({ width: 320, height: 800 })
+      await page.goto('/')
+      await expect(page.getByRole('heading', { name: 'Documents' })).toBeVisible()
+      const ownerCell = page.locator('.doc-row__meta[data-label="Owner"]', { hasText: owner.username })
+      await expect(ownerCell).toBeVisible()
+      await expectNoSidewaysScroll(page, 'a guest\'s dashboard', 320)
+      await expectInside(ownerCell, 'the "Owner" line', 320)
     })
   } finally {
     for (const user of [owner, ...guests]) await user.context.close()
