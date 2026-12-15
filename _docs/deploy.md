@@ -306,14 +306,14 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 
 - **Automatically, when the switch-on fails:** if the app's rollout fails after `DATABASE_URL` was pointed at PgBouncer (for example PgBouncer listens but cannot log in to RDS: its probes only check the port, #232), `deploy-eks.sh` puts the direct URL back, restarts the app and fails the deploy. PgBouncer stays installed; fix it, then deploy again.
 - **With a deploy:** set `enabled: false` in `values-<env>.yaml` and deploy (merge, or re-run the Deploy workflow). `deploy-eks.sh` puts the direct URL back into `DATABASE_URL`, rolls the app, and then uninstalls the `pgbouncer` release.
-- **Right now, without a deploy** (PgBouncer is broken): copy the direct URL over the pooled one and restart the app. Nothing is printed:
+- **Right now, without a deploy** (PgBouncer is broken): copy the direct URL over the pooled one and restart the app. No value is printed: kubectl's error is hidden too, because it would quote the Secret (#315). Restart only after `applied`:
 
   ```sh
   kubectl -n $ns get secret collab-editor-runtime -o json \
     | jq '.data.DATABASE_URL = .data.DATABASE_LISTEN_URL
           | del(.metadata.annotations, .metadata.managedFields, .metadata.resourceVersion,
                 .metadata.uid, .metadata.creationTimestamp)' \
-    | kubectl apply -f - >/dev/null
+    | kubectl apply -f - >/dev/null 2>&1 && echo applied || echo 'NOT applied: do not restart the app'
   kubectl -n $ns rollout restart deployment/collab-editor
   kubectl -n $ns rollout status deployment/collab-editor
   ```
@@ -336,6 +336,7 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 | `DATABASE_URL does not point to collab_dev` | The SSM parameter `/collab-editor/dev/runtime` is wrong; it comes from Terraform. Dev was not deployed |
 | Dev only: `password authentication failed` | Run `scripts/setup-dev-db.sh` again; the password in SSM changed |
 | Pod runs but is not ready | `/healthz` pings the database: `kubectl -n collab-prod logs deploy/collab-editor`, then the RDS status. With PgBouncer on, also `kubectl -n collab-prod logs deploy/pgbouncer` and `SHOW POOLS` (section PgBouncer) |
+| `could not apply the runtime Secret (... route)` | The API server refused the Secret or the connection dropped; the reason follows when there is one. kubectl's own message is hidden on purpose: it quotes the whole Secret, and the Actions log is public (#315). `Forbidden`: ask as the CI role, with cluster-admin access: `kubectl auth can-i patch secrets -n collab-<env> --as=ci --as-group=collab-deployers-<env>`; if the answer is `no`, apply `deploy/k8s/deployer-rbac.yaml`. `Unauthorized`: the role has no valid EKS access entry (`aws eks list-access-entries --cluster-name collab-editor-prod`). No reason: usually the connection; re-run the deploy. Never re-run that apply by hand in a shared terminal |
 | `pgbouncer start: ...` in the PgBouncer log | `DATABASE_LISTEN_URL` is missing from the runtime Secret or malformed; the message names the part, never the value. Re-run the deploy |
 | PgBouncer log: `server login failed` | The database password changed: re-run the deploy, then `kubectl rollout restart deployment/pgbouncer` |
 | `no more connections allowed (max_client_conn)` or clients waiting | More app pods x `DB_MAX_CONNS` than `maxClientConn`, or a pool too small: `SHOW POOLS`, then `serverConnections` / `maxClientConn` in `deploy/helm/pgbouncer/values*.yaml` |

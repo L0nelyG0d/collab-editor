@@ -39,7 +39,8 @@
 # Actions (#299).
 #
 # No secret value is printed: Secrets Manager JSON goes through pipes and
-# shell variables into `kubectl apply`.
+# shell variables into `kubectl apply`, and what kubectl says when that apply
+# fails is never shown, because it quotes the Secret (#315).
 set -euo pipefail
 
 sha="${1:?usage: deploy-eks.sh <git-sha> [namespace] [values-file ...]}"
@@ -99,8 +100,9 @@ fi
 if [[ "$namespace" == "collab-dev" ]]; then
   runtime_json="$(aws ssm get-parameter --region "$region" --name "$dev_parameter" \
     --with-decryption --query Parameter.Value --output text)"
-  # Never let dev run on the prod database. The message must not hold the URL.
-  jq -e '.DATABASE_URL | test("^postgres://collab_dev:[^@]+@[^/]+/collab_dev\\?")' <<<"$runtime_json" >/dev/null \
+  # Never let dev run on the prod database. The message must not hold the URL;
+  # jq's own error would quote the start of a value that is not a string.
+  jq -e '.DATABASE_URL | test("^postgres://collab_dev:[^@]+@[^/]+/collab_dev\\?")' <<<"$runtime_json" >/dev/null 2>&1 \
     || { echo "DATABASE_URL does not point to collab_dev; dev deploy stopped" >&2; exit 1; }
 else
   secret_id="${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}"
@@ -120,10 +122,42 @@ if [[ -f "$pgbouncer_values" ]]; then
 fi
 echo "deploy: database route $route"
 
+# apply_runtime_secret <direct|pgbouncer>: the only place that applies the
+# Secret. When the API server refuses a patch, kubectl prints all of it, the
+# database password included, on stderr, and the Actions log is public (#315).
+# So its stderr is kept out of the output, and only a one-word reason is taken
+# from it: the server's (Forbidden, InternalError, ...), or a fixed word for
+# the 401 and 422 errors, which kubectl puts in sentences of its own. Returns
+# the exit code of the pipeline. runtime-secret.sh names only keys; its own
+# errors stay visible.
+apply_runtime_secret() {
+  local kubectl_stderr line status=0 reason=""
+  kubectl_stderr="$(scripts/runtime-secret.sh "$namespace" "$1" <<<"$runtime_json" | kubectl apply -f - 2>&1 >/dev/null)" || status=$?
+  [[ "$status" != 0 ]] || return 0
+  if [[ "$status" == 127 ]]; then
+    reason=": kubectl not found"
+  else
+    # By line: warnings may come before the error.
+    while IFS= read -r line; do
+      if [[ "$line" =~ ^Error\ from\ server\ \(([A-Za-z]{1,40})\): ]]; then
+        reason=": ${BASH_REMATCH[1]}"
+      elif [[ "$line" == *"You must be logged in to the server"* \
+        || "$line" == *"the server has asked for the client to provide credentials"* ]]; then
+        reason=": Unauthorized"
+      elif [[ "$line" == "The request is invalid"* || "$line" =~ ^The\ Secret\ .*\ is\ invalid ]]; then
+        reason=": Invalid"
+      fi
+      [[ -z "$reason" ]] || break
+    done <<<"$kubectl_stderr"
+  fi
+  echo "deploy: could not apply the runtime Secret ($1 route)$reason; kubectl's message is not shown because it can hold the secret values" >&2
+  return "$status"
+}
+
 # The direct URL in both keys first: PgBouncer reads its upstream from
 # DATABASE_LISTEN_URL, and an app pod that restarts before PgBouncer is ready
 # still reaches RDS.
-scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
+apply_runtime_secret direct
 echo "deploy: runtime secret applied"
 
 # From the moment the Secret may point at PgBouncer until the app runs on
@@ -133,9 +167,6 @@ echo "deploy: runtime secret applied"
 # that fails itself says so, since pods that start later would then use the
 # pooled route.
 pooled_pending=0
-direct_secret() {
-  scripts/runtime-secret.sh "$namespace" direct <<<"$runtime_json" | kubectl apply -f - >/dev/null
-}
 direct_secret_failed() {
   echo "deploy: could not put the runtime secret back on direct RDS: DATABASE_URL may still point at PgBouncer; follow _docs/deploy.md \"Roll back to direct RDS\"" >&2
 }
@@ -143,7 +174,7 @@ on_exit() {
   local status=$?
   if [[ "$pooled_pending" == 1 ]]; then
     pooled_pending=0
-    if direct_secret; then
+    if apply_runtime_secret direct; then
       echo "deploy: stopped (exit $status) before the app ran on PgBouncer; runtime secret back on direct RDS" >&2
     else
       direct_secret_failed
@@ -161,7 +192,7 @@ if [[ "$route" == "pgbouncer" ]]; then
     --rollback-on-failure --wait --timeout 5m
   kubectl -n "$namespace" rollout status deployment/pgbouncer --timeout 5m
   pooled_pending=1
-  scripts/runtime-secret.sh "$namespace" pgbouncer <<<"$runtime_json" | kubectl apply -f - >/dev/null
+  apply_runtime_secret pgbouncer
   echo "deploy: runtime secret points DATABASE_URL at PgBouncer"
 fi
 
@@ -193,7 +224,7 @@ if ! helm upgrade --install collab-editor deploy/helm/collab-editor \
   # starts later to PgBouncer: put the direct URL back and restart the app.
   if [[ "$route" == "pgbouncer" ]]; then
     pooled_pending=0
-    if ! direct_secret; then
+    if ! apply_runtime_secret direct; then
       direct_secret_failed
       exit 1
     fi
