@@ -368,6 +368,111 @@ func TestSyncJoinContinuesAfterCompaction(t *testing.T) {
 	}
 }
 
+// #239: rows are compacted past the joiner's last seq while it streams:
+// live updates 4 to 6 come during the join of a 3-row log, and the
+// document is compacted to seq 5. The joiner gets the newer snapshot, then
+// SYNC_DONE with the last seq of its join (3, below the snapshot's 5), then
+// the live updates queued behind its join, 4 and 5 included, though the
+// snapshot holds them. A client that keeps the highest seq it has seen and
+// ignores updates it already has (Yjs does) converges: it ends at the
+// document's last seq and has every row after the snapshot.
+func TestSyncJoinCompactedPastItsLastSeq(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	c, _ := env.registered()
+	id := c.createDoc("Compacted ahead")["id"].(string)
+	ctx := context.Background()
+	if _, err := env.srv.DB.Exec(ctx, `INSERT INTO doc_updates (doc_id, seq, data)
+		SELECT $1::uuid, s, convert_to($2, 'UTF8') FROM generate_series(1, 3) s`, id, strings.Repeat("r", 200<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET last_seq = 3 WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	held, hold := holdFirstState(env)
+	joiner, res, err := env.dial(c, id)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	<-held
+	// Another connection joins after it and writes seq 4 to 6, which the
+	// room queues behind the held join.
+	writer, _, last := env.join(c, id)
+	if last != 3 {
+		t.Fatalf("the writer's SYNC_DONE is %d, want 3", last)
+	}
+	for i := uint32(4); i <= 6; i++ {
+		if seq := writer.write(i, fmt.Sprint("u", i)); seq != uint64(i) {
+			t.Fatalf("update %d got seq %d", i, seq)
+		}
+	}
+	// A client compacts up to seq 5 while row 1 is being written.
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET snapshot = 'S5', snapshot_seq = 5 WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `DELETE FROM doc_updates WHERE doc_id = $1::uuid AND seq <= 5`, id); err != nil {
+		t.Fatal(err)
+	}
+	close(hold)
+
+	got, have, highest := readJoinThenUpdates(joiner, 3)
+	want := "STATE 1 204800 bytes, STATE 5 S5, SYNC_DONE 3, UPDATE 4 u4, UPDATE 5 u5, UPDATE 6 u6"
+	if got != want {
+		t.Fatalf("the joiner got\n  %s\nwant\n  %s", got, want)
+	}
+	if d := loadStored(t, id); highest != uint64(d.lastSeq) || !have[uint64(d.snapshotSeq)] || !have[6] {
+		t.Fatalf("the joiner ends at seq %d, want the document's last seq %d, with its snapshot (%d) and row 6",
+			highest, d.lastSeq, d.snapshotSeq)
+	}
+}
+
+// holdFirstState holds the first connection's writer at its STATE frame of
+// seq 1 (held is closed then) until hold is closed. Not sync.Once: the
+// other connections' writers must not wait there too.
+func holdFirstState(env *testEnv) (held, hold chan struct{}) {
+	held, hold = make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	env.srv.hub.onWrite = func(f []byte) {
+		if f[0] == msgState && binary.BigEndian.Uint64(f[1:9]) == 1 && first.CompareAndSwap(false, true) {
+			close(held)
+			<-hold
+		}
+	}
+	return held, hold
+}
+
+// readJoinThenUpdates reads w's opening state and the next n UPDATEs. got
+// lists them ("STATE 1 204800 bytes, SYNC_DONE 3, UPDATE 4 u4"), have
+// holds every seq seen and highest the highest.
+func readJoinThenUpdates(w *wsClient, n int) (got string, have map[uint64]bool, highest uint64) {
+	w.t.Helper()
+	var seen []string
+	have = map[uint64]bool{}
+	note := func(item string, seq uint64) {
+		seen = append(seen, item)
+		highest = max(highest, seq)
+		have[seq] = true
+	}
+	states, done := w.readSync()
+	for _, s := range states {
+		data := s.data
+		if len(data) > 2 {
+			data = fmt.Sprintf("%d bytes", len(data))
+		}
+		note(fmt.Sprintf("STATE %d %s", s.seq, data), s.seq)
+	}
+	note(fmt.Sprintf("SYNC_DONE %d", done), done)
+	for range n {
+		f := w.read()
+		if f[0] != msgUpdate {
+			w.t.Fatalf("after SYNC_DONE got frame type %d, want UPDATE", f[0])
+		}
+		seq := binary.BigEndian.Uint64(f[1:9])
+		note(fmt.Sprintf("UPDATE %d %s", seq, f[9:]), seq)
+	}
+	return strings.Join(seen, ", "), have, highest
+}
+
 // readAtRate reads conn at about rate bytes a second, in 4 KiB reads,
 // until SYNC_DONE (nil) or an error. frames counts the messages read whole.
 func readAtRate(conn *websocket.Conn, rate int, frames *atomic.Int32) error {
