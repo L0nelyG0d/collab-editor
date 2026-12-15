@@ -241,6 +241,11 @@
   .doc-row__meta {
     display: inline-block !important;
     margin-right: 14px;
+    /* "Owner: …" with a long, unbroken username (up to 32 characters) wraps
+       instead of widening the page at 320 px (#313). */
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .doc-row__meta::before {
     content: attr(data-label) ': ';
