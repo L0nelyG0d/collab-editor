@@ -12,7 +12,9 @@
 #            runtime Secret goes back to the direct URL and the app restarts.
 #   chart    deploy/helm/pgbouncer: off by default, pool sizes per
 #            environment, image pinned by digest, no secret in any rendered
-#            file. Needs helm 3.8+ (or HELM="docker run ... alpine/helm").
+#            file, drain timing (grace period, app connection lifetime,
+#            minReadySeconds). Needs helm 3.8+ (or HELM="docker run ...
+#            alpine/helm").
 #   policy   .github/quality/pgbouncer-trivy.rego, the Trivy ignore policy of
 #            the image scan: its tests in pgbouncer-trivy_test.rego, run with
 #            the pinned OPA image (docker; OPA="opa" uses a local one).
@@ -285,6 +287,28 @@ test_chart() {
 		fail "a grace period shorter than drainSeconds + 15 was accepted"
 	fi
 	echo "ok - chart refuses a grace period that cuts the drain short"
+
+	# #234, PR #303 M1: a rollout stops the next old pod only once the
+	# previous one has drained. The Deployment controller does not count a
+	# terminating pod, so without minReadySeconds >= drainSeconds + 5 the
+	# second old pod is stopped as soon as the first replacement is Ready, and
+	# RDS sees two draining pools on top of the new ones.
+	local minready
+	for env in prod dev; do
+		out="$("${HELM_CMD[@]}" template pgbouncer "$CHART" -f "$CHART/values-$env.yaml" --set enabled=true)"
+		drain="$(sed -n 's/.*kill -TERM 1; .*-lt \([0-9]*\) \].*kill -INT 1.*/\1/p' <<<"$out")"
+		minready="$(sed -n 's/^  minReadySeconds: \([0-9]*\)$/\1/p' <<<"$out")"
+		[ -n "$minready" ] || fail "$env: the Deployment sets no minReadySeconds, so a rollout drains two pods at once"
+		[ "$minready" -ge $((drain + 5)) ] ||
+			fail "$env: minReadySeconds ($minready) is below drainSeconds + 5 ($((drain + 5)))"
+	done
+	if "${HELM_CMD[@]}" template pgbouncer "$CHART" --set enabled=true --set rollout.minReadySeconds=49 >/dev/null 2>&1; then
+		fail "a minReadySeconds below drainSeconds + 5 was accepted"
+	fi
+	if ! "${HELM_CMD[@]}" template pgbouncer "$CHART" --set enabled=true --set rollout.minReadySeconds=50 >/dev/null 2>&1; then
+		fail "minReadySeconds = drainSeconds + 5 was refused"
+	fi
+	echo "ok - a rollout stops the next PgBouncer pod only after the previous one has drained (minReadySeconds)"
 }
 
 # Containers started by the backend and stop tests, removed on exit.
