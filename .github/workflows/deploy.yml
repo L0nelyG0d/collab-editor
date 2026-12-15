@@ -1,8 +1,9 @@
 name: Deploy
 
 # main is green in CI -> build the image once -> Trivy -> push to ECR ->
-# deploy to collab-dev automatically -> promote the same image to
-# collab-prod only after a human approves the "production" environment.
+# Trivy on the image in ECR -> deploy to collab-dev automatically -> promote
+# the same image to collab-prod only after a human approves the "production"
+# environment. A manual run needs a green CI run of the same commit (#323).
 #
 # AWS access is GitHub OIDC only, with two roles: dev (trusted for main) and
 # prod (trusted only for the production environment). The repo owner must
@@ -78,6 +79,7 @@ jobs:
       group: deploy-build-${{ github.event.workflow_run.head_sha || github.sha }}
       cancel-in-progress: false
     permissions:
+      actions: read # the CI runs of the commit (ci-guard.sh)
       contents: read
       id-token: write
     outputs:
@@ -99,6 +101,15 @@ jobs:
           head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
           scripts/deploy-guard.sh "${{ steps.meta.outputs.sha }}" "$head" \
             || { echo "::error::Stale run: ${{ steps.meta.outputs.sha }} is not the head of main ($head). Nothing was built or deployed. Cancel this run."; exit 1; }
+      # A workflow_run trigger already means a successful CI push run; a manual
+      # run has to prove it for this exact commit, before any AWS access (#323).
+      - name: Refuse a manual run without green CI for this commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=${{ steps.meta.outputs.sha }}&event=push&branch=main&per_page=100" > "$RUNNER_TEMP/ci-runs.json"
+          scripts/ci-guard.sh "${{ steps.meta.outputs.sha }}" "$GITHUB_REPOSITORY" "$RUNNER_TEMP/ci-runs.json"
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_DEV_ROLE_ARN }}
@@ -115,7 +126,7 @@ jobs:
         id: exists
         run: |
           # Tags are immutable: a re-run for the same commit reuses the image
-          # that was scanned when it was first pushed.
+          # in ECR, which is scanned again below.
           # Only "image not found" means build; any other error (access,
           # throttling) fails the job instead of a doomed rebuild.
           if out="$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$ECR_REPOSITORY" \
@@ -130,16 +141,19 @@ jobs:
       - name: Build image
         if: steps.exists.outputs.found == 'false'
         run: docker build -t "${{ steps.ecr.outputs.image }}" .
-      - name: Scan image (fail on fixable HIGH/CRITICAL)
+      # Before the push, so a bad image never takes the immutable tag.
+      - name: Scan the built image (fail on any CRITICAL or a fixable HIGH)
         if: steps.exists.outputs.found == 'false'
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-            image --no-progress --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
-            "${{ steps.ecr.outputs.image }}"
+        run: scripts/scan-image.sh "${{ steps.ecr.outputs.image }}"
       - name: Push image
         if: steps.exists.outputs.found == 'false'
         run: scripts/ecr-push.sh "${{ steps.ecr.outputs.image }}"
+      # Always: the deploy jobs use what ECR holds under this tag, which may be
+      # an older image of this commit or one that another run pushed (#323).
+      - name: Scan the image in ECR that will be deployed
+        run: |
+          docker pull "${{ steps.ecr.outputs.image }}"
+          scripts/scan-image.sh "${{ steps.ecr.outputs.image }}"
 
   deploy-dev:
     needs: build
