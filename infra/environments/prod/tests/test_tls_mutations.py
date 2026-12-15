@@ -33,7 +33,7 @@ MUTATIONS = [
     ("https listener on 8443", ("aws_lb_listener", "https"), [(r"(?m)^(  port\s*=\s*)443$", r"\g<1>8443")]),
     ("https listener speaks HTTP", ("aws_lb_listener", "https"),
      [(r'(?m)^(  protocol\s*=\s*)"HTTPS"$', r'\g<1>"HTTP"')]),
-    ("ssl_policy removed (AWS default allows TLS 1.0)", ("aws_lb_listener", "https"),
+    ("ssl_policy removed (AWS default policy)", ("aws_lb_listener", "https"),
      [(r"(?m)^  ssl_policy\s*=.*\n", "")]),
     ("ssl_policy TLS 1.0 (2016-08)", ("aws_lb_listener", "https"),
      [(r'"ELBSecurityPolicy-TLS13-1-2-2021-06"', '"ELBSecurityPolicy-2016-08"')]),
