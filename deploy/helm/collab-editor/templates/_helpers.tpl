@@ -52,27 +52,39 @@ Ingress renders them. Outside collab-prod:
   run on them); every other namespace, such as one made for a load test,
   needs loadtest* hosts, so it takes neither production's nor dev's traffic
   (#242).
+The same holds for obs.host (collab.route.checkHost below).
 An empty ingress.hosts is refused by collab.checkHost (ingress.yaml).
 */}}
 {{- define "collab.route.check" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $enabled := .Values.ingress.enabled -}}
 {{- range $h := (.Values.ingress.hosts | default list) -}}
-{{- $host := $h | toString | lower | trimSuffix "." -}}
-{{- if eq $ns "collab-prod" -}}
+{{- include "collab.route.checkHost" (dict "ns" $ns "enabled" $enabled "field" "ingress.hosts" "host" $h) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+collab.route.checkHost (dict "ns" <namespace> "enabled" <ingress.enabled>
+"field" <values key> "host" <host>) is the rule above for one host. Every
+Ingress rule's host goes through it: ingress.hosts (ingress.yaml) and obs.host
+(obs-redirect.yaml, red-team F1 on PR #236). collab-prod's refusals hold even
+with the Ingress disabled.
+*/ -}}
+{{- define "collab.route.checkHost" -}}
+{{- $host := .host | toString | lower | trimSuffix "." -}}
+{{- if eq .ns "collab-prod" -}}
 {{- if hasPrefix "loadtest" $host -}}
-{{- fail (printf "ingress.hosts: %s is for load tests and must not be deployed to collab-prod" $h) -}}
+{{- fail (printf "%s: %s is for load tests and must not be deployed to collab-prod" .field .host) -}}
 {{- end -}}
 {{- if hasPrefix "dev." $host -}}
-{{- fail (printf "ingress.hosts: %s is for other namespaces and must not be deployed to collab-prod" $h) -}}
+{{- fail (printf "%s: %s is for other namespaces and must not be deployed to collab-prod" .field .host) -}}
 {{- end -}}
-{{- else if $enabled -}}
+{{- else if .enabled -}}
 {{- if not (regexMatch "^(dev|loadtest[a-z0-9-]*)\\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $host) -}}
-{{- fail (printf "ingress.hosts: %s: outside collab-prod (here %s) a host's first label must be dev or start with loadtest (dev.<domain>, loadtest.<domain>), which collab-prod refuses, so no other release takes production's host" $h $ns) -}}
+{{- fail (printf "%s: %s: outside collab-prod (here %s) a host's first label must be dev or start with loadtest (dev.<domain>, loadtest.<domain>), which collab-prod refuses, so no other release takes production's host" .field .host .ns) -}}
 {{- end -}}
-{{- if and (ne $ns "collab-dev") (not (hasPrefix "loadtest" $host)) -}}
-{{- fail (printf "ingress.hosts: %s: dev.* hosts are collab-dev's; a release in %s (a load test, for example) needs its own hosts, whose first label must start with loadtest (loadtest.<domain>), which collab-prod refuses" $h $ns) -}}
-{{- end -}}
+{{- if and (ne .ns "collab-dev") (not (hasPrefix "loadtest" $host)) -}}
+{{- fail (printf "%s: %s: dev.* hosts are collab-dev's; a release in %s (a load test, for example) needs its own hosts, whose first label must start with loadtest (loadtest.<domain>), which collab-prod refuses" .field .host .ns) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

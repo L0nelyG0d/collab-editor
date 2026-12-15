@@ -5,6 +5,7 @@ redirect middleware answers first.
 */ -}}
 {{- if and .Values.ingress.enabled .Values.obs.redirectURL }}
 {{- include "collab.checkHost" (dict "ns" .Release.Namespace "host" .Values.obs.host) }}
+{{- include "collab.route.checkHost" (dict "ns" .Release.Namespace "enabled" true "field" "obs.host" "host" .Values.obs.host) }}
 {{- if or (not (hasPrefix "https://" .Values.obs.redirectURL)) (contains "$" .Values.obs.redirectURL) }}
 {{- /* Traefik expands "$" in the replacement as a regexp group. */ -}}
 {{- fail (printf "obs.redirectURL must be an https:// URL without \"$\", got %q" .Values.obs.redirectURL) }}
