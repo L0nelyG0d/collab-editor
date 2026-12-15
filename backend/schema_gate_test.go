@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -354,6 +353,17 @@ func TestMigrateAppliesTheSchemaOnce(t *testing.T) {
 	}
 }
 
+// laterSchema builds a synthetic upgrade relative to the embedded schema.
+func laterSchema(t *testing.T, offset int) (string, int) {
+	t.Helper()
+	current, err := schemaFileVersion(schemaSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := current + offset
+	return schemaVersionLine.ReplaceAllString(schemaSQL, fmt.Sprintf("-- schema-version: %d", version)), version
+}
+
 // In a mixed-version window (a rolling update, a scale-out during a rollout,
 // a rollback) servers of two schema versions start in turn against one
 // database (#204). Only a file newer than the recorded schema is applied: a
@@ -369,22 +379,22 @@ func TestOlderSchemaIsNotReappliedInAMixedRollout(t *testing.T) {
 	}
 	// Two later versions of schema.sql; each defines schema_gate_f() with its
 	// own body.
-	file := func(version int) string {
-		header := fmt.Sprintf("-- schema-version: %d", version)
-		return strings.Replace(schemaSQL, "-- schema-version: 1", header, 1) +
-			fmt.Sprintf("\nCREATE OR REPLACE FUNCTION schema_gate_f() RETURNS int LANGUAGE sql AS 'SELECT %d';\n", version)
+	file := func(offset int) (string, int) {
+		sql, version := laterSchema(t, offset)
+		return sql + fmt.Sprintf("\nCREATE OR REPLACE FUNCTION schema_gate_f() RETURNS int LANGUAGE sql AS 'SELECT %d';\n", version), version
 	}
-	older, newer := file(2), file(3)
+	older, oldVersion := file(1)
+	newer, newVersion := file(2)
 	starts := []struct {
 		name, sql   string
 		version     int
 		wantApplied bool
 	}{
-		{"old pod", older, 2, true}, // the database is at version 1
-		{"new pod", newer, 3, true},
-		{"old pod", older, 2, false},
-		{"new pod", newer, 3, false},
-		{"old pod (rollback)", older, 2, false},
+		{"old pod", older, oldVersion, true},
+		{"new pod", newer, newVersion, true},
+		{"old pod", older, oldVersion, false},
+		{"new pod", newer, newVersion, false},
+		{"old pod (rollback)", older, oldVersion, false},
 	}
 	for i, s := range starts {
 		applied, err := ensureSchemaSQL(ctx, pool, s.sql)
@@ -396,8 +406,8 @@ func TestOlderSchemaIsNotReappliedInAMixedRollout(t *testing.T) {
 		}
 	}
 	var body int
-	if err := pool.QueryRow(ctx, "SELECT schema_gate_f()").Scan(&body); err != nil || body != 3 {
-		t.Fatalf("schema_gate_f() = %d (%v), want 3: an older file replaced the newer function body", body, err)
+	if err := pool.QueryRow(ctx, "SELECT schema_gate_f()").Scan(&body); err != nil || body != newVersion {
+		t.Fatalf("schema_gate_f() = %d (%v), want %d: an older file replaced the newer function body", body, err, newVersion)
 	}
 }
 
@@ -425,7 +435,8 @@ func TestSchemaApplyDoesNotHoldReadersBehindABusyTable(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1) +
+	changed, _ := laterSchema(t, 1)
+	changed +=
 		"\nCREATE TABLE IF NOT EXISTS schema_runs (n int);\n"
 
 	// A long transaction that has read documents, such as the join of a large
@@ -507,7 +518,7 @@ func TestSchemaApplyGivesUpWhileTablesStayBusy(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, nextVersion := laterSchema(t, 1)
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -531,8 +542,8 @@ func TestSchemaApplyGivesUpWhileTablesStayBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var version int
-	if err := pool.QueryRow(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != 1 {
-		t.Fatalf("recorded version %d (%v), want 1 after the failed apply", version, err)
+	if err := pool.QueryRow(ctx, "SELECT version FROM schema_version").Scan(&version); err != nil || version != nextVersion-1 {
+		t.Fatalf("recorded version %d (%v), want %d after the failed apply", version, err, nextVersion-1)
 	}
 }
 
@@ -547,7 +558,7 @@ func TestSchemaApplyBoundsTheTotalWaitOfDocuments(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, _ := laterSchema(t, 1)
 
 	// Open transactions on several tables, as under load; each ends 1.7 s
 	// after a session starts waiting for its table.
@@ -646,7 +657,8 @@ func TestSchemaApplyRetriesAfterADeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	const key = 7_243_221
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1) +
+	changed, _ := laterSchema(t, 1)
+	changed +=
 		fmt.Sprintf("\nSELECT pg_advisory_xact_lock(%d);\n", key)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -715,7 +727,7 @@ func TestSchemaApplyDoesNotMakeARequestTheDeadlockVictim(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner, writer, doc := ownerWriterAndDocument(t, pool)
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, _ := laterSchema(t, 1)
 
 	// A live write of another owner is in flight: it holds user_usage.
 	live, err := pool.Begin(ctx)
@@ -810,7 +822,7 @@ func TestSchemaApplyOutwaitsOverlappingLongReads(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, _ := laterSchema(t, 1)
 
 	const readers, hold = 4, 1500 * time.Millisecond
 	stop := make(chan struct{})
@@ -871,7 +883,7 @@ func TestSchemaApplyGetsThroughSteadyRequestTraffic(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, _ := laterSchema(t, 1)
 	stop := requestTraffic(t, pool, 8, 10*time.Millisecond)
 
 	applyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -901,7 +913,7 @@ func TestSchemaApplyGetsThroughSaturatedTrafficAsALastResort(t *testing.T) {
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, _ := laterSchema(t, 1)
 	stop := requestTraffic(t, pool, 8, 0)
 
 	budget := schemaLastResort + 3*time.Second
@@ -1014,7 +1026,7 @@ func TestSchemaApplyFirstWaitMakesNoDeadlockVictim(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, writer, doc := ownerWriterAndDocument(t, pool)
-	changed := strings.Replace(schemaSQL, "-- schema-version: 1", "-- schema-version: 2", 1)
+	changed, _ := laterSchema(t, 1)
 
 	first, err := pool.Begin(ctx)
 	if err != nil {

@@ -2,7 +2,7 @@
 -- "server migrate" when the database records an older version, or this version
 -- with another hash (#178, #204). A server with an older file never applies it.
 -- Raise the number below by one with every change to this file.
--- schema-version: 1
+-- schema-version: 2
 
 CREATE TABLE IF NOT EXISTS users (
     id            bigserial   PRIMARY KEY,
@@ -262,6 +262,9 @@ CREATE TABLE IF NOT EXISTS rate_limits (
     "limit"  integer     NOT NULL,
     reset_at timestamptz NOT NULL
 );
+
+-- The limiter admits new keys under an advisory lock per hash bucket (#222).
+CREATE INDEX IF NOT EXISTS rate_limits_bucket_idx ON rate_limits ((hashtext(key) & 255));
 
 -- Cluster-wide jobs that must run once per interval whatever the number of
 -- pods (#183): the hourly purge claims its run here.

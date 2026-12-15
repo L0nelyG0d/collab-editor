@@ -53,9 +53,8 @@ func (s *Server) parseListQuery(r *http.Request, userID int64) (listQuery, strin
 		return lq, "trashed must be 1 or 0"
 	}
 	lq.q = strings.TrimSpace(query.Get("q"))
-	// PostgreSQL text refuses NUL bytes and invalid UTF-8 (SQLSTATE 22021).
-	if !utf8.ValidString(lq.q) || strings.ContainsRune(lq.q, 0) {
-		return lq, "search must be valid UTF-8 text without NUL characters"
+	if msg := textError("search", lq.q); msg != "" {
+		return lq, msg
 	}
 	if utf8.RuneCountInString(lq.q) > maxSearch {
 		return lq, "search is limited to 100 characters"

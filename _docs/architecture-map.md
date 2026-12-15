@@ -11,11 +11,12 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `main.go` | Environment config, start, hourly purge (`purgeOnce` in `documents.go`: one pod per hour via `pg_try_advisory_xact_lock` and `job_runs`), graceful shutdown, `healthcheck` subcommand | `server.go`, `store.go` |
 | `server.go` | `Server`, **all routes** (`Handler`), CSRF guard (`guardWrites`, `sameOrigin`), JSON helpers, `/healthz` | every handler file |
 | `auth.go` | Register, log in, log out, JWT cookie, `requireAuth` | `ratelimit.go`, `store.go` |
-| `ratelimit.go` | Login and register limits in the `rate_limits` table (one upsert per attempt, 503 when the database is down), limit variables, `clientIP`, known-device cookie | `db/schema.sql` |
+| `ratelimit.go` | Login and register limits in the `rate_limits` table (database-clock windows, bounded key buckets, atomic admission and 503 when the database is down), limit variables, `clientIP`, known-device cookie | `db/schema.sql` |
 | `documents.go` | Document CRUD, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `doclist.go` | `GET /api/documents`: paged list (keyset, signed `cursor`, `limit`), `UNION ALL` of owned documents and memberships so both indexes are used; memberships are looked up by primary key so the plan never scans `documents` (#179, #207) | `documents.go` (`docColumns`, `roleSQL`, `likeEscaper`); `limits.go` bounds memberships per user |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
+| `input.go` | Request text checks before SQL (#214): `validText` (UTF-8, no NUL), `validTitle` (titles, version names: 400), `validUsername` (`usernameRE`; other names answer as unknown users) | `auth.go` (`usernameRE`) |
 | `sync.go` | Sync protocol: `hub` -> `room` (one goroutine per document) -> `syncConn`; compaction; a live write is one statement (`storeUpdateSQL`: owner lock, role re-check, O(1) storage check) | `documents.go` (`roleSQL`), `limits.go` |
 | `limits.go`, `db/schema.sql` | Storage limits; per-owner counters `user_usage` kept by triggers (lock order: users, documents, user_usage) | - |
 | `static.go` | Built frontend, SPA fallback, cache and security headers | `STATIC_DIR` |
@@ -48,10 +49,10 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | `Makefile`, `scripts/` | Local commands, test database; `deploy-eks.sh` deploys one image to one namespace | Local PostgreSQL 16; for the deploy script the Helm chart, ECR, EKS and Secrets Manager |
 | `.github/workflows/ci.yml` | Checks on every pull request and push to `main` | `backend/`, `frontend/`, `openapi.yaml`, `Dockerfile` |
 | `.github/workflows/deploy.yml` | After a green CI on `main`: build, scan, ECR, dev, approval, prod | `ci.yml`, `Dockerfile`, `scripts/deploy-eks.sh`, the OIDC role from `infra/` |
-| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml`, `values-loadtest-edge.yaml` (raised edge limit for a load test, refused for collab-prod; `scripts/helm-render-test.sh`) | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
+| `deploy/helm/collab-editor/` | App chart; `values-dev.yaml`, `values-prod.yaml`, `values-loadtest.yaml` and `values-loadtest-edge.yaml` (raised login/register and edge limits for a load test, refused for collab-prod). `templates/ingress.yaml`: Ingress per host, rate limit and HSTS middlewares, the host-less `/healthz` rule in prod; `templates/obs-redirect.yaml`: the `obs.` redirect; `templates/migrate-job.yaml`: the pre-install/pre-upgrade hook Job that runs `server migrate` on direct RDS before any pod is replaced (#295, `migrate.enabled`); `_helpers.tpl`: `collab.checkHost` (which hosts a namespace may serve, #250), `collab.route.check` (`dev.`/`loadtest*.` hosts outside prod, load tests on `loadtest*.` only, #242) and the prod edge-limit ceiling (#187). Checked by `scripts/test-chart.sh` and `scripts/helm-render-test.sh` | The image in ECR, the runtime Secret written by `deploy-eks.sh` |
 | `deploy/helm/pgbouncer/` | In-cluster PgBouncer in transaction mode between the app pool and RDS, off by default (#186); `files/start.sh` builds its config from the runtime Secret | `scripts/deploy-eks.sh` and `scripts/runtime-secret.sh` (`DATABASE_URL` through it, `DATABASE_LISTEN_URL` direct), `.github/workflows/pgbouncer.yml`, `scripts/pgbouncer-test.sh` |
-| `deploy/k8s/` | Traefik values (2 replicas, PDB, #187), RBAC of the CI deployer | The EKS cluster and deploy role from `infra/` |
-| `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC | AWS; `environments/prod` keeps its state in the bucket from `bootstrap` |
+| `deploy/k8s/` | Traefik values (2 replicas, PDB, #187), RBAC of the CI deployer (incl. `batch/jobs` for the migrate Job; an admin applies it) | The EKS cluster and deploy role from `infra/` |
+| `infra/bootstrap/`, `infra/environments/prod/` | Terraform: state bucket and budget; VPC, EKS, RDS, ECR, ALB, secrets, GitHub OIDC, Route 53 zone and records (apex, `api.`, `dev.`, `obs.`), the wildcard ACM certificate. Tests without AWS: `environments/prod/tests` | AWS; `environments/prod` keeps its state in the bucket from `bootstrap` |
 
 ## Where to make a change
 
@@ -60,7 +61,7 @@ Tests sit beside the code and use a real PostgreSQL. Helpers: `helpers_test.go`,
 | New endpoint | `plan.md` and `openapi.yaml` (a test compares them), `server.go`, handler, test; then `services/api.ts`, `types.ts`, `test/fakeApi.ts` |
 | Access rule | `roleSQL` and `effectiveRole` in `documents.go`, the role checks inside write queries, the hub's close calls |
 | Sync protocol | `plan.md`, `sync.go`, `protocol.ts`, `provider.ts`, `test/fakeSync.ts`; both sides deploy together, but open tabs stay on the old client |
-| Table or column | `schema.sql`: idempotent and additive, because the old pod still runs during a deploy; `plan.md` |
+| Table or column | `schema.sql`: idempotent and additive, because the old pod still runs during a deploy; raise `-- schema-version` by one and add its hash to `schemaPins` in `schema_pin_test.go` (#216); `plan.md` |
 | Formatting option | `formatting.ts`, `extensions.ts`, `Toolbar.tsx`, `exportDoc.ts` |
 | Environment variable | `main.go` (`configFromEnv`; storage limits in `limits.go`, database pool `DB_*` in `pool.go`), README, `deployment.yaml` and the values files |
 | AWS resource | `infra/`; read `rules.md` first, needs approval |

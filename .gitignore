@@ -21,6 +21,7 @@ tfplan
 !*.tfvars.example
 # Non-secret Grafana Cloud IDs for the CloudWatch role (#130), loaded automatically.
 !infra/environments/prod/grafana-cloud.auto.tfvars
+!infra/environments/prod/dns.auto.tfvars
 crash.log
 
 # Python bytecode (infra/lambda)
@@ -28,3 +29,6 @@ __pycache__/
 
 # Go build output
 /backend/backend
+
+# Clones made by scripts/install-skills.sh (#262)
+.agents/.cache/

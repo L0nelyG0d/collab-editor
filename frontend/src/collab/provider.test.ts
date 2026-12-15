@@ -88,6 +88,29 @@ describe('CollabProvider: initial sync', () => {
   })
 })
 
+it('accepts only ACKs during a leave drain', async () => {
+  const { provider, doc, sockets } = setup()
+  const ws = sockets.last
+  sync(ws)
+  ws.receive({ type: MsgType.COMPACT_REQUEST, seq: 1 })
+  doc.getText('t').insert(0, 'local')
+  const leaving = provider.leave()
+  const sent = updates(ws)[0]
+  const remote = serverData('remote')
+  ws.receive({ type: MsgType.UPDATE, seq: 1, update: remote.update })
+  ws.receive({ type: MsgType.COMPACT_REQUEST, seq: 1 })
+  ws.receive({ type: MsgType.STATE, seq: 1, update: remote.update })
+  ws.receive({ type: MsgType.SYNC_DONE, seq: 1 })
+
+  expect(doc.getText('t').toString()).toBe('local')
+  expect(compacts(ws)).toHaveLength(0)
+  expect(ws.closedByClient).toBeNull()
+  ws.receive({ type: MsgType.ACK, messageId: sent.messageId, seq: 1 })
+  await expect(leaving).resolves.toBe(true)
+  expect(compacts(ws)).toHaveLength(0)
+  remote.doc.destroy()
+})
+
 describe('CollabProvider: offline diff after SYNC_DONE', () => {
   it('sends local edits the server lacks as one UPDATE, without the server’s own data', () => {
     const local = new Y.Doc()

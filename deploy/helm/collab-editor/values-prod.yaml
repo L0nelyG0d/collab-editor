@@ -1,4 +1,14 @@
-# TEMPORARY: no .kz domain yet, so the only endpoint is the HTTP ALB URL and a
-# Secure cookie would never be stored. Switch to "production" in the same
-# change that adds the domain and the HTTPS listener (#11).
-appEnv: development
+# Served on https://collabeditor.com (#11): the session cookie is Secure.
+appEnv: production
+
+ingress:
+  # The app and its API on the same release (#289). Outside collab-prod the
+  # chart refuses these hosts (#250).
+  hosts:
+    - collabeditor.com
+    - api.collabeditor.com
+  healthCheckRoute: true
+
+obs:
+  # terraform output red_dashboard_url (infra/environments/prod/red_dashboard.tf).
+  redirectURL: https://ap-southeast-2.console.aws.amazon.com/cloudwatch/home?region=ap-southeast-2#dashboards/dashboard/collab-editor-prod-red

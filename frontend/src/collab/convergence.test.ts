@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { FakeSyncServer, SocketFactory } from '../test/fakeSync'
 import { ManualTimers } from '../test/manualTimers'
+import { MsgType } from './protocol'
 import { CollabProvider } from './provider'
 
 /** Real providers talking to one in-memory server that follows the protocol. */
@@ -10,7 +11,7 @@ function room() {
   const timers = new ManualTimers()
   const clients: { doc: Y.Doc; provider: CollabProvider; sockets: SocketFactory }[] = []
 
-  function join(role: 'editor' | 'viewer' = 'editor') {
+  function join(role: 'editor' | 'viewer' = 'editor', windowTarget?: Window) {
     const doc = new Y.Doc()
     const sockets = new SocketFactory()
     sockets.onCreate = (ws) => server.accept(ws, role)
@@ -23,7 +24,7 @@ function room() {
       random: () => 0,
       // Reconnects after 1 s, well after the 300 ms coalescing window.
       backoff: { baseMs: 2000, maxMs: 8000 },
-      windowTarget: null,
+      windowTarget: windowTarget ?? null,
     })
     const client = { doc, provider, sockets }
     clients.push(client)
@@ -115,6 +116,54 @@ describe('two documents converge', () => {
     const c = r.join()
     expect(text(c.doc)).toBe(text(a.doc))
     expect(text(c.doc)).toHaveLength(6)
+  })
+
+  it.each(['disconnect', 'pagehide'] as const)('stores edits flushed on %s just before close (#228)', (exit) => {
+    const r = track(room())
+    const a = r.join('editor', window)
+
+    a.doc.getText('t').insert(0, 'inside the window')
+    expect(r.server.log).toHaveLength(0)
+    if (exit === 'disconnect') {
+      a.provider.disconnect()
+    } else {
+      window.dispatchEvent(new Event('pagehide'))
+      expect(a.sockets.last.messages.some((message) => message.type === MsgType.UPDATE)).toBe(true)
+      // The frame has arrived at the server, but this tab closes before it can receive an ACK.
+      a.sockets.last.close()
+    }
+    r.server.flush()
+
+    const stored = r.server.storedDoc()
+    expect(text(stored)).toBe('inside the window')
+    stored.destroy()
+  })
+
+  it('keeps the buffered edit when the writer answers COMPACT_REQUEST and closes (#228)', () => {
+    const r = track(room())
+    r.server.compactAfter = 0
+    const a = r.join()
+    const ws = a.sockets.last
+    const receive = ws.receive.bind(ws)
+    ws.receive = (message) => {
+      if (message instanceof Uint8Array || message.type !== MsgType.COMPACT_REQUEST) {
+        receive(message)
+        return
+      }
+      a.doc.getText('t').insert(4, ' + buffered')
+      receive(message)
+      a.provider.disconnect()
+    }
+
+    a.doc.getText('t').insert(0, 'base')
+    r.settle()
+
+    expect(ws.messages.filter((message) => message.type === MsgType.UPDATE)).toHaveLength(2)
+    expect(ws.messages.filter((message) => message.type === MsgType.COMPACT)).toHaveLength(1)
+    expect(r.server.snapshot).not.toBeNull()
+    const late = r.join()
+    expect(text(late.doc)).toBe(text(a.doc))
+    expect(text(late.doc)).toBe('base + buffered')
   })
 
   it('a viewer receives edits but never writes', () => {

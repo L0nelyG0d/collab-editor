@@ -14,10 +14,10 @@
 #   4. deploy-eks.sh refuses the same for collab-prod before any cloud call,
 #      and layers the overlay for another namespace
 #   5. a load test never gets production traffic or secrets (#242): outside
-#      collab-prod a route needs a host, a load test (loadTest: true or a
-#      raised edge limit) a loadtest.* host that collab-prod refuses, any
-#      other release a dev.* or loadtest.* host, never production's (the ALB
-#      name or the domain, #250), and
+#      collab-prod a route needs hosts (ingress.hosts), dev.* only in
+#      collab-dev and loadtest* hosts in any other namespace, both refused
+#      by collab-prod, never production's (the domain, the ALB name, #250;
+#      scripts/test-chart.sh checks main's list of production hosts), and
 #      deploy-eks.sh gives a namespace other than collab-dev and collab-prod
 #      only its own runtime secret, on its own database and user (as pgx
 #      reads the URL, query parameters included) and with a JWT_SECRET that
@@ -65,18 +65,16 @@ expect_refused() {
 }
 
 # 1. Lint and render
-helm lint "$chart" --set image.repository=r --set image.tag=t >/dev/null
-helm lint "$chart" -f "$chart/values-prod.yaml" --set image.repository=r --set image.tag=t >/dev/null
+helm lint "$chart" -n collab-dev -f "$chart/values-dev.yaml" --set image.repository=r --set image.tag=t >/dev/null
+helm lint "$chart" -n collab-prod -f "$chart/values-prod.yaml" --set image.repository=r --set image.tag=t >/dev/null
 render -n collab-dev -f "$chart/values-dev.yaml" >/dev/null
 mw="$(render -n collab-prod -f "$chart/values-prod.yaml" | doc Middleware)"
 grep -q '^    average: 50$' <<<"$mw" || fail "prod edge average is not 50: $mw"
 grep -q '^    burst: 100$' <<<"$mw" || fail "prod edge burst is not 100: $mw"
 echo "ok 1 - the app chart lints and renders; prod edge limit 50 / 100"
 
-# 2. The overlay outside collab-prod (dev has no route by default, so turn it
-# on, with a load-test host of its own: #242)
-mw="$(render -n collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest-edge.yaml" \
-	--set ingress.enabled=true --set ingress.host=loadtest.collab.invalid | doc Middleware)"
+# 2. The overlay outside collab-prod, on dev's own host (dev.*)
+mw="$(render -n collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest-edge.yaml" | doc Middleware)"
 grep -q '^    average: 2000$' <<<"$mw" || fail "overlay did not raise the average: $mw"
 grep -q '^    burst: 4000$' <<<"$mw" || fail "overlay did not raise the burst: $mw"
 echo "ok 2 - values-loadtest-edge.yaml raises the edge limit outside collab-prod"
@@ -144,51 +142,69 @@ grep -q -- "--namespace collab-prod -f $chart/values-prod.yaml " "$base/calls" \
 echo "ok 4 - deploy-eks.sh keeps raised edge limits out of collab-prod before any cloud call"
 
 # 5. Load tests stay off the production route and secret (#242)
+# The documented window layers production's values, an overlay and a file
+# with the namespace's own hosts, which also drops production's host-less
+# /healthz rule and obs redirect (_docs/deploy.md, "Load-test window").
+printf 'ingress:\n  hosts: [loadtest.collab.invalid]\n  healthCheckRoute: false\nobs:\n  redirectURL: ""\n' >"$base/lt-host.yaml"
+# The same without its own hosts: production's stay in the list.
+printf 'ingress:\n  healthCheckRoute: false\nobs:\n  redirectURL: ""\n' >"$base/lt-nohost.yaml"
 lt=(-n collab-loadtest -f "$chart/values-prod.yaml")
 for overlay in "$chart/values-loadtest-edge.yaml" "$chart/values-loadtest.yaml" "$base/edge-unflagged.yaml"; do
-	expect_refused "needs its own host" "${lt[@]}" -f "$overlay"
-	expect_refused "must start with loadtest" "${lt[@]}" -f "$overlay" --set ingress.host=collab.invalid
-	expect_refused "must start with loadtest" "${lt[@]}" -f "$overlay" --set 'ingress.host=*.collab.invalid'
+	expect_refused "first label must be dev or start with loadtest" "${lt[@]}" -f "$overlay" -f "$base/lt-nohost.yaml"
+	expect_refused "an Ingress rule without a host" "${lt[@]}" -f "$overlay" -f "$base/lt-nohost.yaml" --set 'ingress.hosts=null'
+	expect_refused "first label must be dev or start with loadtest" "${lt[@]}" -f "$overlay" -f "$base/lt-host.yaml" \
+		--set 'ingress.hosts={collab.invalid}'
+	expect_refused "first label must be dev or start with loadtest" "${lt[@]}" -f "$overlay" -f "$base/lt-host.yaml" \
+		--set 'ingress.hosts={*.collab.invalid}'
+	# dev.* is collab-dev's: a load test elsewhere does not take dev's traffic.
+	expect_refused "must start with loadtest" "${lt[@]}" -f "$overlay" -f "$base/lt-host.yaml" \
+		--set 'ingress.hosts={loadtest.collab.invalid,dev.collab.invalid}'
 done
-expect_refused "needs its own host" -n collab-dev -f "$chart/values-dev.yaml" --set ingress.enabled=true
-expect_refused "is for load tests and must not be deployed to collab-prod" \
-	-n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=loadtest.collab.invalid
-ing="$(render "${lt[@]}" -f "$chart/values-loadtest-edge.yaml" --set ingress.host=loadtest.collab.invalid | doc Ingress)"
-grep -q '^      host: "loadtest.collab.invalid"$' <<<"$ing" || fail "the load-test Ingress lacks its own host: $ing"
-render -n collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest.yaml" >/dev/null \
-	|| fail "the app-limit overlay without a route no longer renders for collab-dev"
-render -n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=collab.invalid >/dev/null \
-	|| fail "a production host no longer renders for collab-prod"
+expect_refused "an Ingress rule without a host" -n collab-dev -f "$chart/values-dev.yaml" --set 'ingress.hosts=null'
+for host in loadtest.collab.invalid LOADTEST.collab.invalid. loadtest-2.collab.invalid; do
+	expect_refused "is for load tests and must not be deployed to collab-prod" \
+		-n collab-prod -f "$chart/values-prod.yaml" --set-string "ingress.hosts[2]=$host"
+done
+ing="$(render "${lt[@]}" -f "$chart/values-loadtest-edge.yaml" -f "$base/lt-host.yaml" | doc Ingress)"
+[[ "$(grep -cE '^    - (host|http):' <<<"$ing")" == 1 ]] || fail "the load-test Ingress has more than its own host: $ing"
+grep -q '^    - host: "loadtest.collab.invalid"$' <<<"$ing" || fail "the load-test Ingress lacks its own host: $ing"
+# #183's app-limit overlay and #187's edge overlay run in collab-dev on dev's
+# own host.
+for overlay in "$chart/values-loadtest.yaml" "$chart/values-loadtest-edge.yaml"; do
+	ing="$(render -n collab-dev -f "$chart/values-dev.yaml" -f "$overlay" | doc Ingress)" \
+		|| fail "$overlay no longer renders for collab-dev: $ing"
+	grep -q '^    - host: "dev.collabeditor.com"$' <<<"$ing" || fail "$overlay in collab-dev is not on dev's host: $ing"
+done
 # Outside collab-prod only dev.* and loadtest.* hosts, which collab-prod
-# refuses, so no other release can name the host production is served on and
-# outrank its host-less Ingress (#250): the ALB name in any spelling, the
-# domain, a wildcard; also with the app-limit overlay unflagged.
+# refuses, so no other release can name a host production is served on, now
+# or later (#250): the ALB name in any spelling, the domain, a wildcard; also
+# with the app-limit overlay unflagged.
 alb=k8s-alb-123.ap-southeast-2.elb.amazonaws.com
 for ns in collab-dev collab-loadtest collab-prod-x; do
 	for host in "$alb" "K8S-ALB-123.ap-southeast-2.elb.amazonaws.com" "$alb." collab.invalid "*.collab.invalid" \
-		www.collab.invalid dev "dev." "DEV.collab.invalid" "dev.collab.invalid."; do
+		www.collab.invalid www.collabeditor.com dev "dev." "dev-x.collab.invalid" "xloadtest.collab.invalid"; do
 		expect_refused "first label must be dev or start with loadtest" \
-			-n "$ns" -f "$chart/values-prod.yaml" --set ingress.enabled=true --set-string "ingress.host=$host"
+			-n "$ns" -f "$chart/values-dev.yaml" --set-string "ingress.hosts[0]=$host"
 	done
 done
 expect_refused "first label must be dev or start with loadtest" -n collab-loadtest -f "$chart/values-prod.yaml" \
-	-f "$chart/values-loadtest.yaml" --set loadTest=false --set-string "ingress.host=$alb"
+	-f "$chart/values-loadtest.yaml" -f "$base/lt-host.yaml" --set loadTest=false --set-string "ingress.hosts[0]=$alb"
 expect_refused "is for other namespaces and must not be deployed to collab-prod" \
-	-n collab-prod -f "$chart/values-prod.yaml" --set ingress.host=dev.collab.invalid
-render -n collab-dev -f "$chart/values-dev.yaml" --set ingress.enabled=true --set ingress.host=dev.collab.invalid >/dev/null \
-	|| fail "a dev.* host no longer renders for collab-dev"
-render -n collab-prod-x -f "$chart/values-prod.yaml" --set ingress.host=loadtest-x.collab.invalid >/dev/null \
+	-n collab-prod -f "$chart/values-prod.yaml" --set-string 'ingress.hosts[2]=DEV.collab.invalid'
+render -n collab-dev -f "$chart/values-dev.yaml" --set 'ingress.hosts={dev.collab.invalid,DEV.collab.invalid.,loadtest.collab.invalid}' >/dev/null \
+	|| fail "dev.* and loadtest* hosts no longer render for collab-dev"
+render -n collab-prod-x -f "$chart/values-dev.yaml" --set 'ingress.hosts={loadtest-x.collab.invalid}' >/dev/null \
 	|| fail "a loadtest* host no longer renders outside collab-prod"
+render -n collab-prod -f "$chart/values-prod.yaml" >/dev/null || fail "production's own hosts no longer render for collab-prod"
 
 # deploy-eks.sh: refused before any cloud call without a load-test host or a
 # secret of the namespace's own; never the production secret or database.
-printf 'ingress:\n  host: loadtest.collab.invalid\n' >"$base/lt-host.yaml"
 lt_files=("$chart/values-prod.yaml" "$chart/values-loadtest-edge.yaml")
-if deploy collab-loadtest "${lt_files[@]}"; then
-	fail "deploy-eks.sh deployed the overlay to collab-loadtest without a host"
+if deploy collab-loadtest "${lt_files[@]}" "$base/lt-nohost.yaml"; then
+	fail "deploy-eks.sh deployed the overlay to collab-loadtest on production's hosts"
 fi
-grep -q "needs its own host" "$base/deploy.log" || fail "no host: refused without saying why: $(cat "$base/deploy.log")"
-[ ! -e "$base/calls" ] || fail "no host: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
+grep -q "first label must be dev or start with loadtest" "$base/deploy.log" || fail "prod hosts: refused without saying why: $(cat "$base/deploy.log")"
+[ ! -e "$base/calls" ] || fail "prod hosts: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
 if deploy collab-loadtest "${lt_files[@]}" "$base/lt-host.yaml"; then
 	fail "deploy-eks.sh deployed to collab-loadtest without a runtime secret of its own"
 fi
@@ -199,7 +215,7 @@ if NAMESPACE_RUNTIME_SECRET_ID=s deploy collab-loadtest "${lt_files[@]}" "$base/
 fi
 grep -q "is the production runtime secret" "$base/deploy.log" || fail "prod secret id: refused without saying why: $(cat "$base/deploy.log")"
 [ ! -e "$base/calls" ] || fail "prod secret id: deploy-eks.sh called $(head -1 "$base/calls") before refusing"
-printf 'loadTest: false\ningress:\n  host: %s\n' "$alb" >"$base/alb-host.yaml"
+printf 'loadTest: false\ningress:\n  hosts: [%s]\n  healthCheckRoute: false\nobs:\n  redirectURL: ""\n' "$alb" >"$base/alb-host.yaml"
 if NAMESPACE_RUNTIME_SECRET_ID=lt-secret deploy collab-loadtest "$chart/values-prod.yaml" "$chart/values-loadtest.yaml" "$base/alb-host.yaml"; then
 	fail "deploy-eks.sh deployed collab-loadtest on production's ALB host"
 fi

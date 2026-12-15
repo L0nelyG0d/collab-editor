@@ -13,7 +13,7 @@ Out of scope: images and file uploads, folders, anonymous (signed-out) access, e
 ## Dependencies
 Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm: React, react-router-dom, free TipTap packages, yjs, y-protocols, y-indexeddb, lib0, Vite, TypeScript, vite-plugin-pwa, Vitest, Testing Library, Playwright.
 
-## Tables (`backend/db/schema.sql`, idempotent, applied at startup)
+## Tables (`backend/db/schema.sql`, idempotent, applied by the migrate Job before a rollout, checked at startup, #295)
 | table | columns |
 |---|---|
 | users | id bigserial pk, username text unique, password_hash text, created_at |
@@ -27,12 +27,13 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 | rate_limits | key text pk, count integer, limit integer, reset_at timestamptz |
 | job_runs | job text pk, ran_at timestamptz |
 
-The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_version` holds one row, the version (the `-- schema-version: N` line) and SHA-256 of the `schema.sql` last applied: a server start (or `server migrate`) that finds its own version and hash, or a newer version, changes nothing and locks no table (#178, #204). An older file is never applied, so old pods in a rollout or a rollback do not undo newer DDL.
+The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_version` holds one row, the version (the `-- schema-version: N` line) and SHA-256 of the `schema.sql` last applied: a server start (or `server migrate`) that finds its own version and hash, or a newer version, changes nothing and locks no table (#178, #204). An older file is never applied, so old pods in a rollout or a rollback do not undo newer DDL. Every change to `schema.sql` raises the version by one: `TestSchemaVersionIsPinned` pins each version to its hash and fails a change that keeps the old number (#216).
 
 ## Rules
 - Username `^[a-z0-9_-]{3,32}$`. Password 8 to 72 bytes. Title 1 to 200 characters after trimming.
 - Session: JWT in cookie `session` (HttpOnly, SameSite=Lax, Secure in production), 7 days.
 - Writing requests with a body need `Content-Type: application/json`; a foreign `Origin` is rejected (403). Login and register are rate limited (429); the counters are in `rate_limits`, shared by every pod, and a database that cannot be reached refuses the attempt (503) before any password work.
+- The database clock controls rate-limit windows and the hourly purge. Admission checks all keys before writing. New keys are refused with 429 if their bucket would exceed 256 live rows (256 buckets per database). Existing keys continue to work in full buckets; a row whose window is over no longer counts, and the hourly purge deletes it. Existing rows are retained when deploying the bound, so any previously oversized bucket drains as its rows expire.
 - General access: a document is restricted (default: owner and members only) or open to anyone signed in who has the link, as viewer or editor (`link_role`). There is no anonymous access.
 - The caller's role is derived on every request: owner, else the most permissive of their member role and the link role. A link role is never stored per visitor: link visitors are not members and do not see the document in their list.
 - A user with no role (not owner, not a member, no link access) gets 404 for a document, never 403. A user with a role but not enough rights gets 403.

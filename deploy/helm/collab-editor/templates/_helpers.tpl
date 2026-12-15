@@ -40,53 +40,71 @@ render only outside collab-prod.
 {{- end -}}
 {{- end -}}
 {{/*
-"true" for a load-test release: loadTest: true (values-loadtest.yaml,
-values-loadtest-edge.yaml), or an edge limit above production's, flagged or
-not. Call after collab.edgeRateLimit.check, which validates the numbers.
-*/}}
-{{- define "collab.isLoadTest" -}}
-{{- $lt := .Values.loadTest -}}
-{{- $max := include "collab.edgeRateLimit.prodMax" . | fromJson -}}
-{{- range $key := list "average" "burst" -}}
-{{- if gt (float64 (get $.Values.ingress.rateLimit $key)) (float64 (get $max $key)) -}}
-{{- $lt = true -}}
-{{- end -}}
-{{- end -}}
-{{- if $lt -}}true{{- end -}}
-{{- end -}}
-{{/*
-Who gets which route (#242). Traefik sends a request to the most specific
-matching rule, and two releases with the same rule tie on their router names,
-so an Ingress without a host outside collab-prod could take production's
-traffic. Outside collab-prod a route therefore needs a host, and a load test
-a host of its own whose first label starts with "loadtest"
-(loadtest.<domain>). collab-prod refuses such a host, so a load-test host can
-never be production's.
-Any other release's host is also checked against the host production is
-served on (#250): a host-less production Ingress loses to any Ingress naming
-that host (the ALB DNS name today, the .kz domain later). So outside
-collab-prod a host's first label must be "dev" or start with "loadtest"
-(lower case, no wildcard, no trailing dot), and collab-prod refuses both, so
-the two sets never meet.
+Who gets which route (#242, #250), on top of collab.checkHost below. Traefik
+sends a request to the most specific matching rule, so a release outside
+collab-prod must never name a host that production, or another release, is
+served on. Hosts are compared lower-case and without a trailing dot, as the
+Ingress renders them. Outside collab-prod:
+- a host's first label must be "dev" or start with "loadtest"
+  (dev.<domain>, loadtest.<domain>), and collab-prod refuses both, so the two
+  sets never meet, whatever production's hosts are later (#250);
+- dev.* hosts are collab-dev's own (its load-test overlays of #183 and #187
+  run on them); every other namespace, such as one made for a load test,
+  needs loadtest* hosts, so it takes neither production's nor dev's traffic
+  (#242).
+An empty ingress.hosts is refused by collab.checkHost (ingress.yaml).
 */}}
 {{- define "collab.route.check" -}}
-{{- $host := toString (.Values.ingress.host | default "") -}}
-{{- if eq .Release.Namespace "collab-prod" -}}
-{{- if regexMatch "^(?i)loadtest" $host -}}
-{{- fail (printf "ingress.host=%s is for load tests and must not be deployed to collab-prod" $host) -}}
+{{- $ns := .Release.Namespace -}}
+{{- $enabled := .Values.ingress.enabled -}}
+{{- range $h := (.Values.ingress.hosts | default list) -}}
+{{- $host := $h | toString | lower | trimSuffix "." -}}
+{{- if eq $ns "collab-prod" -}}
+{{- if hasPrefix "loadtest" $host -}}
+{{- fail (printf "ingress.hosts: %s is for load tests and must not be deployed to collab-prod" $h) -}}
 {{- end -}}
-{{- if regexMatch "^(?i)dev\\." $host -}}
-{{- fail (printf "ingress.host=%s is for other namespaces and must not be deployed to collab-prod" $host) -}}
+{{- if hasPrefix "dev." $host -}}
+{{- fail (printf "ingress.hosts: %s is for other namespaces and must not be deployed to collab-prod" $h) -}}
 {{- end -}}
-{{- else if .Values.ingress.enabled -}}
-{{- if not $host -}}
-{{- fail (printf "ingress.host is empty: outside collab-prod a route needs its own host, or the release in %s shares production's route (an empty host matches every request). Set ingress.host (dev.<domain>, or loadtest.<domain> for a load test) or ingress.enabled: false" .Release.Namespace) -}}
-{{- end -}}
-{{- if and (eq (include "collab.isLoadTest" .) "true") (not (regexMatch "^loadtest[a-z0-9-]*\\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $host)) -}}
-{{- fail (printf "ingress.host=%s: a load test (loadTest: true or a raised ingress.rateLimit) with a route needs its own host, and its first label must start with loadtest (loadtest.<domain>), which collab-prod refuses" $host) -}}
-{{- end -}}
+{{- else if $enabled -}}
 {{- if not (regexMatch "^(dev|loadtest[a-z0-9-]*)\\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $host) -}}
-{{- fail (printf "ingress.host=%s: outside collab-prod a host's first label must be dev or start with loadtest (dev.<domain>, loadtest.<domain>), which collab-prod refuses, so no other release takes production's host (the ALB name or the domain)" $host) -}}
+{{- fail (printf "ingress.hosts: %s: outside collab-prod (here %s) a host's first label must be dev or start with loadtest (dev.<domain>, loadtest.<domain>), which collab-prod refuses, so no other release takes production's host" $h $ns) -}}
+{{- end -}}
+{{- if and (ne $ns "collab-dev") (not (hasPrefix "loadtest" $host)) -}}
+{{- fail (printf "ingress.hosts: %s: dev.* hosts are collab-dev's; a release in %s (a load test, for example) needs its own hosts, whose first label must start with loadtest (loadtest.<domain>), which collab-prod refuses" $h $ns) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+Hosts that only the collab-prod release may serve (#250, #289). Traefik
+gives the longest rule the priority, so any other release naming one of these
+(or a host-less catch-all) could take production's traffic, onto another
+release and another database. Keep in step with values-prod.yaml (ingress.hosts,
+obs.host) and the Route 53 records in infra/environments/prod/main.tf.
+*/ -}}
+{{- define "collab.productionHosts" -}}collabeditor.com api.collabeditor.com obs.collabeditor.com{{- end -}}
+
+{{- /*
+collab.checkHost (dict "ns" .Release.Namespace "host" <host>) fails the render
+when <host> may not be served from that namespace. Hosts are compared
+lower-case and without a trailing dot, as DNS and Traefik compare them.
+*/ -}}
+{{- define "collab.checkHost" -}}
+{{- $host := .host | toString | lower | trimSuffix "." -}}
+{{- if not $host -}}
+{{- fail (printf "route check (#250) in %s: an Ingress rule without a host catches every Host on the shared ALB; set ingress.hosts (a list). Only collab-prod has the host-less /healthz rule (ingress.healthCheckRoute)" .ns) -}}
+{{- end -}}
+{{- if ne .ns "collab-prod" -}}
+{{- if contains "*" $host -}}
+{{- fail (printf "route check (#250) in %s: wildcard host %q could cover production's hosts; outside collab-prod name exact hosts such as dev.collabeditor.com" .ns .host) -}}
+{{- end -}}
+{{- if or (eq $host "elb.amazonaws.com") (hasSuffix ".elb.amazonaws.com" $host) -}}
+{{- fail (printf "route check (#250) in %s: %q is the shared ALB's DNS name, which only collab-prod may serve" .ns .host) -}}
+{{- end -}}
+{{- if has $host (splitList " " (include "collab.productionHosts" .)) -}}
+{{- fail (printf "route check (#250) in %s: %q is a production host, which only collab-prod may serve" .ns .host) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

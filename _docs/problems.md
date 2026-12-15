@@ -15,16 +15,42 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 |---|---|---|---|---|---|
 | P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
 | P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | The public endpoint is plain HTTP: **for testing only** | #11 | postponed by the user (2026-12-10) | - |
+| P-03 | P1 | HTTPS on collabeditor.com: live, HSTS live, SSL Labs A+; subdomains in review | #11 | in review, then the owner's import, plan approval and apply | #289, `issue-289-subdomains` |
 | P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
 | P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
 | P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
-| P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | open | - |
+| P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | in review | `issue-214-invalid-text` |
 | P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
+| P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
+| P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
+| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | open | - |
+| P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 
 ## Details
+
+### P-17 No pre-deploy migration Job
+- **Where:** `deploy/helm/collab-editor/templates/` (no hook), `scripts/deploy-eks.sh`, `deploy/k8s/deployer-rbac.yaml` (no `jobs` rule), `backend/main.go` (`server migrate`, start-time `ensureSchema`)
+- **Cause:** `server migrate` exists (#178) but nothing runs it before a rollout; the new pods apply the schema themselves. Found by the QA audit of #11, criterion 8.
+- **Done:** groomed, decision recorded: a Helm `pre-install,pre-upgrade` hook Job runs `server migrate`; the start-time check stays as a no-op guard. Implemented: `templates/migrate-job.yaml` (direct URL from `DATABASE_LISTEN_URL`), `deploy-eks.sh` prints the Job logs on failure, `batch/jobs` in both Roles, chart test 8, docs.
+- **Left:** review and QA; an admin applies `deployer-rbac.yaml` BEFORE the merge's deploy (else the deploy fails); one green Deploy run with the Job in dev and prod; the failing-migration drill on dev (`deploy.md`, owner approval).
+
+### P-18 The `production` environment is not locked to main
+- **Where:** GitHub environment `production` settings; the prod OIDC role trusts only `environment:production`.
+- **Cause:** `deployment_branch_policy` null, `prevent_self_review` false, `can_admins_bypass` true: a branch workflow can reach prod credentials. QA audit of #11, criterion 9.
+- **Left:** owner settings change (branch policy `main` only, prevent self-review, decide on admin bypass), recorded in `deploy.md`.
+
+### P-19 Prod Terraform drift
+- **Where:** `infra/environments/prod` (`aws_cloudwatch_log_group.rds_postgresql`, `aws_db_instance.main`, `aws_iam_role_policy.oncall`, `aws_lambda_function.oncall`)
+- **Cause:** #141 and the #118 on-call changes were merged but never applied; the plan exits 2 (1 add, 3 change). QA audit of #11, criteria 4 and 15.
+- **Left:** owner reviews the plan and cost, applies, then verifies (plan exits 0, PostgreSQL log lines in CloudWatch, Lambda runs the merged code). Related: P-11.
+
+### P-16 A stale deploy run blocks newer runs and can roll prod back
+- **Where:** `.github/workflows/deploy.yml` (workflow-level `concurrency: deploy`), `scripts/deploy-guard.sh`
+- **Cause:** a run waiting for the `production` approval held the group; newer runs queued behind it; approving the old run deployed an old image.
+- **Done:** no workflow-level group; job-level groups (never cancelling a running rollout); a `supersede` job cancels older runs that are only waiting; `deploy-prod` refuses a SHA that is not the head of `main` before any AWS access. Test: `scripts/test-deploy-guard.sh` (CI job `chart`), reproduced first as `test: reproduce #281`.
+- **Left:** QA and review. actionlint was not run locally (no Docker); the CI `workflows` job runs it. An old run is cancelled only when a newer one reaches the gate.
 
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`
@@ -40,9 +66,18 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 
 ### P-03 The public endpoint is plain HTTP, for testing only
 - **Decision (2026-12-10):** the `.kz` domain and HTTPS are postponed. Until then the HTTP endpoint is a test environment: no real users, no real passwords, no private documents.
+- **Decision (2026-12-14):** resumed. The instructor allowed a `.com` domain instead of `.kz`, so the `.kz` hosting rules do not apply. `domain_name` now accepts any lowercase hostname.
 - **Where:** `values-prod.yaml` (`appEnv: development`), `PROD_URL` in `deploy.yml`. Terraform already has the HTTPS listener and certificate, enabled by `domain_name`.
 - **Effect:** passwords and session cookies travel unencrypted.
-- **Left, when resumed:** register the domain, set `domain_name` and `route53_zone_id`, apply after approval, set `appEnv: production` and the ingress host, update `PROD_URL`.
+- **Done:** `collabeditor.com` registered at Porkbun (2026-12-14). Terraform manages its Route 53 zone (`dns.auto.tfvars`, `_docs/deploy.md`, "Domain and HTTPS").
+- **Done (2026-12-14):** zone applied and delegated from Porkbun; the A record `collabeditor.com` → ALB exists, so the domain serves the app over plain HTTP.
+- **Correction (2026-12-14):** the SCP is a region restriction, not a KMS ban: simulated with `aws:RequestedRegion=ap-southeast-2`, `kms:Encrypt` and `CreateListener` are allowed. What fails is calls from the CLI credentials of `aws login` (profile `collab`) that make AWS act on our behalf with KMS: ACM `RequestCertificate` and ELB `CreateListener` with a certificate both fail with AccessDenied "An unknown error occurred", while the same role in the console succeeds. The first apply had switched the HTTP listener to redirect before the certificate failed, so prod was down for about 3 minutes until it was set back to forward.
+- **Done (2026-12-14):** the certificate and the HTTPS listener were created in the console (the CLI calls failed as above) and imported into Terraform; Terraform added the validation record, the tags and the HTTP → HTTPS redirect. `https://collabeditor.com` answers (`/healthz` 200, `/api/me` 401, Amazon RSA 2048 certificate until 2027-06-30, renewed by ACM); the targeted plan shows no changes.
+- **Done (2026-12-15):** merged (`edfe00f`) and deployed (`41510e3`, run 49375005627): prod runs `APP_ENV=production`, the session cookie is `Secure`, the smoke test uses `https://collabeditor.com`. Before it, a stale run from 2026-12-12 was approved and prod ran `c2d3e87` for about 10 minutes (#281).
+- **In review (2026-12-15):** HSTS through a Traefik `headers` Middleware in the chart, branch `issue-277-hsts`; verify with `curl -sI https://collabeditor.com` after the deploy.
+- **Done (2026-12-15):** HSTS live (#277, `035353b`, run 49379980342): `max-age=31536000` on every path. CI runs the prod Terraform tests (#278, `74bb3f7`); `dns.auto.tfvars` is now tracked. A stale waiting deploy run can no longer roll prod back (#281, `83c4808`). The owner created a certificate for `collabeditor.com` + `*.collabeditor.com` in the console and set it on the HTTPS listener; Terraform still holds the old one until #289 imports it, so do not apply before #289. SSL Labs: **A+** on both ALB addresses, TLS 1.2/1.3 only (`docs/infra/tls-proof.png`, `docs/infra/tls-proof-endpoints.png`).
+- **In review (2026-12-15):** #289 and the route side of #250 on `issue-289-subdomains`: Terraform has the wildcard SAN, one deduplicated validation record and alias records for `api.`, `dev.`, `obs.`; the chart serves `collabeditor.com` + `api.` from prod (plus a host-less `/healthz` for the ALB health check), `dev.` from `collab-dev`, a 302 from `obs.` to the RED dashboard, HSTS `includeSubDomains`, and refuses production's hosts, the ALB name and wildcards outside `collab-prod`. The certificate import and the targeted apply are owner steps (`_docs/deploy.md`, "Import the wildcard certificate"); until the import, a plan would replace the certificate.
+- **Left:** QA and review; the owner's import, plan approval and apply; after the deploy, `curl` checks of the four hosts; a live login and `wss://` check with a real account.
 
 ### P-04 No browser tests on `main`
 - **Where:** `e2e/`, `scripts/e2e-server.sh`, `.github/workflows/e2e.yml` on the branch
@@ -70,14 +105,15 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Left:** QA and review, owner approval of the plan and cost before any apply (#11), and verification that PostgreSQL log lines arrive in CloudWatch after deployment.
 
 ### P-12 Titles and usernames with a NUL byte or invalid UTF-8 answer 500
-- **Where:** `validTitle` in `backend/documents.go`; the `{username}` path values and the transfer body in `backend/members.go` and `backend/access.go`
+- **Where:** `validTitle` (create, rename, version names); the `{username}` path values and the transfer body in `backend/members.go` and `backend/access.go`
 - **Cause:** PostgreSQL text refuses NUL and invalid UTF-8 (SQLSTATE 22021), and these inputs reach SQL unchecked. Found while fixing #208, which covered only `?q=` (#179).
-- **Left:** everything: 400 for such a title, "not found" for such a username, with regression tests.
+- **Done:** one input check in `backend/input.go`: `validText` (valid UTF-8, no NUL) backs `validTitle` (400) and the `?q=` search; `validUsername` (`usernameRE`) answers a name no account can have as an unknown user (404) before any query, in add/remove member, approve/deny access request and transfer, and is the check register and login already used. The WebSocket carries only binary frames. Regression test `TestInvalidTextIsRefused`.
+- **Left:** QA and review.
 
 ### P-15 Every pod start locks `documents` and `doc_updates` with the schema DDL
 - **Where:** `applySchema` in `backend/store.go`, called by `run` in `backend/main.go`; `backend/db/schema.sql`
 - **Cause:** every start ran all of `schema.sql`; its `ALTER TABLE`, `DROP/CREATE TRIGGER` and `CREATE INDEX IF NOT EXISTS` lock the tables before checking whether anything changes, so a start waits for open writes and every later write queues behind it. With the HPA on (#176) this would happen at each scale-out, at peak traffic.
-- **Done:** `schema_version` holds the version (`-- schema-version: N` in the file) and hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it records the same version and hash or a newer version, otherwise takes the advisory lock, re-checks, applies and records both. An older file is never applied, so the old pods of a rollout or a rollback neither lock the tables again nor replace newer function bodies (#204). An apply first takes ACCESS EXCLUSIVE on every existing table, so the file's statements wait for nothing (#215). It asks for its first table (the one the last attempt failed on, else the first by name) while it holds none of the app's and waits up to 2 s for it: that wait cannot make anyone a deadlock victim, so it outwaits transactions up to 2 s on the busiest table and cancels a blocking autovacuum after `deadlock_timeout` (#240). Every later table waits only until less than half of `deadlock_timeout` (499 ms by default; at most 2 s) has passed since that first request, then `NOWAIT`, so a request that waits for the apply finds it holding everything or nothing by the time its deadlock check runs and is not the victim (#220). A failed attempt rolls back, holding nothing, so reads and writes of a table never queue behind one attempt for more than 2 s (#205). It retries after half to all of `deadlock_timeout` when a later table was busy, beginning with that table, and with a 1 s backoff doubling to 8 s when the first table stayed busy for 2 s, until the start (30 s) or `server migrate` (5 min) gives up and exits non-zero. Limits: a request can still be the deadlock victim (a) when it had already waited more than half of `deadlock_timeout` for another transaction when the attempt began and that transaction then waits for a table the apply holds (#241; the app's request paths do not hold a lock that long, so it needs a stalled client or a new path), and (b) in the last 10 s before the start or `migrate` gives up, where later tables wait up to 2 s as before #220, because traffic that always holds `users` and `documents` in both orders leaves no other way through (#240). `server migrate` applies the schema and exits.
+- **Done:** `schema_version` holds the version (`-- schema-version: N` in the file) and hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it records the same version and hash or a newer version, otherwise takes the advisory lock, re-checks, applies and records both. An older file is never applied, so the old pods of a rollout or a rollback neither lock the tables again nor replace newer function bodies (#204). An apply first takes ACCESS EXCLUSIVE on every existing table, so the file's statements wait for nothing (#215). It asks for its first table (the one the last attempt failed on, else the first by name) while it holds none of the app's and waits up to 2 s for it: that wait cannot make anyone a deadlock victim, so it outwaits transactions up to 2 s on the busiest table and cancels a blocking autovacuum after `deadlock_timeout` (#240), as long as `deadlock_timeout` is under 2 s (the PostgreSQL and RDS default is 1 s); with 2 s or more an autovacuum blocks every attempt until it ends (#248). Every later table waits only until less than half of `deadlock_timeout` (499 ms by default; at most 2 s) has passed since that first request, then `NOWAIT`, so a request that waits for the apply finds it holding everything or nothing by the time its deadlock check runs and is not the victim (#220). A failed attempt rolls back, holding nothing, so reads and writes of a table never queue behind one attempt for more than 2 s (#205). It retries after half to all of `deadlock_timeout` when a later table was busy (that pause is kept between 50 ms and 8 s, so above a `deadlock_timeout` of 8 s it is less than half; #248), beginning with that table, and with a 1 s backoff doubling to 8 s when the first table stayed busy for 2 s, until the start (30 s) or `server migrate` (5 min) gives up and exits non-zero. Limits: a request can still be the deadlock victim (a) when it had already waited more than half of `deadlock_timeout` for another transaction when the attempt began and that transaction then waits for a table the apply holds (#241; the app's request paths do not hold a lock that long, so it needs a stalled client or a new path), and (b) in the last 10 s before the start or `migrate` gives up, where later tables wait up to 2 s as before #220, because traffic that always holds `users` and `documents` in both orders leaves no other way through (#240). `server migrate` applies the schema and exits.
 - **Left:** QA and review. Running `migrate` as a job before the rollout is #11. A rollback to an image from before #178 runs its file without recording a version; its file equals version 1, so nothing is downgraded today.
 
 ## Solved

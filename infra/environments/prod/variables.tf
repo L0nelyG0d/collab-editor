@@ -48,24 +48,34 @@ variable "github_oidc_subject_prefix" {
   default = "repo:L0nelyG0d@161339364/collab-editor@1485008150"
 }
 
-variable "domain_name" {
-  description = "Registered .kz application hostname. Null plans a temporary HTTP ALB endpoint only."
+variable "hosted_zone_name" {
+  description = "Registered domain whose public Route 53 zone Terraform manages (#11). Set its name servers at the registrar from the name_servers output. Null creates no zone."
   type        = string
   default     = null
 
   validation {
-    condition     = var.domain_name == null || endswith(var.domain_name, ".kz")
-    error_message = "Production domain must be a registered .kz name."
+    condition     = var.hosted_zone_name == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.hosted_zone_name))
+    error_message = "hosted_zone_name must be a lowercase domain such as example.com, without scheme, port or trailing dot."
   }
 }
 
-variable "route53_zone_id" {
-  description = "Existing Route 53 public hosted zone for domain_name. Required with domain_name."
+variable "domain_name" {
+  description = "Application hostname in hosted_zone_name (.com allowed by the instructor, 2026-12-14). Null plans a temporary HTTP ALB endpoint only. Set it only after the registrar delegates to the zone, or certificate validation waits."
   type        = string
   default     = null
 
   validation {
-    condition     = (var.domain_name == null) == (var.route53_zone_id == null)
-    error_message = "domain_name and route53_zone_id must be provided together."
+    condition     = var.domain_name == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.domain_name))
+    error_message = "Production domain must be a lowercase hostname such as example.com, without scheme, port or trailing dot."
+  }
+
+  validation {
+    condition = var.domain_name == null || (
+      var.hosted_zone_name != null && (
+        var.domain_name == coalesce(var.hosted_zone_name, "-") ||
+        endswith(coalesce(var.domain_name, "-"), ".${coalesce(var.hosted_zone_name, "-")}")
+      )
+    )
+    error_message = "domain_name needs hosted_zone_name and must be that domain or a name inside it."
   }
 }

@@ -111,3 +111,29 @@ rm -f "$base/calls"
 	|| fail "deploy-eks.sh refused the load-test overlay for collab-dev: $(cat "$base/deploy.log")"
 grep -q -- "-f $chart/values-dev.yaml -f $chart/values-loadtest.yaml" "$base/calls" || fail "deploy-eks.sh did not layer both values files: $(cat "$base/calls")"
 echo "ok 6 - deploy-eks.sh keeps the load-test limits out of collab-prod"
+
+# 7. A failed migrate Job (#295, #299): in GitHub Actions deploy-eks.sh must
+# not run `kubectl logs` (the Actions log is public; migrate errors name the
+# database host and may quote rows). Outside CI it may print them.
+fstubs="$base/failstubs"
+mkdir -p "$fstubs"
+for c in aws terraform kubectl jq; do cp "$stubs/$c" "$fstubs/$c"; done
+printf '#!/bin/sh\necho "helm $*" >>"%s/calls"\ncase "$*" in "upgrade --install collab-editor"*) exit 1 ;; esac\n' "$base" >"$fstubs/helm"
+chmod +x "$fstubs/helm"
+# As the Deploy workflow runs it (DEPLOY_APP_ONLY=1): an admin's dev deploy
+# first compares dev's JWT_SECRET with production's (#249), which these empty
+# stubs cannot answer, so it would stop before helm.
+for ci in true ""; do
+	rm -f "$base/calls"
+	if (cd "$ROOT" && PATH="$fstubs:$PATH" GITHUB_ACTIONS="$ci" CLUSTER_NAME=c ECR_REPOSITORY_URL=r DEPLOY_APP_ONLY=1 \
+		scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml") >"$base/deploy.log" 2>&1; then
+		fail "deploy-eks.sh succeeded although helm failed"
+	fi
+	if [ -n "$ci" ]; then
+		! grep -q 'kubectl .*logs' "$base/calls" || fail "deploy-eks.sh ran kubectl logs in GitHub Actions: $(cat "$base/calls")"
+		grep -q 'kubectl -n collab-dev logs job/collab-editor-migrate' "$base/deploy.log" || fail "the CI failure output does not name the command to read the logs"
+	else
+		grep -q 'kubectl -n collab-dev logs job/collab-editor-migrate' "$base/calls" || fail "outside CI the migrate Job logs are not printed"
+	fi
+done
+echo "ok 7 - deploy-eks.sh prints no migrate Job logs in GitHub Actions"

@@ -156,6 +156,7 @@ export interface paths {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -254,6 +255,7 @@ export interface paths {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -274,6 +276,7 @@ export interface paths {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -718,6 +721,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description Trimmed; 1 to 200 characters of UTF-8 text without NUL, else 400 */
                     title: string;
                 };
             };
@@ -863,6 +867,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description Trimmed; 1 to 200 characters of UTF-8 text without NUL, else 400 */
                     title: string;
                 };
             };
@@ -963,6 +968,7 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -1038,6 +1044,7 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -1329,6 +1336,7 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -1413,6 +1421,7 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+                /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                 username: string;
             };
             cookie?: never;
@@ -1467,6 +1476,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user */
                     username: string;
                 };
             };
@@ -1582,6 +1592,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description Trimmed; 1 to 200 characters of UTF-8 text without NUL, else 400 */
                     name: string;
                     /** Format: byte */
                     state: string;

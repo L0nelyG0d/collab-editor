@@ -54,7 +54,7 @@ type Server struct {
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
 	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout, Limits: defaultLimits, RateLimits: defaultRateLimits}
-	s.limiter = newLimiter(db, func() time.Time { return s.Now() }, func() time.Duration { return s.RateLimits.Window })
+	s.limiter = newLimiter(db, func() time.Duration { return s.RateLimits.Window })
 	s.hub = newHub(db)
 	s.hub.maxStorage = func() int64 { return s.Limits.StoragePerUser }
 	s.hub.logger = s.logger

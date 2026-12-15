@@ -5,20 +5,24 @@
 # address gets up to 2 x these numbers.
 #
 # Layer it over the namespace's own values file, for a namespace other than
-# collab-prod, with a host of its own that starts with loadtest and a runtime
-# secret of its own (#242):
+# collab-prod. collab-dev runs it on its own host (dev.collabeditor.com); any
+# other namespace needs hosts of its own whose first label starts with
+# loadtest, and a runtime secret of its own (#242):
 #
 #   NAMESPACE_RUNTIME_SECRET_ID=<its own secret> \
 #   scripts/deploy-eks.sh <git-sha> collab-loadtest \
 #     deploy/helm/collab-editor/values-prod.yaml \
-#     deploy/helm/collab-editor/values-loadtest-edge.yaml <file with ingress.host: loadtest.<domain>>
+#     deploy/helm/collab-editor/values-loadtest-edge.yaml <hosts file>
 #
-# The chart refuses a load test with a route but no such host, so it never
-# shares production's route, and deploy-eks.sh never hands it the production
-# secret or database. Never for collab-prod: the chart fails there for any
-# ingress.rateLimit above the production limit, whatever the file is called,
-# and deploy-eks.sh renders the chart before it touches AWS. Close the window
-# with helm uninstall (_docs/deploy.md, "Load-test window").
+# where the hosts file sets ingress.hosts: [loadtest.collabeditor.com],
+# ingress.healthCheckRoute: false and obs.redirectURL: "" (both prod-only).
+# Outside collab-dev the chart refuses any host but loadtest*.<domain>, so a
+# load test never shares production's or dev's route, and deploy-eks.sh never
+# hands it the production secret or database. Never for collab-prod: the
+# chart fails there for any ingress.rateLimit above the production limit,
+# whatever the file is called, and deploy-eks.sh renders the chart before it
+# touches AWS. Close the window with helm uninstall (_docs/deploy.md,
+# "Load-test window").
 # Marks a load-test overlay (deploy-eks.sh also refuses it by this flag and by
 # its name); the refusal that cannot be renamed away is the chart's check of
 # the limits themselves.

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -74,13 +73,6 @@ func docIDFromPath(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(id), true
-}
-
-// validTitle trims title and checks it is 1 to 200 characters.
-func validTitle(title string) (string, bool) {
-	title = strings.TrimSpace(title)
-	n := utf8.RuneCountInString(title)
-	return title, n >= 1 && n <= maxTitle
 }
 
 // roleSQL is the caller's effective role on document d, given the caller id
@@ -150,9 +142,9 @@ func (s *Server) createDocument(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	title, ok := validTitle(req.Title)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "title must be 1 to 200 characters")
+	title, msg := validTitle("title", req.Title)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	d := documentJSON{Title: title, Owner: u.Username, Role: roleOwner}
@@ -219,9 +211,9 @@ func (s *Server) renameDocument(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	title, ok := validTitle(req.Title)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "title must be 1 to 200 characters")
+	title, msg := validTitle("title", req.Title)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	err := s.DB.QueryRow(r.Context(),
@@ -457,7 +449,7 @@ func purgeOnce(ctx context.Context, db *pgxpool.Pool) (ran bool, deleted int64, 
 	// would lock expired rows in heap order, so the two could deadlock. A row
 	// an attempt holds is left for the next hour.
 	if _, err := tx.Exec(ctx, `DELETE FROM rate_limits WHERE key IN (
-		SELECT key FROM rate_limits WHERE reset_at <= now() FOR UPDATE SKIP LOCKED)`); err != nil {
+		SELECT key FROM rate_limits WHERE reset_at <= statement_timestamp() FOR UPDATE SKIP LOCKED)`); err != nil {
 		return false, 0, err
 	}
 	return true, deleted, tx.Commit(ctx)

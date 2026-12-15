@@ -2,6 +2,14 @@
 
 A real-time collaborative document editor. People sign up, create documents, share them with editors and viewers, and write together with live cursors, each person in their own ink. Edits made offline merge when the connection comes back. Documents keep named versions and comment threads.
 
+Live: https://collabeditor.com
+
+- API: https://api.collabeditor.com (the same production app)
+- Dev: https://dev.collabeditor.com (the `collab-dev` release, its own database)
+- Observability: https://obs.collabeditor.com (redirects to the CloudWatch RED dashboard; AWS console login)
+
+The three subdomains answer once the #289 Terraform change is applied and deployed (`_docs/deploy.md`, "Hostnames").
+
 The stack:
 - **Frontend:** React, Vite, TypeScript, TipTap and Yjs.
 - **Backend:** Go (`net/http`, `pgx`, `coder/websocket`).
@@ -81,6 +89,7 @@ In production the app's pool can go through an in-cluster PgBouncer (`deploy/hel
 
 - Through `DATABASE_URL` (the pool), keep every piece of state inside one transaction: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` (the schema lock and the trash-purge lock are both transaction-scoped), `SET LOCAL`, `NOTIFY` (delivered at commit).
 - Anything that needs one session for longer uses `DATABASE_LISTEN_URL`, straight to RDS: the `LISTEN` connection of cross-pod sync (#184, one per pod), a session-level `pg_advisory_lock`, a plain `SET`, a temporary table, a `search_path` given at connect. Count one such connection per pod against RDS `max_connections`.
+- CI enforces the first point: the Semgrep rule `go-session-state-through-pool` (`.github/quality/semgrep-rules/`, #231) fails a pull request that adds a plain `SET`, `set_config(..., false)`, `pg_advisory_lock` / `pg_try_advisory_lock`, `LISTEN`, `PREPARE` or a temporary table to backend code. A line that really runs on a `DATABASE_LISTEN_URL` connection says so with `// nosemgrep: go-session-state-through-pool`.
 - pgx uses unnamed statements on the pooled URL (`default_query_exec_mode=cache_describe`): PgBouncer 1.26.1 drops a client that sends again a named statement whose first Parse failed, which pgx's statement cache does.
 
 ## Architecture

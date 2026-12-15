@@ -89,7 +89,7 @@ ports:
         requestAcceptGraceTimeout: 5s
         graceTimeOut: 30s
   websecure:
-    # TLS ends at the ALB (ACM) once the .kz domain exists.
+    # TLS ends at the ALB (ACM) once the domain exists.
     expose:
       default: false
 
