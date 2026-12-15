@@ -25,7 +25,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
 | P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
 | P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
-| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | open | - |
+| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | in review (then owner settings + apply) | `issue-296-prod-env-guard` |
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 | P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
 
@@ -40,7 +40,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-18 The `production` environment is not locked to main
 - **Where:** GitHub environment `production` settings; the prod OIDC role trusts only `environment:production`.
 - **Cause:** `deployment_branch_policy` null, `prevent_self_review` false, `can_admins_bypass` true: a branch workflow can reach prod credentials. QA audit of #11, criterion 9.
-- **Left:** owner settings change (branch policy `main` only, prevent self-review, decide on admin bypass), recorded in `deploy.md`.
+- **Done (code, #296):** the prod role's AWS trust also requires `ref = refs/heads/main` and `job_workflow_ref = deploy.yml@refs/heads/main` (`oidc.tf`, test `tests/test_github_oidc_trust.py`); `deploy-prod` runs `scripts/prod-env-guard.sh` before any AWS access (test `scripts/test-prod-env-guard.sh`, CI job `workflows`).
+- **Left:** review and QA; owner steps in `deploy.md`, "Production environment (#296)": environment settings (main only, prevent self-review, admin bypass decision) before the merge, then the targeted `terraform apply` of `aws_iam_role.github_deploy`.
 
 ### P-19 Prod Terraform drift
 - **Where:** `infra/environments/prod` (`aws_cloudwatch_log_group.rds_postgresql`, `aws_db_instance.main`, `aws_iam_role_policy.oncall`, `aws_lambda_function.oncall`)
@@ -52,6 +53,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Cause:** a run waiting for the `production` approval held the group; newer runs queued behind it; approving the old run deployed an old image.
 - **Done:** no workflow-level group; job-level groups (never cancelling a running rollout); a `supersede` job cancels older runs that are only waiting; `deploy-prod` refuses a SHA that is not the head of `main` before any AWS access. Test: `scripts/test-deploy-guard.sh` (CI job `chart`), reproduced first as `test: reproduce #281`.
 - **Left:** QA and review. actionlint was not run locally (no Docker); the CI `workflows` job runs it. An old run is cancelled only when a newer one reaches the gate.
+- **#291:** the `supersede` selection moved to `scripts/supersede.sh` (older run, `waiting`, `production` only, not the head of `main`, same workflow, branch and repository; read again before the cancel) with offline tests `scripts/test-supersede.sh` (CI job `chart`); `deploy-prod` no longer needs `supersede` to succeed (`!cancelled()`). Reproduced first as `test: reproduce #291`.
 
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`

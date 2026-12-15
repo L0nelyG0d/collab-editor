@@ -27,8 +27,8 @@ services:
     environment:
       DATABASE_URL: postgres://collab:${POSTGRES_PASSWORD}@db:5432/collab?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env (make up creates it)}
-      # Plain HTTP on localhost needs a cookie without Secure; set
-      # APP_ENV=production behind HTTPS.
+      # Plain HTTP on localhost needs a cookie without Secure; behind HTTPS
+      # set COOKIE_SECURE=true (or APP_ENV=production), #294.
       APP_ENV: ${APP_ENV:-development}
       PORT: "8080"
     ports:

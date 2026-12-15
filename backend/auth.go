@@ -15,10 +15,16 @@ import (
 )
 
 const (
-	sessionCookie = "session"
-	sessionTTL    = 7 * 24 * time.Hour // cookie Max-Age and JWT exp
-	minPassword   = 8
-	maxPassword   = 72 // bcrypt ignores bytes beyond 72
+	// sessionCookie is the session cookie without Secure (plain-HTTP
+	// localhost). With Secure it is hostSessionCookie: the __Host- prefix
+	// makes the browser refuse it unless it is Secure, Path=/ and has no
+	// Domain, so no sibling subdomain (dev.collabeditor.com) can set or
+	// shadow production's session (#294).
+	sessionCookie     = "session"
+	hostSessionCookie = "__Host-session"
+	sessionTTL        = 7 * 24 * time.Hour // cookie Max-Age and JWT exp
+	minPassword       = 8
+	maxPassword       = 72 // bcrypt ignores bytes beyond 72
 )
 
 var usernameRE = regexp.MustCompile(`^[a-z0-9_-]{3,32}$`)
@@ -78,7 +84,10 @@ func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
 // invalid or expired token, or a deleted user, is (zero, false, nil); only
 // database failures are errors.
 func (s *Server) authenticate(r *http.Request) (User, bool, error) {
-	c, err := r.Cookie(sessionCookie)
+	// Only the cookie of this mode: a Secure server never reads a plain
+	// "session" cookie, which a sibling subdomain could set for the parent
+	// domain. Sessions issued before #294 log in again.
+	c, err := r.Cookie(s.sessionCookieName())
 	if err != nil || c.Value == "" {
 		return User{}, false, nil
 	}
@@ -115,10 +124,20 @@ func (s *Server) issueToken(userID int64) (string, error) {
 	}).SignedString(s.JWTSecret)
 }
 
+// sessionCookieName is the session cookie's name for this server's mode.
+func (s *Server) sessionCookieName() string {
+	if s.CookieSecure {
+		return hostSessionCookie
+	}
+	return sessionCookie
+}
+
+// setSessionCookie sets the session cookie: host-only (no Domain), Path=/,
+// and with Secure named __Host-session (see hostSessionCookie).
 func (s *Server) setSessionCookie(w http.ResponseWriter, value string, maxAge int) {
-	// nosemgrep: cookie-missing-secure -- Secure is CookieSecure, off only when APP_ENV=development
+	// nosemgrep: cookie-missing-secure -- Secure is CookieSecure: COOKIE_SECURE, or unless APP_ENV=development when unset
 	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge,
+		Name: s.sessionCookieName(), Value: value, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.CookieSecure,
 	})
 }

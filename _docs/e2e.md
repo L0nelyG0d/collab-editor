@@ -29,7 +29,7 @@ Locally Vite (:5173) proxies `/api` to Go (:8080). In the image Go serves the fr
 ## Authorization
 
 1. `guardWrites` (`server.go`) rejects writes from a foreign `Origin` (403) or with a body whose `Content-Type` is not `application/json` (415). Handlers decode the body themselves and answer malformed JSON with 400. With the SameSite=Lax cookie this is the CSRF defence.
-2. `requireAuth` (`auth.go`) checks the JWT in the `session` cookie (HS256, 7 days) and that the user exists. Tokens cannot be revoked: log out only clears the cookie.
+2. `requireAuth` (`auth.go`) checks the JWT in the session cookie (HS256, 7 days) and that the user exists. With `COOKIE_SECURE` (every HTTPS release, dev included) the cookie is `__Host-session` (Secure, Path=/, no Domain) and a plain `session` cookie is ignored; only plain-HTTP localhost uses `session` (#294). Tokens cannot be revoked: log out only clears the cookie.
 3. `loadDocument` derives the role on each request: owner, else the higher of the member role and the link role. No role gives 404; too low a role gives 403.
 4. Some writes check the right again in the database, so a change after step 3 cannot slip through: `renameDocument`, `saveVersion`, trash, restore and link access in the SQL condition, transfer and approving an access request under a row lock. `setMember` and `removeMember` do not: they rely on the check in the handler.
 5. The WebSocket handshake checks the session, the document access and the `Origin`. `room.join` reads the role again and refuses the connection if it changed. After that each `UPDATE` is checked against the connection's own write permission (`canWrite`), not the database; when a role changes, the hub closes the affected sockets.
