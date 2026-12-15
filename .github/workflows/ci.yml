@@ -108,6 +108,8 @@ jobs:
         run: scripts/test-deploy-eks.sh
       - name: Test the Deploy image push (same-commit race on the immutable tag, #290)
         run: scripts/test-ecr-push.sh
+      - name: Test the Deploy gates (image scan, green CI for a manual run, #323)
+        run: scripts/test-release-gates.py
       - name: Test the prod deploy guard (stale runs, #281)
         run: scripts/test-deploy-guard.sh
       - name: Test the supersede selection (stale waiting runs, #291)
@@ -142,6 +144,8 @@ jobs:
           persist-credentials: false
       - name: Build image
         run: docker build -t collab-editor:ci .
+      - name: Scan the image as the Deploy workflow does (any CRITICAL, fixable HIGH, #323)
+        run: scripts/scan-image.sh collab-editor:ci
       - name: Ensure secrets are not baked into the image
         run: |
           container_id="$(docker create collab-editor:ci)"
