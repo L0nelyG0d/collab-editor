@@ -14,9 +14,10 @@
 #   4. deploy-eks.sh refuses the same for collab-prod before any cloud call,
 #      and layers the overlay for another namespace
 #   5. a load test never gets production traffic or secrets (#242): outside
-#      collab-prod a route needs hosts (ingress.hosts), dev.* only in
-#      collab-dev and loadtest* hosts in any other namespace, both refused
-#      by collab-prod, never production's (the domain, the ALB name, #250;
+#      collab-prod a route needs hosts (ingress.hosts), and every route's
+#      host (ingress.hosts, obs.host) is dev.* only in collab-dev and
+#      loadtest* in any other namespace, both refused by collab-prod, never
+#      production's (the domain, the ALB name, #250;
 #      scripts/test-chart.sh checks main's list of production hosts), and
 #      deploy-eks.sh gives a namespace other than collab-dev and collab-prod
 #      only its own runtime secret, on its own database and user (as pgx
@@ -196,6 +197,24 @@ render -n collab-dev -f "$chart/values-dev.yaml" --set 'ingress.hosts={dev.colla
 render -n collab-prod-x -f "$chart/values-dev.yaml" --set 'ingress.hosts={loadtest-x.collab.invalid}' >/dev/null \
 	|| fail "a loadtest* host no longer renders outside collab-prod"
 render -n collab-prod -f "$chart/values-prod.yaml" >/dev/null || fail "production's own hosts no longer render for collab-prod"
+# The obs redirect Ingress (#289) is a route too: obs.host follows the same
+# per-host rule as ingress.hosts (red-team F1 on PR #236).
+obs=(--set obs.redirectURL=https://obs.invalid/)
+lt_own=("${lt[@]}" -f "$chart/values-loadtest-edge.yaml" -f "$base/lt-host.yaml" "${obs[@]}")
+expect_refused "obs.host: dev.collabeditor.com: dev.\* hosts are collab-dev's" "${lt_own[@]}" \
+	--set obs.host=dev.collabeditor.com
+expect_refused "obs.host: www.collabeditor.com: outside collab-prod" "${lt_own[@]}" --set obs.host=www.collabeditor.com
+expect_refused "obs.host: www.collabeditor.com: outside collab-prod" -n collab-dev -f "$chart/values-dev.yaml" \
+	"${obs[@]}" --set obs.host=www.collabeditor.com
+expect_refused "obs.host: LoadTest.collabeditor.com is for load tests and must not be deployed to collab-prod" \
+	-n collab-prod -f "$chart/values-prod.yaml" --set obs.host=LoadTest.collabeditor.com
+expect_refused "obs.host: DEV.collabeditor.com. is for other namespaces and must not be deployed to collab-prod" \
+	-n collab-prod -f "$chart/values-prod.yaml" --set obs.host=DEV.collabeditor.com.
+ing="$(render "${lt_own[@]}" --set obs.host=loadtest-obs.collab.invalid)" \
+	|| fail "a loadtest* obs.host no longer renders outside collab-prod: $ing"
+grep -q '^    - host: "loadtest-obs.collab.invalid"$' <<<"$ing" || fail "the loadtest* obs Ingress lacks its host: $ing"
+ing="$(render -n collab-prod -f "$chart/values-prod.yaml")" || fail "production's obs host no longer renders: $ing"
+grep -q '^    - host: "obs.collabeditor.com"$' <<<"$ing" || fail "production's obs Ingress is not on obs.collabeditor.com: $ing"
 
 # deploy-eks.sh: refused before any cloud call without a load-test host or a
 # secret of the namespace's own; never the production secret or database.
