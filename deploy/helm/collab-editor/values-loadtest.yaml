@@ -14,6 +14,8 @@
 # (values-loadtest-edge.yaml, #187).
 loadTest: true
 
+# In collab-prod the chart also refuses these by value, with or without
+# loadTest (#224).
 rateLimits:
   window: 15m
   loginPerUserIP: 1000

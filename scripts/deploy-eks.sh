@@ -70,8 +70,9 @@ cd "$root"
 # app limits of #183, the edge limit of #187) or flagged loadTest: true. By
 # the values themselves, which a renamed or unflagged copy cannot dodge: the
 # chart is rendered offline with exactly the files and namespace of this
-# deploy, and its own checks fail in collab-prod for loadTest: true and for an
-# edge limit above production's (templates/_helpers.tpl).
+# deploy, and its own checks fail in collab-prod for loadTest: true, for login
+# and register limits looser than production's (#224) and for an edge limit
+# above production's (templates/_helpers.tpl).
 values_args=()
 for f in "${values[@]}"; do
   [[ -f "$f" ]] || { echo "values file $f not found" >&2; exit 1; }
