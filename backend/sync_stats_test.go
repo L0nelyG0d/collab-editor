@@ -51,45 +51,7 @@ func TestSyncStatsJoinLeave(t *testing.T) {
 		t.Helper()
 		ticks <- time.Unix(tick, 0)
 		line := <-lines
-		var record map[string]any
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatal(err)
-		}
-		allowed := map[string]bool{"time": true,
-			"level":                    true,
-			"msg":                      true,
-			"open_sockets":             true,
-			"joined_sockets":           true,
-			"rooms":                    true,
-			"joins_in_progress":        true,
-			"frames_in":                true,
-			"frames_out":               true,
-			"queued_bytes":             true,
-			"pool_acquired":            true,
-			"pool_idle":                true,
-			"pool_max":                 true,
-			"pool_acquire_count":       true,
-			"pool_empty_acquire_count": true,
-			"pool_acquire_wait":        true}
-		for key := range record {
-			if !allowed[key] {
-				t.Errorf("unexpected sync_stats field %q", key)
-			}
-		}
-		for key := range allowed {
-			if _, ok := record[key]; !ok {
-				t.Errorf("sync_stats missing %s", key)
-			}
-		}
-
-		if record["msg"] != "sync_stats" || record["joined_sockets"] != wantJoined || record["rooms"] != float64(1) || record["joins_in_progress"] != float64(0) {
-			t.Errorf("unexpected record for %v joined sockets: %s", wantJoined, line)
-		}
-		for _, private := range []string{s.id, s.ownerUser.Username} {
-			if strings.Contains(line, private) {
-				t.Errorf("sync_stats contains private identifier %q", private)
-			}
-		}
+		checkSyncStatsRecord(t, line, wantJoined, s)
 	}
 	readRecord(1, 2)
 	if err := viewer.conn.Close(websocket.StatusNormalClosure, "bye"); err != nil {
@@ -104,6 +66,51 @@ func TestSyncStatsJoinLeave(t *testing.T) {
 	rm.post(func() {})
 	readRecord(2, 1)
 	defer owner.conn.CloseNow() //nolint:errcheck // the remaining owner socket is cleaned up
+}
+
+func checkSyncStatsRecord(t *testing.T, line string, wantJoined float64, s sharedDoc) {
+	t.Helper()
+	var record map[string]any
+	if err := json.Unmarshal([]byte(line), &record); err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{
+		"time":                     true,
+		"level":                    true,
+		"msg":                      true,
+		"open_sockets":             true,
+		"joined_sockets":           true,
+		"rooms":                    true,
+		"joins_in_progress":        true,
+		"frames_in":                true,
+		"frames_out":               true,
+		"queued_bytes":             true,
+		"pool_acquired":            true,
+		"pool_idle":                true,
+		"pool_max":                 true,
+		"pool_acquire_count":       true,
+		"pool_empty_acquire_count": true,
+		"pool_acquire_wait":        true,
+	}
+	for key := range record {
+		if !allowed[key] {
+			t.Errorf("unexpected sync_stats field %q", key)
+		}
+	}
+	for key := range allowed {
+		if _, ok := record[key]; !ok {
+			t.Errorf("sync_stats missing %s", key)
+		}
+	}
+
+	if record["msg"] != "sync_stats" || record["joined_sockets"] != wantJoined || record["rooms"] != float64(1) || record["joins_in_progress"] != float64(0) {
+		t.Errorf("unexpected record for %v joined sockets: %s", wantJoined, line)
+	}
+	for _, private := range []string{s.id, s.ownerUser.Username} {
+		if strings.Contains(line, private) {
+			t.Errorf("sync_stats contains private identifier %q", private)
+		}
+	}
 }
 
 func TestSyncStatsFakeClockAndPrivacy(t *testing.T) {
