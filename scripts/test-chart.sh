@@ -3,7 +3,9 @@
 #
 #   1. prod sends Strict-Transport-Security from the edge (#277): a Traefik
 #      headers Middleware with a one-year max-age and forceSTSHeader (TLS ends
-#      at the ALB, so Traefik sees plain HTTP), referenced by the Ingress
+#      at the ALB, so Traefik sees plain HTTP), referenced by the Ingress, and
+#      first in every Ingress's chain (#284), so the rate limit's own 429 and
+#      the obs redirect carry it too
 #   2. includeSubDomains is on (every subdomain is HTTPS only, #289); preload
 #      stays off
 #   3. ingress.hsts.enabled=false removes the Middleware and its reference
@@ -12,7 +14,8 @@
 #      obs.), no ALB DNS name (*.elb.amazonaws.com) and no wildcard host
 #   5. prod serves collabeditor.com and api.collabeditor.com, and /healthz for
 #      any Host (the ALB health check sends the node IP)
-#   6. dev serves dev.collabeditor.com only, with HSTS (#289)
+#   6. dev serves dev.collabeditor.com only, with HSTS (#289), first in the
+#      chain (#284)
 #   7. obs.collabeditor.com redirects (302) to obs.redirectURL in prod only,
 #      and nothing renders while the URL is empty
 #   8. a pre-install/pre-upgrade hook Job runs `migrate` on the direct RDS URL
@@ -33,12 +36,28 @@ render() {
 		--set image.repository=example/collab --set image.tag=test "$@"
 }
 
+# hsts_first <namespace> <rendered>: every Ingress lists the HSTS middleware
+# first (#284). Traefik runs router.middlewares in order, and the rate limit
+# (429) and the obs redirect answer without calling the next middleware, so a
+# headers middleware after them never sees their responses.
+hsts_first() {
+	local ns="$1" ingresses chains chain
+	ingresses="$(grep -c '^kind: Ingress$' <<<"$2")" || true
+	chains="$(grep -E '^ +traefik.ingress.kubernetes.io/router.middlewares:' <<<"$2" | sed 's/.*router.middlewares: *//')" || true
+	[[ "$ingresses" -gt 0 && "$(grep -c . <<<"$chains")" == "$ingresses" ]] || fail "$ns: $ingresses Ingresses but middleware chains: $chains"
+	while read -r chain; do
+		[[ "$chain" == "$ns-collab-editor-hsts@kubernetescrd,"* ]] \
+			|| fail "$ns: HSTS is not the first middleware in '$chain', so a 429 from the rate limit has no Strict-Transport-Security"
+	done <<<"$chains"
+}
+
 out="$(render)"
 grep -q 'stsSeconds: 31536000' <<<"$out" || fail "prod renders no stsSeconds: 31536000"
 grep -q 'forceSTSHeader: true' <<<"$out" || fail "prod renders no forceSTSHeader: true"
 grep -q 'router.middlewares:.*collab-prod-collab-editor-hsts@kubernetescrd' <<<"$out" || fail "the Ingress does not reference the HSTS middleware"
 grep -q 'router.middlewares:.*collab-prod-collab-editor-ratelimit@kubernetescrd' <<<"$out" || fail "the Ingress lost the rate limit middleware"
-echo "ok 1 - prod sends HSTS through a Traefik middleware"
+hsts_first collab-prod "$out"
+echo "ok 1 - prod sends HSTS through a Traefik middleware, first in every Ingress"
 
 grep -q 'stsIncludeSubdomains: true' <<<"$out" || fail "includeSubDomains is not on"
 grep -q 'stsPreload: false' <<<"$out" || fail "preload is not off by default"
@@ -111,7 +130,8 @@ hosts="$(grep -E '^ *- host:' <<<"$out" | sed 's/.*host: //' | tr -d '"' | tr '\
 grep -q 'router.middlewares:.*collab-dev-collab-editor-hsts@kubernetescrd' <<<"$out" || fail "dev has no HSTS"
 ! grep -q 'redirectRegex' <<<"$out" || fail "dev renders the obs redirect"
 ! template ingress.yaml <<<"$out" | grep -q 'path: /healthz' || fail "dev renders the host-less /healthz rule"
-echo "ok 6 - dev serves dev.collabeditor.com with HSTS"
+hsts_first collab-dev "$out"
+echo "ok 6 - dev serves dev.collabeditor.com with HSTS, first in the chain"
 
 out="$(render_ns collab-prod)"
 obs="$(template obs-redirect.yaml <<<"$out")"
