@@ -321,22 +321,33 @@ func TestSessionExpiresAfterSevenDays(t *testing.T) {
 	}
 }
 
+// TestSecureCookie checks the attributes of the session and known-device
+// cookies for each way a release is configured. #294: dev is public on
+// HTTPS with APP_ENV=development, so COOKIE_SECURE decides the Secure
+// attribute once it is set, and a Secure session cookie is __Host-session
+// (Secure, Path=/, no Domain) so that a sibling subdomain cannot shadow it.
 func TestSecureCookie(t *testing.T) {
 	t.Parallel()
 	db := testDB(t)
 	for _, mode := range []struct {
-		appEnv string
-		secure bool
+		name         string
+		appEnv       string
+		cookieSecure string // COOKIE_SECURE; "" leaves it unset
+		secure       bool
+		session      string // name of the session cookie
 	}{
-		{appEnv: "production", secure: true},
-		{appEnv: "development", secure: false},
+		{name: "production", appEnv: "production", secure: true, session: "__Host-session"},
+		{name: "development", appEnv: "development", secure: false, session: "session"},
+		{name: "development behind HTTPS (#294)", appEnv: "development", cookieSecure: "true", secure: true, session: "__Host-session"},
+		{name: "COOKIE_SECURE=false", appEnv: "production", cookieSecure: "false", secure: false, session: "session"},
 	} {
-		t.Run(mode.appEnv, func(t *testing.T) {
+		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
 			env := map[string]string{
-				"APP_ENV":      mode.appEnv,
-				"DATABASE_URL": db.Config().ConnString(),
-				"JWT_SECRET":   string(testSecret),
+				"APP_ENV":       mode.appEnv,
+				"COOKIE_SECURE": mode.cookieSecure,
+				"DATABASE_URL":  db.Config().ConnString(),
+				"JWT_SECRET":    string(testSecret),
 			}
 			cfg, err := configFromEnv(func(key string) string { return env[key] })
 			if err != nil {
@@ -345,6 +356,18 @@ func TestSecureCookie(t *testing.T) {
 			srv := NewServer(db, []byte(cfg.JWTSecret), cfg.CookieSecure)
 			t.Cleanup(srv.Shutdown)
 			handler := srv.Handler()
+			serve := func(method, path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				if body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				for _, c := range cookies {
+					req.AddCookie(c)
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				return rec
+			}
 
 			username := uniqueName(t)
 			cleanupUser(t, username)
@@ -358,10 +381,7 @@ func TestSecureCookie(t *testing.T) {
 				{name: "login", status: http.StatusOK},
 			} {
 				t.Run(endpoint.name, func(t *testing.T) {
-					req := httptest.NewRequest(http.MethodPost, "/api/"+endpoint.name, strings.NewReader(body))
-					req.Header.Set("Content-Type", "application/json")
-					rec := httptest.NewRecorder()
-					handler.ServeHTTP(rec, req)
+					rec := serve(http.MethodPost, "/api/"+endpoint.name, body)
 					if rec.Code != endpoint.status {
 						t.Fatalf("status = %d, want %d", rec.Code, endpoint.status)
 					}
@@ -369,23 +389,52 @@ func TestSecureCookie(t *testing.T) {
 						name string
 						path string
 					}{
-						{name: sessionCookie, path: "/"},
+						{name: mode.session, path: "/"},
 						{name: knownDeviceCookie, path: "/api/login"},
 					} {
 						cookie, err := http.ParseSetCookie(setCookieLine(rec.Header(), want.name))
 						if err != nil {
-							t.Errorf("%s cookie missing or invalid: %v", want.name, err)
+							t.Errorf("%s cookie missing or invalid: %v (Set-Cookie: %q)", want.name, err, rec.Header().Values("Set-Cookie"))
 							continue
 						}
 						if cookie.Secure != mode.secure {
 							t.Errorf("%s Secure = %t, want %t", want.name, cookie.Secure, mode.secure)
 						}
-						if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != want.path {
-							t.Errorf("%s attributes = HttpOnly:%t SameSite:%v Path:%q, want HttpOnly:true SameSite:Lax Path:%q",
-								want.name, cookie.HttpOnly, cookie.SameSite, cookie.Path, want.path)
+						if !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode || cookie.Path != want.path || cookie.Domain != "" {
+							t.Errorf("%s attributes = HttpOnly:%t SameSite:%v Path:%q Domain:%q, want HttpOnly:true SameSite:Lax Path:%q no Domain",
+								want.name, cookie.HttpOnly, cookie.SameSite, cookie.Path, cookie.Domain, want.path)
 						}
 					}
 				})
+			}
+
+			// The session works under its own name only: a Secure server does
+			// not read a plain "session" cookie, which any sibling subdomain
+			// could set for the parent domain (shadowing or fixing the
+			// session). Sessions issued before #294 therefore log in again.
+			rec := serve(http.MethodPost, "/api/login", body)
+			issued, err := http.ParseSetCookie(setCookieLine(rec.Header(), mode.session))
+			if err != nil {
+				t.Fatalf("login set no %s cookie: %v", mode.session, err)
+			}
+			if r := serve(http.MethodGet, "/api/me", "", &http.Cookie{Name: mode.session, Value: issued.Value}); r.Code != http.StatusOK {
+				t.Errorf("me with %s = %d, want 200", mode.session, r.Code)
+			}
+			if mode.secure {
+				if r := serve(http.MethodGet, "/api/me", "", &http.Cookie{Name: "session", Value: issued.Value}); r.Code != http.StatusUnauthorized {
+					t.Errorf("me with a plain session cookie on a Secure server = %d, want 401", r.Code)
+				}
+			}
+
+			// Logout clears the cookie under the same name and attributes, so
+			// the browser replaces it.
+			rec = serve(http.MethodPost, "/api/logout", "", &http.Cookie{Name: mode.session, Value: issued.Value})
+			cleared, err := http.ParseSetCookie(setCookieLine(rec.Header(), mode.session))
+			if err != nil {
+				t.Fatalf("logout did not clear %s: %v (Set-Cookie: %q)", mode.session, err, rec.Header().Values("Set-Cookie"))
+			}
+			if cleared.MaxAge >= 0 || cleared.Value != "" || cleared.Secure != mode.secure || cleared.Path != "/" {
+				t.Errorf("logout Set-Cookie = %+v, want %s cleared with Secure:%t Path:/", cleared, mode.session, mode.secure)
 			}
 		})
 	}

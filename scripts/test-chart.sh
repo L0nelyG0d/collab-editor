@@ -18,6 +18,9 @@
 #   8. a pre-install/pre-upgrade hook Job runs `migrate` on the direct RDS URL
 #      with the Deployment's image and security context (#295);
 #      migrate.enabled=false removes it
+#   9. every release served through the ALB (HTTPS) sets COOKIE_SECURE=true,
+#      dev included and whatever appEnv says (#294); the chart refuses
+#      cookieSecure: false for a release with an Ingress or in collab-prod
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -157,3 +160,32 @@ off="$(render_ns collab-prod --set migrate.enabled=false)"
 [[ -z "$(template migrate-job.yaml <<<"$off")" ]] || fail "migrate.enabled=false still renders the Job"
 grep -q 'kind: Deployment' <<<"$off" || fail "migrate.enabled=false removed the Deployment"
 echo "ok 8 - the migrate hook Job runs 'migrate' on direct RDS before an install or upgrade, and migrate.enabled=false removes it"
+
+# 9. The session cookie is Secure on every HTTPS release (#294). Dev runs with
+# appEnv: development but is public on https://dev.collabeditor.com.
+# cookie_secure: the COOKIE_SECURE value the Deployment renders (stdin).
+cookie_secure() { template deployment.yaml | grep -A1 -E '^ +- name: COOKIE_SECURE$' | sed -n 's/^ *value: //p' | tr -d '"'; }
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	[[ "$(cookie_secure <<<"$out")" == true ]] || fail "$ns renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+done
+out="$(render_ns collab-dev -f "$chart/values-loadtest.yaml")" || fail "dev with the load-test overlay does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == true ]] || fail "the load-test overlay renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+# #236 F2: dev's values in collab-prod render APP_ENV=development; the cookie
+# must not follow it.
+out="$(helm template collab "$chart" --namespace collab-prod -f "$chart/values-dev.yaml" \
+	--set image.repository=example/collab --set image.tag=test 2>&1)" || fail "values-dev.yaml in collab-prod does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == true ]] || fail "values-dev.yaml in collab-prod renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+# not_secure_refused <why> <namespace> [helm args...]
+not_secure_refused() {
+	local why="$1" ns="$2" out
+	shift 2
+	if out="$(render_ns "$ns" --set cookieSecure=false "$@")"; then fail "$why: cookieSecure=false rendered in $ns"; fi
+	grep -q 'cookieSecure' <<<"$out" || fail "$why: refused in $ns, but not by the cookie check: $out"
+}
+not_secure_refused "dev behind the ALB" collab-dev
+not_secure_refused "prod behind the ALB" collab-prod
+not_secure_refused "prod without an Ingress" collab-prod --set ingress.enabled=false
+out="$(render_ns collab-dev --set cookieSecure=false --set ingress.enabled=false)" || fail "cookieSecure=false without an Ingress outside collab-prod does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == false ]] || fail "cookieSecure=false renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want false"
+echo "ok 9 - every HTTPS release, dev included, sets COOKIE_SECURE=true whatever appEnv says"
