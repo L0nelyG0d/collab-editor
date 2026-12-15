@@ -828,27 +828,7 @@ func TestSchemaApplyOutwaitsOverlappingLongReads(t *testing.T) {
 	}
 	changed, _ := laterSchema(t, 1)
 
-	const readers, hold = 4, 1500 * time.Millisecond
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer close(stop)
-	for i := range readers {
-		wg.Add(1)
-		go func(offset time.Duration) {
-			defer wg.Done()
-			time.Sleep(offset)
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				readLongAndCommit(ctx, pool, hold)
-			}
-		}(time.Duration(i) * hold / readers)
-	}
-	time.Sleep(hold) // every reader has started
+	defer overlappingLongReads(pool, "documents", 4, 1500*time.Millisecond)()
 
 	const budget = 15 * time.Second
 	applyCtx, cancel := context.WithTimeout(ctx, budget)
@@ -862,14 +842,44 @@ func TestSchemaApplyOutwaitsOverlappingLongReads(t *testing.T) {
 	t.Logf("applied after %.1f s", time.Since(start).Seconds())
 }
 
-// readLongAndCommit reads documents in a transaction that stays open for hold.
-func readLongAndCommit(ctx context.Context, pool *pgxpool.Pool, hold time.Duration) {
+// overlappingLongReads keeps table read by readers transactions of hold
+// each, started hold/readers apart, so that at any time one of them has more
+// than hold-hold/readers left. It returns once every reader has started; the
+// function it returns stops them and waits until they have ended.
+func overlappingLongReads(pool *pgxpool.Pool, table string, readers int, hold time.Duration) func() {
+	ctx := context.Background()
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range readers {
+		wg.Add(1)
+		go func(offset time.Duration) {
+			defer wg.Done()
+			time.Sleep(offset)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				readLongAndCommit(ctx, pool, table, hold)
+			}
+		}(time.Duration(i) * hold / time.Duration(readers))
+	}
+	time.Sleep(hold) // every reader has started
+	return func() {
+		close(stop)
+		wg.Wait()
+	}
+}
+
+// readLongAndCommit reads table in a transaction that stays open for hold.
+func readLongAndCommit(ctx context.Context, pool *pgxpool.Pool, table string, hold time.Duration) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // read only
-	if _, err := tx.Exec(ctx, "SELECT count(*) FROM documents"); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT count(*) FROM "+table); err != nil {
 		return
 	}
 	time.Sleep(hold)
@@ -910,18 +920,33 @@ func TestSchemaApplyGetsThroughSteadyRequestTraffic(t *testing.T) {
 // When requests hold users and documents in both orders all the time, no
 // attempt gets both without waiting for one while it holds the other, so the
 // apply gets through only in its last resort, where it waits as before #220
-// and a request may be the deadlock victim (#240). The requests in a cycle
-// with it began to wait before it did, so their deadlock checks come first
-// and they are the victims: its first last-resort attempt gets through, and
-// the apply itself never loses a deadlock there (#285).
+// and a request may be the deadlock victim (#240): PostgreSQL breaks a
+// cycle in the waiter whose deadlock_timeout runs out first, and the
+// requests in the cycle began to wait well before the apply did, so its
+// first last-resort attempt gets through and the apply itself never loses a
+// deadlock there (#285).
+//
+// Overlapping 300 ms reads of users and documents keep the attempt's first
+// table busy for at least 200 ms. Every request in a cycle with the apply
+// has queued for that table by then, and none can start a transaction
+// before the apply asks for its next table, so the order of the checks is
+// set by that margin. Without it the apply got its first table within a
+// few milliseconds, as soon as the short transactions holding it ended, and
+// a request restarting or between its two locks closed the cycle within a
+// few milliseconds of the apply's request, before or after it: which check
+// ran first was up to the scheduler, and on a busy CI runner the apply lost
+// most of its last-resort attempts and ran out of its budget (#285; see
+// lockSchemaTables, "What this does not cover").
 func TestSchemaApplyGetsThroughSaturatedTrafficAsALastResort(t *testing.T) {
-	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=12") // requests, the apply and spares
+	pool := openPool(t, emptyDatabase(t)+"&pool_max_conns=18") // requests, readers, the apply and spares
 	ctx := context.Background()
 	if _, err := ensureSchema(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	changed, _ := laterSchema(t, 1)
 	logs := captureDefaultLog(t)
+	defer overlappingLongReads(pool, "users", 3, 300*time.Millisecond)()
+	defer overlappingLongReads(pool, "documents", 3, 300*time.Millisecond)()
 	stop := requestTraffic(t, pool, 8, 0)
 
 	budget := schemaLastResort + 3*time.Second

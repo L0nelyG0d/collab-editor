@@ -330,7 +330,16 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 //   - The last resort (plan.lastResort, the last schemaLastResort of the
 //     context): the budget is then schemaLockTimeout, as before #220, so
 //     a request in a cycle with the apply can be the victim. Traffic that
-//     always holds tables in both orders leaves no other way through.
+//     always holds tables in both orders leaves no other way through. The
+//     victim is the waiter whose check runs first, so the apply wins only
+//     against requests that began to wait clearly before it asked for the
+//     table. A request that closes the cycle after that (it held the table
+//     and asked for one the apply holds only then), or a few milliseconds
+//     before it, makes the apply the victim or not as the scheduler
+//     decides; the attempt rolls back and is retried (#285). That is likely
+//     when the apply gets its first table within milliseconds while short
+//     requests keep starting: such traffic lets some last-resort attempts
+//     through, not every one.
 func lockSchemaTables(ctx context.Context, tx pgx.Tx, plan schemaLockPlan) error {
 	rows, err := tx.Query(ctx, `SELECT quote_ident(relname) FROM pg_class
 		WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND relkind IN ('r', 'p')
