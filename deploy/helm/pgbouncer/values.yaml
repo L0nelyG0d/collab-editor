@@ -88,6 +88,16 @@ resources:
 pdb:
   maxUnavailable: 1
 
-# Includes the preStop hook: 5 s for the Service to drop the pod, then
-# PgBouncer's safe shutdown waits for running transactions.
-terminationGracePeriodSeconds: 30
+# A stopping pod (rollout, node drain) drains without failing a query
+# (#234): the preStop hook waits 5 s for the Service to drop the pod, then
+# PgBouncer stops taking new clients and keeps serving its clients until they
+# have all disconnected, for at most drainSeconds; any client still left is
+# then closed. The app closes each pooled connection after its lifetime
+# (pgbouncer.maxConnLifetime in deploy/helm/collab-editor/values.yaml, 30s,
+# plus a tenth as jitter), so drainSeconds must exceed that plus the longest
+# transaction; scripts/pgbouncer-test.sh chart checks it.
+drainSeconds: 45
+
+# Covers the preStop hook: 5 s + drainSeconds + time to exit; the chart
+# refuses less than drainSeconds + 15.
+terminationGracePeriodSeconds: 60

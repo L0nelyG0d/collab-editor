@@ -63,8 +63,9 @@ spec:
               value: {{ .Values.db.maxConns | quote }}
             - name: DB_MIN_CONNS
               value: {{ .Values.db.minConns | quote }}
+            # Through PgBouncer, shorter than its drain (#234, values.yaml).
             - name: DB_MAX_CONN_LIFETIME
-              value: {{ .Values.db.maxConnLifetime | quote }}
+              value: {{ ternary .Values.pgbouncer.maxConnLifetime .Values.db.maxConnLifetime .Values.pgbouncer.enabled | quote }}
             - name: DB_MAX_CONN_IDLE_TIME
               value: {{ .Values.db.maxConnIdleTime | quote }}
             - name: APP_ENV

@@ -49,6 +49,12 @@ fail() {
 	exit 1
 }
 
+number() { # name value
+	case "$2" in
+	'' | *[!0-9]*) fail "$1 must be a whole number" ;;
+	esac
+}
+
 image() {
 	local repo digest
 	repo="$(sed -n 's/^  repository: *\([^ #]*\).*/\1/p' "$CHART/values.yaml" | head -1)"
@@ -252,6 +258,33 @@ test_chart() {
 		fail "an image without a digest was accepted"
 	fi
 	echo "ok - chart refuses an uneven pool split and an unpinned image"
+
+	# #234: the app closes its connections through PgBouncer before a
+	# stopping replica's drain ends, so the drain fails no query.
+	local lifetime drain secs
+	for env in prod dev; do
+		lifetime="$("${HELM_CMD[@]}" template collab "$ROOT/deploy/helm/collab-editor" --namespace "collab-$env" \
+			-f "$ROOT/deploy/helm/collab-editor/values-$env.yaml" \
+			--set image.repository=example/collab --set image.tag=test --set pgbouncer.enabled=true |
+			rendered_env Deployment DB_MAX_CONN_LIFETIME)"
+		case "$lifetime" in
+		*[0-9]s) secs="${lifetime%s}" ;;
+		*[0-9]m) secs=$((${lifetime%m} * 60)) ;;
+		*) fail "$env: DB_MAX_CONN_LIFETIME on the PgBouncer route is '$lifetime', want whole seconds or minutes" ;;
+		esac
+		number "DB_MAX_CONN_LIFETIME" "$secs"
+		drain="$("${HELM_CMD[@]}" template pgbouncer "$CHART" -f "$CHART/values-$env.yaml" --set enabled=true |
+			sed -n 's/.*kill -TERM 1; .*-lt \([0-9]*\) \].*kill -INT 1.*/\1/p')"
+		[ -n "$drain" ] || fail "$env: the preStop hook does not drain with SIGTERM, then SIGINT"
+		# Lifetime + its tenth of jitter + 5 s for the last transaction.
+		[ $((secs + secs / 10 + 5)) -le "$drain" ] ||
+			fail "$env: the app's connection lifetime on the PgBouncer route ($lifetime) does not end within the drain (${drain}s)"
+	done
+	echo "ok - the app's connections through PgBouncer close within a stopping replica's drain (#234)"
+	if "${HELM_CMD[@]}" template pgbouncer "$CHART" --set enabled=true --set terminationGracePeriodSeconds=30 >/dev/null 2>&1; then
+		fail "a grace period shorter than drainSeconds + 15 was accepted"
+	fi
+	echo "ok - chart refuses a grace period that cuts the drain short"
 }
 
 # Containers started by the backend and stop tests, removed on exit.
