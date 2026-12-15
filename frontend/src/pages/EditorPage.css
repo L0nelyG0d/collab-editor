@@ -1,6 +1,10 @@
+/*
+ * The title takes the room the controls leave, but never less than 160 px
+ * (#301): a longer title ends in an ellipsis instead of collapsing to nothing.
+ */
 .editor-title {
-  min-width: 0;
-  flex: 1;
+  min-width: min(160px, 100%);
+  flex: 1 1 160px;
   font-size: 18px;
   font-weight: 600;
   overflow: hidden;
@@ -13,6 +17,38 @@
   align-items: center;
   gap: 16px;
   flex-shrink: 0;
+}
+
+/* Controls that do not fit move to the next line rather than over the account. */
+.editor-app .app-header__page {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+/*
+ * Up to 1100 px the title and the controls need a row of their own (#301):
+ * brand and account first, then the page row across the full width.
+ */
+@media (max-width: 1100px) {
+  .editor-app .app-header__bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .editor-app .app-header__account {
+    order: 1;
+    margin-left: auto;
+  }
+  .editor-app .app-header__page {
+    order: 2;
+    flex-basis: 100%;
+  }
+}
+
+/* Up to 800 px the title gets its own line, then status, people and buttons. */
+@media (max-width: 800px) {
+  .editor-title {
+    flex-basis: 100%;
+  }
 }
 
 .desk {
@@ -106,15 +142,9 @@
 @media (max-width: 600px) {
   .editor-title {
     font-size: 17px;
-    flex-basis: 100%;
   }
   .editor-meta {
     gap: 10px;
-  }
-  /* Title on its own line, then status, people and the panel buttons wrap. */
-  .editor-app .app-header__page {
-    flex-wrap: wrap;
-    row-gap: 8px;
   }
   .editor-share {
     min-height: 36px;
