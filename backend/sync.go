@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -59,6 +60,8 @@ type hub struct {
 	cancel context.CancelFunc
 	// onRoomClosed, if set, is called after a room stops (tests use it).
 	onRoomClosed func(docID string)
+	// onConnLeft is called after a joined connection leaves (tests only).
+	onConnLeft func()
 	// onFrame, if set, sees every client frame before it is handled (tests
 	// use it to inject a panic inside a session).
 	onFrame func(data []byte)
@@ -71,11 +74,17 @@ type hub struct {
 
 	mu    sync.Mutex
 	rooms map[string]*room
+	stats *syncCounters
+}
+
+type syncCounters struct {
+	open, joined, joining, queued atomic.Int64
+	framesIn, framesOut           atomic.Uint64
 }
 
 func newHub(db *pgxpool.Pool) *hub {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{}}
+	return &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{}, stats: &syncCounters{}}
 }
 
 // room serialises everything that happens to one document: joins, updates,
@@ -294,6 +303,7 @@ func (rm *room) join(c *syncConn) {
 		}
 		rm.seq = lastSeq
 		rm.conns[c] = struct{}{}
+		rm.hub.stats.joined.Add(1)
 	}
 }
 
@@ -506,7 +516,14 @@ func (rm *room) leave(c *syncConn) { rm.drop(c) }
 // drop removes c from the room and withdraws a compaction request it holds.
 // Room goroutine only.
 func (rm *room) drop(c *syncConn) {
+	if _, ok := rm.conns[c]; !ok {
+		return
+	}
 	delete(rm.conns, c)
+	rm.hub.stats.joined.Add(-1)
+	if rm.hub.onConnLeft != nil {
+		rm.hub.onConnLeft()
+	}
 	if rm.asked == c {
 		rm.asked = nil
 	}
@@ -550,14 +567,16 @@ type syncConn struct {
 	// Room goroutine only.
 	compactSeq int64
 	// log carries the IDs of the request that opened the connection.
-	log *slog.Logger
+	log   *slog.Logger
+	stats *syncCounters
 
-	mu      sync.Mutex
-	queue   [][]byte
-	queued  int
-	closing *closeInfo
-	dead    bool
-	wake    chan struct{} // capacity 1
+	mu          sync.Mutex
+	queue       [][]byte
+	queued      int
+	statsQueued int64
+	closing     *closeInfo
+	dead        bool
+	wake        chan struct{} // capacity 1
 }
 
 func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syncConn {
@@ -585,6 +604,8 @@ func (c *syncConn) send(frame []byte) {
 	}
 	c.queue = append(c.queue, frame)
 	c.queued += len(frame)
+	c.statsQueued += int64(len(frame))
+	c.stats.queued.Add(int64(len(frame)))
 	c.signal()
 }
 
@@ -598,6 +619,8 @@ func (c *syncConn) sendBulk(frame []byte) {
 		return
 	}
 	c.queue = append(c.queue, frame)
+	c.statsQueued += int64(len(frame))
+	c.stats.queued.Add(int64(len(frame)))
 	c.signal()
 }
 
@@ -614,11 +637,22 @@ func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
 
 // writeLoop writes queued frames until the connection is closed.
 func (c *syncConn) writeLoop() {
+	defer func() {
+		c.mu.Lock()
+		c.dead = true
+		queued := c.statsQueued
+		c.queue, c.queued, c.statsQueued = nil, 0, 0
+		c.mu.Unlock()
+		c.stats.queued.Add(-queued)
+	}()
 	for range c.wake {
 		c.mu.Lock()
 		frames, closing, dead := c.queue, c.closing, c.dead
+		queued := c.statsQueued
 		c.queue, c.queued = nil, 0
+		c.statsQueued = 0
 		c.mu.Unlock()
+		c.stats.queued.Add(-queued)
 		if dead {
 			return
 		}
@@ -630,6 +664,7 @@ func (c *syncConn) writeLoop() {
 				c.ws.CloseNow() //nolint:errcheck // the connection is broken
 				return
 			}
+			c.stats.framesOut.Add(1)
 		}
 		if closing != nil {
 			c.ws.Close(closing.code, closing.reason) //nolint:errcheck // best effort
@@ -675,6 +710,7 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(maxCompactFrame)
 	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role, d.memberRole)
+	c.stats = s.hub.stats
 	c.log = requestLogger(r.Context())
 
 	writerDone := make(chan struct{})
@@ -695,10 +731,13 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 		c.closeWith(code, reason)
 		<-writerDone
 		ws.CloseNow() //nolint:errcheck // make sure the socket is released
+		s.hub.stats.open.Add(-1)
 	}()
+	s.hub.stats.open.Add(1)
 	rm := s.hub.acquire(d.ID, true)
 	defer s.hub.release(rm)
-	rm.post(func() { rm.join(c) })
+	s.hub.stats.joining.Add(1)
+	rm.post(func() { defer s.hub.stats.joining.Add(-1); rm.join(c) })
 	defer rm.post(func() { rm.leave(c) })
 	code, reason = c.readLoop(ctx, rm)
 }
@@ -711,6 +750,7 @@ func (c *syncConn) readLoop(ctx context.Context, rm *room) (websocket.StatusCode
 		if err != nil {
 			return websocket.StatusNormalClosure, ""
 		}
+		c.stats.framesIn.Add(1)
 		if typ != websocket.MessageBinary || len(data) == 0 {
 			return websocket.StatusProtocolError, "expected a binary frame"
 		}

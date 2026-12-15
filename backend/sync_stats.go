@@ -1,0 +1,77 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const defaultSyncStatsInterval = 15 * time.Second
+
+func syncStatsIntervalFromEnv(getenv func(string) string) (time.Duration, error) {
+	v := getenv("SYNC_STATS_INTERVAL")
+	if v == "" {
+		return defaultSyncStatsInterval, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("SYNC_STATS_INTERVAL must be a positive duration such as 15s")
+	}
+	return d, nil
+}
+
+// syncStatsLoop emits aggregate state only. ticks is injectable for tests.
+func syncStatsLoop(ctx context.Context, ticks <-chan time.Time, h *hub, db *pgxpool.Pool, logger *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+			emitSyncStats(h, db, logger)
+		}
+	}
+}
+
+func emitSyncStats(h *hub, db *pgxpool.Pool, logger *slog.Logger) {
+	h.mu.Lock()
+	rooms := int64(len(h.rooms))
+	h.mu.Unlock()
+	attrs := []any{
+		slog.Int64("open_sockets", h.stats.open.Load()),
+		slog.Int64("joined_sockets", h.stats.joined.Load()),
+		slog.Int64("rooms", rooms),
+		slog.Int64("joins_in_progress", h.stats.joining.Load()),
+		slog.Uint64("frames_in", h.stats.framesIn.Swap(0)),
+		slog.Uint64("frames_out", h.stats.framesOut.Swap(0)),
+		slog.Int64("queued_bytes", h.stats.queued.Load()),
+	}
+	if db != nil {
+		p := db.Stat()
+		attrs = append(attrs,
+			slog.Int("pool_acquired", int(p.AcquiredConns())),
+			slog.Int("pool_idle", int(p.IdleConns())),
+			slog.Int("pool_max", int(p.MaxConns())),
+			slog.Int64("pool_acquire_count", p.AcquireCount()),
+			slog.Int64("pool_empty_acquire_count", p.EmptyAcquireCount()),
+			slog.Duration("pool_acquire_wait", p.AcquireDuration()),
+		)
+	}
+	logger.Info("sync_stats", attrs...)
+}
+
+func startSyncStats(ctx context.Context, h *hub, db *pgxpool.Pool, logger *slog.Logger) {
+	interval, err := syncStatsIntervalFromEnv(os.Getenv)
+	if err != nil {
+		logger.Error("sync_stats configuration", slog.String("error", err.Error()))
+		return
+	}
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		syncStatsLoop(ctx, ticker.C, h, db, logger)
+	}()
+}

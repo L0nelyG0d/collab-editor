@@ -46,6 +46,7 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 55 | Deterministic evals for AI features | Implemented AI feature and approved eval criteria | feature, ai-agent, needs-decision, blocked, ci-cd |
 | 70 | Production outage and SLO alerts to Telegram | 11 | feature, infra, observability |
 | 71 | AI On-Call Responder: read-only diagnosis attached to each alert | 70 | feature, observability, ai-agent, infra |
+| 191 | Sync and pool stats in logs for load-test evidence | - | feature, backend, observability |
 | 262 | Skills inventory: 10+ GitHub skills and 3 custom skills (course §2.2) | - | documentation, feature, ci-cd, ai-agent, skills |
 | 264 | External API 1/3: Gemini AI actions with timeout, retries and circuit breaker (course §2.5) | - | feature, backend |
 | 268 | Specs and ADRs: docs/specs and docs/adr | - | documentation, spec |
