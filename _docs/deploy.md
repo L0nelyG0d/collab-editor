@@ -79,7 +79,7 @@ Do 1 and 2 before the merge: once merged, `deploy-prod` refuses to run until the
      --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition.StringEquals'
    ```
 
-   It can be applied before or after the merge: today's `deploy.yml` on `main` already sends these claims. If the next `deploy-prod` fails at "configure-aws-credentials" with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, put the old trust back with `git checkout <commit before #296> -- oidc.tf variables.tf` and the same targeted apply, and report it on #296.
+   It can be applied before or after the merge: today's `deploy.yml` on `main` already sends these claims. If the next `deploy-prod` fails at "configure-aws-credentials" with `Not authorized to perform sts:AssumeRoleWithWebIdentity`, put the old trust back with `git checkout e692e5c -- oidc.tf` (only this file: an older `variables.tf` lacks variables that `main` uses now) and the same targeted apply, and report it on #296.
 5. Watch the next Deploy run: "Refuse a run outside main or a loose production environment" prints `prod-env-guard: deploy.yml on refs/heads/main; ...`, and the approval is given by someone other than the person who pushed.
 
 ## Domain and HTTPS
