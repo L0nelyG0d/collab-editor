@@ -174,7 +174,7 @@ const migrateTimeout = 5 * time.Minute
 func migrate(getenv func(string) string) error {
 	url := getenv("DATABASE_URL")
 	if url == "" {
-		return errors.New("database config: DATABASE_URL is required")
+		return errNoDatabaseURL
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

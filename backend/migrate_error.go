@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -19,28 +20,57 @@ import (
 // holds only this package's own error prefixes ("apply schema: lock
 // documents: ") and typed facts: the SQLSTATE, severity and schema object
 // names of a server error, the class of a connect failure (a system error
-// such as "connection refused", a timeout, a DNS failure) or the type of an
-// error it does not know. The server's own log keeps the full message.
+// such as "connection refused", a timeout, a DNS failure, a refused or
+// unverified TLS connection) or the type of an error it does not know. The server's own log keeps the full message.
 func migrateErrorSummary(err error) string {
 	if err == nil {
 		return ""
 	}
-	return ownErrorPrefix(err) + migrateErrorCause(err)
+	prefix, whole := ownErrorPrefix(err)
+	if whole {
+		return prefix
+	}
+	return prefix + migrateErrorCause(err)
+}
+
+// errNoSchemaVersion and errNoDatabaseURL are this package's only own leaf
+// errors in the migrate path: the only ones whose whole text the summary may
+// log.
+var (
+	errNoSchemaVersion = errors.New("apply schema: schema.sql has no \"-- schema-version: N\" line")
+	errNoDatabaseURL   = errors.New("database config: DATABASE_URL is required")
+)
+
+// isOwnLeafError is true only for errNoSchemaVersion and errNoDatabaseURL
+// themselves. Not errors.Is: a joined or multi-%w error that holds one of them
+// would match and log the other errors' text.
+func isOwnLeafError(err error) bool {
+	return err == errNoSchemaVersion || err == errNoDatabaseURL
 }
 
 // ownErrorPrefix returns the text of the outer errors that this package wrote
 // ("apply schema: ...", "database config: ...") up to the first error it did
-// not, or the whole text when every error in the chain is its own.
-func ownErrorPrefix(err error) string {
+// not, and whether the chain ended in one of this package's own leaf errors
+// (then the text is the whole message). It fails closed: a leaf error whose
+// text only looks like this package's (a %v wrap, errors.Join, two %w) adds
+// nothing, so the summary falls back to the typed cause or its type.
+//
+// This package's own wraps in the migrate path must use a single %w for the
+// cause and must not put any other error's text (%v, %s, .Error()) into the
+// prefix: the prefix up to the wrapped error's text is copied as it is.
+func ownErrorPrefix(err error) (string, bool) {
 	var b strings.Builder
 	for e := err; e != nil; e = errors.Unwrap(e) {
+		if isOwnLeafError(e) {
+			b.WriteString(e.Error())
+			return b.String(), true
+		}
 		text := e.Error()
 		if !strings.HasPrefix(text, "apply schema") && !strings.HasPrefix(text, "database config") {
 			break
 		}
 		next := errors.Unwrap(e)
 		if next == nil {
-			b.WriteString(text)
 			break
 		}
 		own, ok := strings.CutSuffix(text, next.Error())
@@ -49,11 +79,10 @@ func ownErrorPrefix(err error) string {
 		}
 		b.WriteString(own)
 	}
-	return b.String()
+	return b.String(), false
 }
 
-// migrateErrorCause describes the innermost cause from typed fields only; it
-// is empty when the whole chain is this package's own text.
+// migrateErrorCause describes the innermost cause from typed fields only.
 func migrateErrorCause(err error) string {
 	var (
 		pgErr    *pgconn.PgError
@@ -75,9 +104,6 @@ func migrateErrorCause(err error) string {
 		return "timed out"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
-	}
-	if errors.Unwrap(err) == nil && ownErrorPrefix(err) != "" {
-		return ""
 	}
 	return fmt.Sprintf("%T", innermost(err))
 }
@@ -101,16 +127,26 @@ func pgErrorSummary(e *pgconn.PgError) string {
 	return s
 }
 
+// tlsRefusedText is pgconn's error when the server answers an SSLRequest with
+// "N"; pgconn does not export it.
+const tlsRefusedText = "server refused TLS connection"
+
 // networkCause classifies a failed connection attempt without the address.
 func networkCause(err error) string {
 	var (
-		errno  syscall.Errno
-		dnsErr *net.DNSError
-		netErr net.Error
+		errno   syscall.Errno
+		dnsErr  *net.DNSError
+		netErr  net.Error
+		certErr *tls.CertificateVerificationError
 	)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err):
 		return "timed out"
+	case errors.As(err, &certErr):
+		// The x509 error's text names the host; its type says enough.
+		return fmt.Sprintf("TLS certificate verification failed (%T)", certErr.Err)
+	case hasErrorText(err, tlsRefusedText):
+		return tlsRefusedText
 	case errors.As(err, &dnsErr):
 		return "DNS lookup failed"
 	case errors.As(err, &errno):
@@ -119,6 +155,28 @@ func networkCause(err error) string {
 		return "timed out"
 	}
 	return fmt.Sprintf("%T", innermost(err))
+}
+
+// hasErrorText is true when err or an error it wraps, through errors.Join
+// and multi-%w too, has exactly the text want.
+func hasErrorText(err error, want string) bool {
+	if err == nil {
+		return false
+	}
+	if err.Error() == want {
+		return true
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasErrorText(e.Unwrap(), want)
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			if hasErrorText(inner, want) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func innermost(err error) error {
