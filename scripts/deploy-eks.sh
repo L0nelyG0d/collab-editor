@@ -66,6 +66,14 @@ for f in "${values[@]}"; do
   fi
   values_args+=(-f "$f")
 done
+# By value too (#224): a renamed or unflagged copy of the overlay cannot dodge
+# the chart's own checks, which fail in collab-prod for loadTest: true and for
+# login and register limits looser than production's (templates/_helpers.tpl).
+# Rendered offline with exactly the files and namespace of this deploy.
+command -v helm >/dev/null || { echo "deploy: helm is not installed; nothing was deployed" >&2; exit 1; }
+helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
+  "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \
+  || { echo "deploy: the chart refused these values for $namespace; nothing was deployed" >&2; exit 1; }
 
 tf_out() { terraform -chdir=infra/environments/prod output -raw "$1"; }
 cluster="${CLUSTER_NAME:-$(tf_out eks_cluster_name)}"

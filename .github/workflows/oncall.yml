@@ -1,7 +1,8 @@
 name: Oncall
 
 # Checks the production alerting code (infra/lambda/oncall, alerts.tf):
-# Lambda unit tests and Terraform syntax/validation. No cloud credentials:
+# Lambda unit tests and Terraform syntax/validation, plus the offline
+# Terraform tests of infra/environments/prod/tests (#188). No cloud credentials:
 # nothing here talks to AWS.
 
 on:
@@ -9,10 +10,12 @@ on:
     branches: [main]
     paths:
       - infra/**
+      - _docs/deploy.md
       - .github/workflows/oncall.yml
   pull_request:
     paths:
       - infra/**
+      - _docs/deploy.md
       - .github/workflows/oncall.yml
 
 permissions:
@@ -53,5 +56,10 @@ jobs:
         run: terraform -chdir=infra/environments/prod init -backend=false -input=false
       - name: Validate
         run: terraform -chdir=infra/environments/prod validate
+      - name: Format of the node autoscaling files (#188)
+        run: terraform fmt -check -diff infra/environments/prod/autoscaling.tf infra/environments/prod/main.tf infra/environments/prod/variables.tf infra/environments/prod/outputs.tf infra/environments/prod/tests
+      # Every provider is mocked in tests/*.tftest.hcl: mocked plans and applies, no AWS call.
+      - name: Offline Terraform tests (node group bounds, autoscaler IAM scope)
+        run: terraform -chdir=infra/environments/prod test
       - name: Prod Terraform tests
         run: python -m unittest discover -s infra/environments/prod/tests -v
