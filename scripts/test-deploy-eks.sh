@@ -12,6 +12,8 @@
 #      overlay, loadTest: True; before any cloud call
 #   3. collab-dev takes the load-test overlay, layered after values-dev.yaml
 #   4. a failed migrate Job (#295, #299): no `kubectl logs` in GitHub Actions
+#   5. a failed apply of the runtime Secret (#315) prints no secret value:
+#      direct route, PgBouncer route, fallback to direct; needs the real jq
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -105,3 +107,72 @@ for ci in true ""; do
 	fi
 done
 echo "ok 4 - deploy-eks.sh prints no migrate Job logs in GitHub Actions"
+
+# 5. A failed apply of the runtime Secret (#315). kubectl then prints the whole
+# patch, secret values included, on stderr; this stub does the same with
+# made-up values. SECRET_FAIL_FROM: the first Secret apply that fails. 1: the
+# direct URL; 2: the pooled URL, and then the fallback to the direct one too.
+if command -v jq >/dev/null; then
+	sstubs="$base/secretstubs"
+	mkdir -p "$sstubs"
+	cp "$stubs/terraform" "$sstubs/terraform"
+	cat >"$sstubs/aws" <<-'STUB'
+		#!/bin/sh
+		case "$*" in
+		*get-parameter* | *get-secret-value*) printf '%s\n' "$FAKE_RUNTIME_JSON" ;;
+		esac
+	STUB
+	cat >"$sstubs/helm" <<-'STUB'
+		#!/bin/sh
+		echo "helm $*" >>"$BASE/calls"
+		case "$1 $2" in
+		"template pgbouncer") [ -z "$POOLED" ] || echo "kind: Deployment" ;;
+		esac
+	STUB
+	cat >"$sstubs/kubectl" <<-'STUB'
+		#!/bin/sh
+		[ "$*" = "apply -f -" ] || exit 0
+		echo "secret apply" >>"$BASE/calls"
+		manifest="$(cat)"
+		[ "$(grep -c '^secret apply' "$BASE/calls")" -ge "$SECRET_FAIL_FROM" ] || exit 0
+		{
+			echo "$FAKE_SERVER_ERROR error when applying patch:"
+			printf '%s\n' "$manifest"
+			printf '%s' "$manifest" | jq -c '{data: (.stringData | map_values(@base64))}'
+			echo 'to:'
+			echo 'for: "STDIN": error when patching "STDIN": refused'
+		} >&2
+		exit 1
+	STUB
+	chmod +x "$sstubs/aws" "$sstubs/helm" "$sstubs/kubectl"
+
+	# secret_fails <namespace> <first failing apply> <pooled or ""> <server error>
+	secret_fails() {
+		local ns="$1" user="collab" url jwt=FAKEjwtFAKEjwt value
+		[ "$ns" = collab-prod ] || user="collab_dev"
+		url="postgres://$user:FAKEpwFAKEpw@db.example.internal:5432/$user?sslmode=require"
+		rm -f "$base/calls"
+		if (cd "$ROOT" && BASE="$base" PATH="$sstubs:$PATH" SECRET_FAIL_FROM="$2" POOLED="$3" FAKE_SERVER_ERROR="$4" \
+			FAKE_RUNTIME_JSON="{\"DATABASE_URL\":\"$url\",\"JWT_SECRET\":\"$jwt\"}" GITHUB_ACTIONS=true DEPLOY_APP_ONLY=1 \
+			CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s PGBOUNCER_VALUES="$ROOT/$chart/values.yaml" \
+			scripts/deploy-eks.sh 0000000 "$ns" "$chart/values-${ns#collab-}.yaml") >"$base/deploy.log" 2>&1; then
+			fail "deploy-eks.sh succeeded although the runtime Secret was not applied ($*)"
+		fi
+		for value in FAKEpw "$jwt" "$(printf %s "$url" | base64 | tr -d '\n')" "$(printf %s "$jwt" | base64)" stringData; do
+			! grep -qF -- "$value" "$base/deploy.log" || fail "deploy-eks.sh printed the runtime Secret when its apply failed ($*)"
+		done
+		! grep -q '^helm upgrade --install collab-editor ' "$base/calls" || fail "deploy-eks.sh went on to the app without its Secret ($*)"
+	}
+	for ns in collab-dev collab-prod; do
+		secret_fails "$ns" 1 "" "Error from server (Forbidden):"
+		[ "$(grep -c '^secret apply' "$base/calls")" = 1 ] || fail "the direct Secret apply did not stop the deploy"
+		grep -q 'could not apply the runtime Secret (direct route).*Forbidden' "$base/deploy.log" || fail "the output does not name the step and the reason: $(cat "$base/deploy.log")"
+		secret_fails "$ns" 2 yes "Unable to connect to the server:"
+		[ "$(grep -c '^secret apply' "$base/calls")" = 3 ] || fail "the failed pooled Secret apply did not try the direct URL again"
+		grep -q 'could not apply the runtime Secret (pgbouncer route)' "$base/deploy.log" || fail "the output does not name the pooled step: $(cat "$base/deploy.log")"
+		grep -q 'could not put the runtime secret back on direct RDS' "$base/deploy.log" || fail "a failed fallback is silent (#244)"
+	done
+	echo "ok 5 - a failed apply of the runtime Secret prints no secret value"
+else
+	echo "ok 5 # SKIP jq not installed"
+fi
