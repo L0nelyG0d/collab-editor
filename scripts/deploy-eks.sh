@@ -4,9 +4,10 @@
 #   scripts/deploy-eks.sh <git-sha> [namespace] [values-file ...]
 #
 # The image <ecr-repo>:<git-sha> must already be in ECR. Several values files
-# are layered in order (helm -f), for example values-dev.yaml and then the
-# load-test overlay values-loadtest.yaml. The load-test overlay raises the
-# login and register limits (#183) and is refused for collab-prod.
+# are layered in order (helm -f), for example values-dev.yaml and then a
+# load-test overlay: values-loadtest.yaml raises the login and register limits
+# (#183), values-loadtest-edge.yaml the edge limit of Traefik (#187). Both are
+# refused for collab-prod before anything touches AWS.
 #
 # Two callers:
 #   - a cluster admin's laptop (AWS profile): also sets up the cluster-scoped
@@ -18,9 +19,19 @@
 # (which need access to the state bucket):
 #   CLUSTER_NAME, ECR_REPOSITORY_URL, RUNTIME_SECRET_ID
 #
-# Namespace collab-dev has its own database, database user and JWT secret on
-# the same RDS instance, from an SSM parameter (Terraform and
-# scripts/setup-dev-db.sh), so dev cannot reach prod data.
+# Runtime secret per namespace (#242): only collab-prod gets the production
+# secret (RUNTIME_SECRET_ID). collab-dev has its own database, database user
+# and JWT secret on the same RDS instance, from an SSM parameter (Terraform
+# and scripts/setup-dev-db.sh). Any other namespace, such as one made for a
+# load test, must name its own Secrets Manager secret in
+# NAMESPACE_RUNTIME_SECRET_ID. Outside collab-prod the DATABASE_URL must use
+# the namespace's own database and user (collab-dev -> collab_dev,
+# collab-loadtest -> collab_loadtest), checked the way pgx reads the URL, query
+# included, so no other namespace reaches prod data; and its JWT_SECRET must
+# not be production's, compared by digest with the production secret (#249).
+# The Deploy workflow's dev deploy (DEPLOY_APP_ONLY=1) skips that comparison:
+# its role cannot read production's secret. All of this happens before
+# anything in the cluster changes.
 #
 # PgBouncer (#186): deploy/helm/pgbouncer/values-<env>.yaml (env = the
 # namespace without "collab-"; PGBOUNCER_VALUES overrides the file) decides.
@@ -55,26 +66,47 @@ dev_parameter="/collab-editor/dev/runtime"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-# Before anything touches AWS: raised load-test limits never reach production,
-# whether the overlay is named values-loadtest*.yaml or sets loadTest: true.
+# Before anything touches AWS, raised load-test limits are kept out of
+# production twice. By the file: an overlay named values-loadtest*.yaml (the
+# app limits of #183, the edge limit of #187) or flagged loadTest: true. By
+# the values themselves, which a renamed or unflagged copy cannot dodge: the
+# chart is rendered offline with exactly the files and namespace of this
+# deploy, and its own checks fail in collab-prod for loadTest: true, for login
+# and register limits looser than production's (#224) and for an edge limit
+# above production's (templates/_helpers.tpl).
 values_args=()
 for f in "${values[@]}"; do
   [[ -f "$f" ]] || { echo "values file $f not found" >&2; exit 1; }
   if [[ "$namespace" == "collab-prod" ]] \
-    && { [[ "$(basename "$f")" == values-loadtest*.yaml ]] || grep -Eq '^loadTest:[[:space:]]*true' "$f"; }; then
-    echo "deploy: $f raises the login and register limits for load tests and must not be deployed to collab-prod" >&2
+    && { [[ "$(basename "$f" | tr '[:upper:]' '[:lower:]')" == values-loadtest*.y*ml ]] \
+      || grep -Eiq '^loadTest:[[:space:]]*["'"'"']?(true|yes|on)' "$f"; }; then
+    echo "deploy: $f is a load-test overlay (it raises the login and register limits or the edge limit for load tests) and must not be deployed to collab-prod" >&2
     exit 1
   fi
   values_args+=(-f "$f")
 done
-# By value too (#224): a renamed or unflagged copy of the overlay cannot dodge
-# the chart's own checks, which fail in collab-prod for loadTest: true and for
-# login and register limits looser than production's (templates/_helpers.tpl).
-# Rendered offline with exactly the files and namespace of this deploy.
 command -v helm >/dev/null || { echo "deploy: helm is not installed; nothing was deployed" >&2; exit 1; }
 helm template collab-editor deploy/helm/collab-editor --namespace "$namespace" \
   "${values_args[@]}" --set image.repository=preflight --set image.tag="$sha" >/dev/null \
   || { echo "deploy: the chart refused these values for $namespace; nothing was deployed" >&2; exit 1; }
+
+[[ "$namespace" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+  || { echo "deploy: $namespace is not a Kubernetes namespace name" >&2; exit 1; }
+own_db="${namespace//-/_}"
+prod_db="collab"
+if [[ "$namespace" != "collab-prod" ]]; then
+  [[ "$own_db" != "$prod_db" ]] \
+    || { echo "deploy: namespace $namespace would use the production database $prod_db" >&2; exit 1; }
+fi
+if [[ "$namespace" != "collab-prod" && "$namespace" != "collab-dev" ]]; then
+  [[ -n "${NAMESPACE_RUNTIME_SECRET_ID:-}" ]] \
+    || { echo "deploy: $namespace needs its own runtime secret: set NAMESPACE_RUNTIME_SECRET_ID to a Secrets Manager secret whose DATABASE_URL is the database $own_db; the production secret is for collab-prod only" >&2; exit 1; }
+  if [[ "$NAMESPACE_RUNTIME_SECRET_ID" == "${RUNTIME_SECRET_ID:-}" \
+    || "$NAMESPACE_RUNTIME_SECRET_ID" == *collab-editor-prod/runtime* ]]; then
+    echo "deploy: NAMESPACE_RUNTIME_SECRET_ID is the production runtime secret; $namespace needs its own" >&2
+    exit 1
+  fi
+fi
 
 tf_out() { terraform -chdir=infra/environments/prod output -raw "$1"; }
 cluster="${CLUSTER_NAME:-$(tf_out eks_cluster_name)}"
@@ -86,6 +118,62 @@ aws ecr describe-images --region "$region" --repository-name "${repo##*/}" \
   --image-ids imageTag="$sha" >/dev/null \
   || { echo "image tag $sha is not in ECR" >&2; exit 1; }
 
+# The runtime secret is read and checked before anything in the cluster
+# changes (the cluster-scoped parts below included).
+if [[ "$namespace" == "collab-prod" ]]; then
+  secret_id="${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}"
+  runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
+    --secret-id "$secret_id" --query SecretString --output text)"
+else
+  if [[ "$namespace" == "collab-dev" ]]; then
+    runtime_json="$(aws ssm get-parameter --region "$region" --name "$dev_parameter" \
+      --with-decryption --query Parameter.Value --output text)"
+  else
+    runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
+      --secret-id "$NAMESPACE_RUNTIME_SECRET_ID" --query SecretString --output text)"
+  fi
+  # Never let another namespace run on the prod database. The URL is checked
+  # the way pgx reads it (#249): pgx applies dbname, database, user, password,
+  # host, port, service and options from the query over the path and the user
+  # info, so the user and the path must be the namespace's own database and
+  # only a fixed list of query keys is allowed (sslmode, connect_timeout,
+  # application_name, the pool_* keys of pgxpool), with plain values. Anything
+  # this cannot read that way (another scheme, an encoded key, a fragment,
+  # several hosts) is refused. Neither the message nor jq's errors show the URL.
+  jq -e --arg db "$own_db" '
+    .DATABASE_URL as $u
+    | ($u | type) == "string"
+      and ($u | test("^postgres://" + $db + ":[^@/?#]+@[A-Za-z0-9.-]+(:[0-9]+)?/" + $db + "[?][^#]+$"))
+      and ($u | sub("^[^?]*[?]"; "") | split("&")
+           | all(test("^(sslmode|connect_timeout|application_name|pool_[a-z_]+)=[A-Za-z0-9_.:-]+$")))' \
+    <<<"$runtime_json" >/dev/null 2>&1 \
+    || { echo "DATABASE_URL does not point to $own_db; deploy to $namespace stopped. It must be postgres://$own_db:<password>@<host>[:port]/$own_db?<params>, with only sslmode, connect_timeout, application_name and pool_* as params" >&2; exit 1; }
+  # Its own JWT_SECRET, never production's (#249): a production JWT_SECRET
+  # would make every cookie issued here a valid production session for the
+  # user with the same id. Compared by SHA-256 digest; no value is printed or
+  # put on a command line.
+  jq -e '(.JWT_SECRET | type) == "string" and (.JWT_SECRET | length) > 0' <<<"$runtime_json" >/dev/null 2>&1 \
+    || { echo "deploy: the runtime secret of $namespace has no JWT_SECRET; deploy stopped" >&2; exit 1; }
+  if [[ "$namespace" == "collab-dev" && "${DEPLOY_APP_ONLY:-0}" == "1" ]]; then
+    # The Deploy workflow's dev role may read only the dev parameter, whose
+    # JWT_SECRET is Terraform's own random_password.jwt_dev.
+    echo "deploy: JWT_SECRET of $namespace not compared with production's (the Deploy workflow's dev role cannot read it)"
+  else
+    jwt_digest() {
+      jq -je '.JWT_SECRET | if type == "string" and length > 0 then . else error("no JWT_SECRET") end' 2>/dev/null \
+        | sha256sum | cut -d' ' -f1
+    }
+    own_jwt_digest="$(jwt_digest <<<"$runtime_json")"
+    prod_jwt_digest="$(aws secretsmanager get-secret-value --region "$region" \
+      --secret-id "${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}" --query SecretString --output text \
+      | jwt_digest)" \
+      || { echo "deploy: could not read production's JWT_SECRET to compare it with $namespace's; nothing was applied" >&2; exit 1; }
+    [[ "$own_jwt_digest" != "$prod_jwt_digest" ]] \
+      || { echo "deploy: the runtime secret of $namespace has production's JWT_SECRET; give it its own (for example openssl rand -base64 48); nothing was applied" >&2; exit 1; }
+    unset own_jwt_digest prod_jwt_digest
+  fi
+fi
+
 aws eks update-kubeconfig --region "$region" --name "$cluster" --alias "$cluster" >/dev/null
 
 if [[ "${DEPLOY_APP_ONLY:-0}" != "1" ]]; then
@@ -95,19 +183,6 @@ if [[ "${DEPLOY_APP_ONLY:-0}" != "1" ]]; then
   helm upgrade --install traefik traefik/traefik --version "$traefik_chart_version" \
     --namespace traefik --create-namespace \
     -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
-fi
-
-if [[ "$namespace" == "collab-dev" ]]; then
-  runtime_json="$(aws ssm get-parameter --region "$region" --name "$dev_parameter" \
-    --with-decryption --query Parameter.Value --output text)"
-  # Never let dev run on the prod database. The message must not hold the URL;
-  # jq's own error would quote the start of a value that is not a string.
-  jq -e '.DATABASE_URL | test("^postgres://collab_dev:[^@]+@[^/]+/collab_dev\\?")' <<<"$runtime_json" >/dev/null 2>&1 \
-    || { echo "DATABASE_URL does not point to collab_dev; dev deploy stopped" >&2; exit 1; }
-else
-  secret_id="${RUNTIME_SECRET_ID:-$(tf_out runtime_secret_arn)}"
-  runtime_json="$(aws secretsmanager get-secret-value --region "$region" \
-    --secret-id "$secret_id" --query SecretString --output text)"
 fi
 
 pgbouncer_values="${PGBOUNCER_VALUES:-deploy/helm/pgbouncer/values-${namespace#collab-}.yaml}"

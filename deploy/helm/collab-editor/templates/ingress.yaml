@@ -1,3 +1,5 @@
+{{- include "collab.edgeRateLimit.check" . }}
+{{- include "collab.route.check" . }}
 {{- if .Values.ingress.enabled }}
 {{- if not .Values.ingress.hosts }}
 {{- include "collab.checkHost" (dict "ns" .Release.Namespace "host" "") }}
@@ -15,8 +17,8 @@ metadata:
   labels: {{- include "collab.labels" . | nindent 4 }}
 spec:
   rateLimit:
-    average: {{ .Values.ingress.rateLimit.average }}
-    burst: {{ .Values.ingress.rateLimit.burst }}
+    average: {{ int64 .Values.ingress.rateLimit.average }}
+    burst: {{ int64 .Values.ingress.rateLimit.burst }}
     sourceCriterion:
       ipStrategy:
         # The ALB appends the real client address as the last X-Forwarded-For

@@ -105,7 +105,7 @@ All four names are Route 53 alias A records to the one ALB, which ends TLS with 
 | `obs.collabeditor.com` | a 302 from Traefik to the CloudWatch RED dashboard (AWS console login protects it) | `obs.redirectURL` in `values-prod.yaml` = `terraform output red_dashboard_url`; empty renders nothing |
 | any other Host | Traefik 404, except the exact path `/healthz` | `ingress.healthCheckRoute` in `values-prod.yaml`: the ALB health check sends the node IP as Host |
 
-Route check (#250): every release needs `ingress.hosts`. Outside `collab-prod` the chart refuses production's hosts (`collab.productionHosts` in `templates/_helpers.tpl`), any `*.elb.amazonaws.com` name, wildcards and `healthCheckRoute`, so no other release can outrank production for its traffic. A new production host goes into `collab.productionHosts`, `values-prod.yaml` and `local.subdomains` in `infra/environments/prod/main.tf`. The ALB DNS name is no longer served (Traefik 404).
+Route check (#250): every release needs `ingress.hosts`. Outside `collab-prod` the chart refuses production's hosts (`collab.productionHosts` in `templates/_helpers.tpl`), any `*.elb.amazonaws.com` name, wildcards and `healthCheckRoute`, so no other release can outrank production for its traffic. On top of that list, outside `collab-prod` a host's first label (in `ingress.hosts` and the obs redirect's `obs.host`) must be `dev` (in `collab-dev` only) or start with `loadtest`, both refused in `collab-prod` (#242, section Load-test window), so a production host added later is safe even before it is listed. A new production host goes into `collab.productionHosts`, `values-prod.yaml` and `local.subdomains` in `infra/environments/prod/main.tf`. The ALB DNS name is no longer served (Traefik 404).
 
 ### Import the wildcard certificate (#289, owner step)
 
@@ -142,6 +142,67 @@ helm -n collab-prod rollback collab-editor <revision> --wait
 ```
 
 Then revert the commit on `main`, or the next deploy brings the fault back. The schema is not rolled back, so schema changes must stay additive.
+
+## Traefik
+
+Traefik (`deploy/k8s/traefik-values.yaml`, #187) runs **2 replicas** with a PodDisruptionBudget of `maxUnavailable: 1`, requests 100m CPU / 256Mi and a 768Mi limit each (about 500 MB for 10,000 proxied WebSockets in all, so one replica can carry them all while the other restarts). A rollout replaces one pod at a time with no surge pod. On SIGTERM a pod keeps accepting for 5 s, gives open requests 30 s, and then closes its WebSockets; those clients reconnect through the other replica, whose sockets are not touched.
+
+Only `scripts/deploy-eks.sh` run as a cluster admin (without `DEPLOY_APP_ONLY`) installs or upgrades Traefik; the Deploy workflow does not. To apply a change of the values file (owner step, $0):
+
+```sh
+helm upgrade --install traefik traefik/traefik --version 43.1.0 \
+  -n traefik --create-namespace -f deploy/k8s/traefik-values.yaml --rollback-on-failure --wait --timeout 5m
+kubectl -n traefik get pods,pdb      # 2 pods Running, PDB ALLOWED DISRUPTIONS 1
+```
+
+Check that losing one pod keeps the site up: in one terminal `while true; do curl -s -o /dev/null -w "%{http_code} %{time_total}\n" --max-time 5 "$PROD_URL/healthz"; sleep 0.5; done`, in another `kubectl -n traefik delete pod <one of the two>`. The loop must not show a failure longer than the ALB health check interval, and only the sockets of that pod reconnect.
+
+Room: on today's single `t3.small` node the second replica is the 9th of 11 pods (`_docs/alerts.md`, "Pod capacity"). It needs no new node; PgBouncer (#186) or a second app replica does (#188).
+
+**Do not roll Traefik while an app rolls.** A Traefik rollout has no surge pod, but the old pod keeps its pod slot while it drains (up to 35 s: 5 s accepting, 30 s for open requests), and its replacement is created at once. So Traefik rolling during the rollouts of both `collab-prod` and `collab-dev` needs a 12th slot on the 11-pod node: the new Traefik pod stays `Pending` until the old one exits (up to 35 s, with one Traefik replica serving), and an app surge pod can be the one left waiting instead. Upgrade Traefik only when no Deploy workflow run is in progress (`kubectl -n collab-prod rollout status deploy/collab-editor` and the same for `collab-dev` both report complete). `scripts/deploy-eks.sh` as a cluster admin upgrades Traefik with `--wait` before it rolls its own app, so it does not overlap itself; a Deploy workflow run started meanwhile can. #188 (more pods per node, or more nodes) removes the limit.
+
+**The edge rate limit is per Traefik replica.** `ingress.rateLimit` (50 requests/s average, burst 100 per client address) is counted in memory by each replica, and the NodePort Service spreads one client's connections over both, so a client gets up to 2 x 50 / 2 x 100. A cluster-wide limit would need Redis (out of scope, #176).
+
+## Load-test window (edge rate limit)
+
+A load generator on a few addresses sends hundreds of requests per second from each, so at 50 per address the test would measure the edge limiter, not the app. `deploy/helm/collab-editor/values-loadtest-edge.yaml` raises `ingress.rateLimit` to 2000 / 4000 (per Traefik replica) for one test window. Production keeps 50 / 100:
+
+- The chart fails in `collab-prod` for any `ingress.rateLimit` above 50 / 100, whatever the file is called and whether it came from a file or `--set` (the ceiling is in `templates/_helpers.tpl`, not in values). Only a reviewed chart change can move it.
+- `scripts/deploy-eks.sh` refuses, before any AWS call, a file named `values-loadtest*.yaml` (this overlay, or `values-loadtest.yaml` with the app limits of #183) or flagged `loadTest: true` for `collab-prod`, and the chart refuses `loadTest: true` there too. Both overlays carry the flag. `deploy-eks.sh` also renders the chart with the exact files and namespace of the deploy, so the chart's check stops a renamed or unflagged copy too.
+- The Helm workflow (`scripts/helm-render-test.sh`, `make test-helm`) checks all of this on every change to the chart, the script or the Traefik values.
+
+A load test never gets production traffic or production secrets (#242):
+
+- **Its own hosts.** Every release names its hosts (`ingress.hosts`); a route without one is refused (#250, section "Hostnames"). Outside `collab-prod` a host's first label must also be `dev` or start with `loadtest` (`dev.<domain>`, `loadtest.<domain>`), and `collab-prod` refuses both, so no other release can name a host production is served on, today's or a later one (`collab.route.check` in `templates/_helpers.tpl`; `obs.host` goes through the same per-host rule, `collab.route.checkHost`). `dev.*` belongs to `collab-dev`, which runs the load-test overlays on its own host; any other namespace, such as `collab-loadtest`, needs `loadtest*.` hosts only, so it takes neither production's nor dev's traffic. Traefik sends only requests for that host to the load test (checked with Traefik 3.6.25: other hosts went to production, `loadtest.collab.invalid` to the load test). `loadtest.collabeditor.com` is covered by the wildcard certificate; without a Route 53 record the generators send it as the `Host` header (and SNI) to the ALB's address.
+- **Its own runtime secret and database.** `scripts/deploy-eks.sh` gives the production secret to `collab-prod` only. A namespace other than `collab-dev` and `collab-prod` must name its own Secrets Manager secret in `NAMESPACE_RUNTIME_SECRET_ID` (not the production one, by id, name or ARN). Outside `collab-prod` the script checks that secret before anything in the cluster changes, and stops otherwise (#249):
+  - `DATABASE_URL` must be `postgres://<db>:<password>@<host>[:port]/<db>?<params>` with the namespace's own database and user (`collab-loadtest` -> `collab_loadtest`, like `collab_dev`). pgx applies `dbname`, `database`, `user`, `password`, `host`, `port`, `service` and `options` from the query over the path and the user, so only `sslmode`, `connect_timeout`, `application_name` and `pool_*` are allowed there, with plain values; an encoded key, a fragment, several hosts or another scheme are refused too.
+  - `JWT_SECRET` must be its own: the script reads production's secret too and compares the SHA-256 digests of the two `JWT_SECRET`s (no value is printed). A copy of production's would make every cookie issued on the load-test host a production session of the user with the same id. Make the secret from scratch, not as a copy of production's, with a new value such as `openssl rand -base64 48`. An admin's deploy of `collab-dev` is compared the same way; the Deploy workflow's dev deploy is not, because its role may read only the dev parameter (whose `JWT_SECRET` is Terraform's own `random_password.jwt_dev`).
+
+Where the paid load-test tiers run is an owner decision (`docs/load-testing/README.md`, "Rate limits"): against production with its 50 / 100 per address, in `collab-dev` on `dev.collabeditor.com` (its own database and secret already exist), or in a load-test namespace with the steps below.
+
+Open the window (owner step, after approval; the database, its user and the secret are made the way `scripts/setup-dev-db.sh` makes `collab_dev`):
+
+```sh
+kubectl create namespace collab-loadtest
+# Its own host; production's /healthz catch-all and obs redirect are prod-only.
+printf 'ingress:\n  hosts: [loadtest.collabeditor.com]\n  healthCheckRoute: false\nobs:\n  redirectURL: ""\n' > /tmp/loadtest-host.yaml
+NAMESPACE_RUNTIME_SECRET_ID=<the namespace's own secret> \
+  scripts/deploy-eks.sh <git-sha> collab-loadtest \
+  deploy/helm/collab-editor/values-prod.yaml \
+  deploy/helm/collab-editor/values-loadtest-edge.yaml /tmp/loadtest-host.yaml
+kubectl -n collab-loadtest get middleware collab-editor-ratelimit -o jsonpath='{.spec.rateLimit}'   # average 2000
+kubectl -n collab-loadtest get ingress collab-editor -o jsonpath='{.spec.rules[*].host}'           # loadtest.collabeditor.com only
+```
+
+Close it when the window ends: remove the release, so neither its Ingress nor its Middleware stays behind, and the namespace made for it:
+
+```sh
+helm -n collab-loadtest uninstall collab-editor --wait
+kubectl delete namespace collab-loadtest
+kubectl get ingress -A        # only collab-prod's (and dev's, if it has a route)
+```
+
+For a namespace that stays (for example `collab-dev` on `dev.collabeditor.com`), deploy the same SHA again without the overlay instead, and check that `average` is back to 50 and `burst` to 100.
 
 ## Node autoscaling
 
@@ -335,6 +396,9 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 | Trivy fails the build | A CRITICAL finding, or a HIGH with a fix: update the base image or the dependency in a new commit (a re-run uses the same image). A CRITICAL without a fix blocks too: change the base image or drop the package. `could not be scanned` without a finding: the scanner failed, re-run |
 | `ci-guard: CI on main for ... is ...` | A manual Deploy run for a commit without a green CI push run. Fix or re-run CI; the Deploy workflow then starts by itself |
 | `DATABASE_URL does not point to collab_dev` | The SSM parameter `/collab-editor/dev/runtime` is wrong; it comes from Terraform. Dev was not deployed |
+| `DATABASE_URL does not point to collab_<name>` or `needs its own runtime secret` | A namespace other than `collab-dev` and `collab-prod` needs `NAMESPACE_RUNTIME_SECRET_ID`, a secret of its own on its own database (section Load-test window). Nothing was applied |
+| `has production's JWT_SECRET`, `has no JWT_SECRET` or `could not read production's JWT_SECRET` | The namespace's own secret needs a `JWT_SECRET` of its own, and the deploy must run where production's secret can be read (an admin) to compare them (section Load-test window). Nothing was applied |
+| `outside collab-prod ... a host's first label must be dev or start with loadtest`, `dev.* hosts are collab-dev's ... must start with loadtest` or `is for other namespaces and must not be deployed to collab-prod` | Outside `collab-prod` use `dev.<domain>` (collab-dev only) or `loadtest.<domain>`, never production's hosts or the ALB name; `collab-prod` takes neither. For a load-test namespace layer a hosts file (section Load-test window). Nothing was deployed |
 | Dev only: `password authentication failed` | Run `scripts/setup-dev-db.sh` again; the password in SSM changed |
 | Pod runs but is not ready | `/healthz` pings the database: `kubectl -n collab-prod logs deploy/collab-editor`, then the RDS status. With PgBouncer on, also `kubectl -n collab-prod logs deploy/pgbouncer` and `SHOW POOLS` (section PgBouncer) |
 | `could not apply the runtime Secret (... route)` | The API server refused the Secret or the connection dropped; the reason follows when there is one. kubectl's own message is hidden on purpose: it quotes the whole Secret, and the Actions log is public (#315). `Forbidden`: ask as the CI role, with cluster-admin access: `kubectl auth can-i patch secrets -n collab-<env> --as=ci --as-group=collab-deployers-<env>`; if the answer is `no`, apply `deploy/k8s/deployer-rbac.yaml`. `Unauthorized`: the role has no valid EKS access entry (`aws eks list-access-entries --cluster-name collab-editor-prod`). No reason: usually the connection; re-run the deploy. Never re-run that apply by hand in a shared terminal |
@@ -346,7 +410,9 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 | 502 or 503 from the address | Traefik (`kubectl -n traefik get pods`), then the ALB target health |
 | 404 from Traefik on a hostname | No Ingress rule for that Host: `kubectl get ingress -A` (hosts in `values-prod.yaml` / `values-dev.yaml`, section "Hostnames"); a render error `route check (#250)` means a release asked for a host it may not serve |
 | ALB targets unhealthy after a deploy | The host-less `/healthz` rule is gone: `ingress.healthCheckRoute: true` in `values-prod.yaml` |
-| 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml`. Login limits: `backend/ratelimit.go` |
+| 429 for normal users | Edge limit: `ingress.rateLimit` in `values.yaml` (per Traefik replica; a load-test overlay left in place, section Load-test window). Login limits: `backend/ratelimit.go` |
+| `... is above the production edge limit and must not be deployed to collab-prod` | A values file or `--set` raises `ingress.rateLimit` for `collab-prod`; drop it (section Load-test window) |
+| Traefik pod `OOMKilled` or one Traefik pod `Pending` | `kubectl -n traefik describe pod`: memory limit in `deploy/k8s/traefik-values.yaml`, or no room on the node (section Traefik) |
 | Log in works but the session is lost | The cookie is Secure (`COOKIE_SECURE=true`, or `APP_ENV` not `development` when it is unset) on plain HTTP, so the browser drops it. Every chart release is HTTPS and sets `cookieSecure: true` (#294) |
 
 Never print the runtime Secret or the Secrets Manager value in a terminal that is shared or logged.

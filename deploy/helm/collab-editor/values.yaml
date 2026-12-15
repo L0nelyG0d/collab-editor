@@ -114,12 +114,21 @@ ingress:
   # a host would catch every Host on the shared ALB (#250). Outside collab-prod
   # the chart refuses production's hosts (collab.productionHosts in
   # templates/_helpers.tpl), the ALB DNS name (*.elb.amazonaws.com) and
-  # wildcards. All hosts share the ALB's wildcard certificate (#289).
+  # wildcards, and a host's first label must be dev or start with loadtest
+  # (dev.<domain>, loadtest.<domain>), both refused in collab-prod. A load
+  # test needs loadtest* hosts only (#242). All hosts share the ALB's
+  # wildcard certificate (#289).
   hosts: []
   # Adds a host-less rule for the exact path /healthz, which the ALB health
   # check calls with the node's IP as Host. collab-prod only.
   healthCheckRoute: false
-  # Per-client-IP rate limit at the edge (Traefik middleware).
+  # Per-client-IP rate limit at the edge (Traefik middleware): requests per
+  # second on average, and the burst. Counted in memory by each Traefik
+  # replica, so with 2 Traefik replicas (deploy/k8s/traefik-values.yaml) one
+  # client gets up to 2 x these numbers. These are the production values,
+  # and the chart refuses anything higher in collab-prod (ceiling in
+  # templates/_helpers.tpl). Raise them only for a load-test window outside
+  # collab-prod with values-loadtest-edge.yaml (_docs/deploy.md).
   rateLimit:
     average: 50
     burst: 100

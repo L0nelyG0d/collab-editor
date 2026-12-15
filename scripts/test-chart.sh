@@ -272,11 +272,17 @@ for ns in collab-dev collab-prod; do
 done
 out="$(render_ns collab-dev -f "$chart/values-loadtest.yaml")" || fail "dev with the load-test overlay does not render: $out"
 [[ "$(cookie_secure <<<"$out")" == true ]] || fail "the load-test overlay renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
-# #236 F2: dev's values in collab-prod render APP_ENV=development; the cookie
-# must not follow it.
-out="$(helm template collab "$chart" --namespace collab-prod -f "$chart/values-dev.yaml" \
-	--set image.repository=example/collab --set image.tag=test 2>&1)" || fail "values-dev.yaml in collab-prod does not render: $out"
-[[ "$(cookie_secure <<<"$out")" == true ]] || fail "values-dev.yaml in collab-prod renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+# #236 F2: dev's appEnv (development) in collab-prod; the cookie must not
+# follow it. values-dev.yaml itself no longer renders there: its
+# dev.collabeditor.com host is refused by the route check (#250), so the case
+# is prod's values with dev's appEnv.
+if out="$(helm template collab "$chart" --namespace collab-prod -f "$chart/values-dev.yaml" \
+	--set image.repository=example/collab --set image.tag=test 2>&1)"; then
+	fail "values-dev.yaml rendered in collab-prod"
+fi
+grep -q 'must not be deployed to collab-prod' <<<"$out" || fail "values-dev.yaml in collab-prod refused, but not by the route check: $out"
+out="$(render_ns collab-prod --set appEnv=development)" || fail "collab-prod with appEnv=development does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == true ]] || fail "collab-prod with appEnv=development renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
 # not_secure_refused <why> <namespace> [helm args...]
 not_secure_refused() {
 	local why="$1" ns="$2" out

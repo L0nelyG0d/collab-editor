@@ -78,7 +78,9 @@ else
 fi
 
 # 3. collab-dev takes the overlay, as the Deploy workflow runs it
-# (DEPLOY_APP_ONLY=1: only the app namespace).
+# (DEPLOY_APP_ONLY=1: only the app namespace; an admin's run also compares
+# dev's JWT_SECRET with production's (#249), which these empty stubs cannot
+# answer).
 DEPLOY_APP_ONLY=1 deploy collab-dev "$chart/values-dev.yaml" "$chart/values-loadtest.yaml" \
 	|| fail "deploy-eks.sh refused the load-test overlay for collab-dev: $(cat "$base/deploy.log")"
 grep -q -- "upgrade --install collab-editor .* -f $chart/values-dev.yaml -f $chart/values-loadtest.yaml" "$base/calls" \
@@ -93,9 +95,12 @@ mkdir -p "$fstubs"
 for c in aws terraform kubectl jq; do cp "$stubs/$c" "$fstubs/$c"; done
 printf '#!/bin/sh\necho "helm $*" >>"%s/calls"\ncase "$*" in "upgrade --install collab-editor"*) exit 1 ;; esac\n' "$base" >"$fstubs/helm"
 chmod +x "$fstubs/helm"
+# As the Deploy workflow runs it (DEPLOY_APP_ONLY=1): an admin's dev deploy
+# first compares dev's JWT_SECRET with production's (#249), which these empty
+# stubs cannot answer, so it would stop before helm.
 for ci in true ""; do
 	rm -f "$base/calls"
-	if (cd "$ROOT" && PATH="$fstubs:$PATH" GITHUB_ACTIONS="$ci" CLUSTER_NAME=c ECR_REPOSITORY_URL=r \
+	if (cd "$ROOT" && PATH="$fstubs:$PATH" GITHUB_ACTIONS="$ci" CLUSTER_NAME=c ECR_REPOSITORY_URL=r DEPLOY_APP_ONLY=1 \
 		scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml") >"$base/deploy.log" 2>&1; then
 		fail "deploy-eks.sh succeeded although helm failed"
 	fi
