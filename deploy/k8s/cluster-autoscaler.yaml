@@ -73,6 +73,11 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["watch", "list", "get"]
+  # Dynamic Resource Allocation (#321): not used here, but the autoscaler
+  # waits for these caches at start and does nothing without them.
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["deviceclasses", "resourceclaims", "resourceslices"]
+    verbs: ["watch", "list", "get"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["create"]
