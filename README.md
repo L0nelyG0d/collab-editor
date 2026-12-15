@@ -71,7 +71,8 @@ Configuration is read from the environment, never from committed files.
 | `DATABASE_LISTEN_URL` | deployment (not read by the backend yet) | Always the direct RDS URL, also when PgBouncer is on. For connections that need one server session: `LISTEN` (#184), a session-level advisory lock, `SET` without `LOCAL`, a temporary table. Written into the runtime Secret by `scripts/deploy-eks.sh` |
 | `JWT_SECRET` | backend (required) | Session signing key, at least 32 bytes |
 | `PORT` | backend | Listen port, default 8080 |
-| `APP_ENV` | backend | `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
+| `COOKIE_SECURE` | backend | `true` or `false`: the `Secure` flag of the cookies. With it the session cookie is `__Host-session`, so no sibling subdomain can set or shadow it; without it `session` (#294). Unset, `APP_ENV` decides. The chart sets `true` for every release (`cookieSecure`, dev included) |
+| `APP_ENV` | backend | When `COOKIE_SECURE` is unset: `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
 | `TRUSTED_PROXIES` | backend | Comma-separated CIDRs of the reverse proxies in front. Only they may name the client in `X-Forwarded-For`, which the login and register limits use. Each IPv4 entry must be /8 or narrower and each IPv6 entry /16 or narrower, apart from the private `fc00::/7` and `fd00::/8`; wider entries are refused at startup. IPv4-mapped entries such as `::ffff:10.42.0.0/112` are read as `10.42.0.0/16` and must be /96 or narrower. Empty by default: the header is ignored |
 | `STATIC_DIR` | backend | Folder of the built frontend to serve (the image sets it) |
 | `MAX_DOCUMENTS_PER_USER`, `MAX_VERSIONS_PER_DOCUMENT`, `MAX_STORAGE_MB_PER_USER`, `MAX_MEMBERSHIPS_PER_USER` | backend | Storage and membership limits; default 100, 50, 200 and 1000 |

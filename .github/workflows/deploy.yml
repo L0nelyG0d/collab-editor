@@ -9,8 +9,9 @@ name: Deploy
 # set, once:
 #   - secret AWS_DEPLOY_DEV_ROLE_ARN (terraform output github_deploy_dev_role_arn)
 #   - secret AWS_DEPLOY_ROLE_ARN (terraform output github_deploy_role_arn)
-#   - environment "production" with required reviewers; the prod job
-#     refuses to run while that rule is missing.
+#   - environment "production": deployment branches = main only, required
+#     reviewers, "Prevent self-review" on; the prod job refuses to run
+#     otherwise, and outside deploy.yml on main (#296, _docs/deploy.md).
 
 on:
   workflow_run:
@@ -29,13 +30,20 @@ permissions:
 #   - no workflow-level group; deploy-dev and deploy-prod each serialise
 #     themselves with a job-level group and cancel-in-progress: false, so a
 #     rollout (helm upgrade) already running is never cancelled;
+#   - the build job has a per-commit group (deploy-build-<sha>,
+#     cancel-in-progress: false, #290): two runs of one commit build one at a
+#     time and the later one finds the tag and skips the push, while runs of
+#     other commits never wait on it;
 #   - the build job refuses a run whose SHA is not the head of main, so a
 #     re-run of an old commit stops before it builds, deploys to dev or
 #     cancels anything (deploy-dev's group could otherwise replace a newer
 #     pending run);
-#   - the supersede job cancels runs whose commit is not the head of main
-#     only while their status is "waiting" (parked at the approval gate,
-#     nothing rolling), so a stale waiting run never blocks the current one;
+#   - the supersede job cancels older runs whose commit is not the head of
+#     main only while their status is "waiting" (parked at the approval gate,
+#     nothing rolling), so a stale waiting run never blocks the current one.
+#     The selection is scripts/supersede.sh, tested offline by
+#     scripts/test-supersede.sh (#291). It is best effort: deploy-prod runs
+#     whatever it did, so a failed API call never skips the prod deploy;
 #   - deploy-prod re-checks, right after the approval and before any AWS
 #     access, that its SHA is still the head of main (scripts/deploy-guard.sh),
 #     which also covers an approval that races the cancellation.
@@ -61,6 +69,14 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    # Two runs of one commit (a manual run and a workflow_run, or a re-run)
+    # must not build at the same time: both would find no tag, build, and the
+    # second push of the immutable tag would fail (#290). The group is per
+    # commit, so other commits never wait here (#281). The later run then
+    # finds the tag and skips the build; ecr-push.sh covers any race left.
+    concurrency:
+      group: deploy-build-${{ github.event.workflow_run.head_sha || github.sha }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -123,7 +139,7 @@ jobs:
             "${{ steps.ecr.outputs.image }}"
       - name: Push image
         if: steps.exists.outputs.found == 'false'
-        run: docker push "${{ steps.ecr.outputs.image }}"
+        run: scripts/ecr-push.sh "${{ steps.ecr.outputs.image }}"
 
   deploy-dev:
     needs: build
@@ -170,8 +186,10 @@ jobs:
           echo "dev smoke test passed"
 
   # Frees the approval gate for this run: cancels older runs of this workflow
-  # that are only waiting for the production approval. A run that is rolling
-  # out has status in_progress, not waiting, and is left alone.
+  # on main that are only waiting for the production approval and whose
+  # commit is not the head of main. A run that is rolling out has status
+  # in_progress, not waiting, and is left alone. Which runs qualify is in
+  # scripts/supersede.sh (tests: scripts/test-supersede.sh, #291).
   supersede:
     needs: [build, deploy-dev]
     runs-on: ubuntu-latest
@@ -179,23 +197,21 @@ jobs:
       actions: write
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+          persist-credentials: false
       - name: Cancel older runs waiting for approval
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          # Select by commit, not run id: a re-run of an old commit gets a
-          # high id. Own run is skipped; the build guard already stopped a
-          # stale run before it got here.
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?status=waiting&per_page=100" \
-            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_sha != \"$head\") | .id" |
-          while read -r id; do
-            echo "Cancelling run $id: waiting for approval and not the head of main"
-            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" >/dev/null || echo "::warning::could not cancel run $id"
-          done
+        run: scripts/supersede.sh
 
   deploy-prod:
+    # Waits for supersede (so stale runs are cancelled before this one parks
+    # at the gate) but not for its success (#291): a failed cancel or list
+    # call must not skip prod. The guard below refuses a stale run.
     needs: [build, deploy-dev, supersede]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.deploy-dev.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-prod
@@ -204,23 +220,25 @@ jobs:
       name: production
       url: ${{ env.PROD_URL }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
-      - name: Require a reviewer on the production environment
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rules="$(gh api "repos/$GITHUB_REPOSITORY/environments/production" \
-            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')"
-          if [ "$rules" = "0" ]; then
-            echo "::error::Environment 'production' has no required reviewers, so nothing approved this promotion. Add reviewers in Settings > Environments > production, then re-run this job."
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.sha }}
           persist-credentials: false
+      # Before any AWS access: only deploy.yml on main, and only while the
+      # environment allows main alone, needs a reviewer and prevents
+      # self-review (#296). The prod role's AWS trust checks ref and workflow
+      # too. Tests: scripts/test-prod-env-guard.sh.
+      - name: Refuse a run outside main or a loose production environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/production" > "$RUNNER_TEMP/production.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/production/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/branch-policies.json"
+          scripts/prod-env-guard.sh "$RUNNER_TEMP/production.json" "$RUNNER_TEMP/branch-policies.json"
       - name: Refuse a stale run (not the head of main)
         env:
           GH_TOKEN: ${{ github.token }}
