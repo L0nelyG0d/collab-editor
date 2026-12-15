@@ -6,6 +6,7 @@ resources:
     cpu: 50m
     memory: 96Mi
   limits:
+    cpu: 500m
     memory: 192Mi
 # Public on https://dev.collabeditor.com (#289), through the shared ALB and
 # its wildcard certificate. Only this host: the chart refuses production's

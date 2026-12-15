@@ -30,6 +30,8 @@
 #  11. every release served through the ALB (HTTPS) sets COOKIE_SECURE=true,
 #      dev included and whatever appEnv says (#294); the chart refuses
 #      cookieSecure: false for a release with an Ingress or in collab-prod
+#  12. every container (the app and the migrate Job, prod and dev) has a CPU and
+#      a memory request and limit (#11 criterion 7, #319)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -294,3 +296,25 @@ not_secure_refused "prod without an Ingress" collab-prod --set ingress.enabled=f
 out="$(render_ns collab-dev --set cookieSecure=false --set ingress.enabled=false)" || fail "cookieSecure=false without an Ingress outside collab-prod does not render: $out"
 [[ "$(cookie_secure <<<"$out")" == false ]] || fail "cookieSecure=false renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want false"
 echo "ok 11 - every HTTPS release, dev included, sets COOKIE_SECURE=true whatever appEnv says"
+
+# 12. Requests and limits of every container (#319). resource_of <section>
+# <key>: the value in the container's resources block (stdin: one template).
+resource_of() {
+	awk -v section="$1:" -v key="$2:" '
+		$1 == "resources:" { inside = 1; part = ""; next }
+		inside && ($1 == "requests:" || $1 == "limits:") { part = $1; next }
+		inside && $1 != "cpu:" && $1 != "memory:" { inside = 0 }
+		inside && part == section && $1 == key { print $2 }'
+}
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	[[ "$(grep -cE '^ +image:' <<<"$out")" == 2 ]] || fail "$ns renders other containers than the app and the migrate Job: add them to this check"
+	for tpl in deployment.yaml migrate-job.yaml; do
+		for section in requests limits; do
+			for key in cpu memory; do
+				[[ -n "$(template "$tpl" <<<"$out" | resource_of "$section" "$key")" ]] || fail "$ns: the container in $tpl has no $key in resources.$section"
+			done
+		done
+	done
+done
+echo "ok 12 - every container has CPU and memory requests and limits, in prod and dev"

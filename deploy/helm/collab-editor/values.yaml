@@ -35,11 +35,14 @@ trustedProxies: "10.42.0.0/16"
 # values or in git.
 runtimeSecretName: collab-editor-runtime
 
+# The CPU limit (#319) only caps bursts: a t3.small has 2 vCPU, and 1500m
+# leaves room for Traefik and the system pods. Go reads it for GOMAXPROCS.
 resources:
   requests:
     cpu: 100m
     memory: 128Mi
   limits:
+    cpu: 1500m
     memory: 256Mi
 
 # Storage limits (temporary values, #33). RDS starts at 20 GB.
@@ -90,6 +93,7 @@ migrate:
       cpu: 50m
       memory: 64Mi
     limits:
+      cpu: 1000m
       memory: 128Mi
 
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,

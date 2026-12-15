@@ -175,7 +175,7 @@ Next steps:
 - Removed against the first version of this PR: the `amazon-cloudwatch-observability` addon, its 4 log groups, `CloudWatchAgentServerPolicy` on the node role (#128: no pod gets CloudWatch write rights any more) and the on-call role's Logs Insights grant.
 
 **USE signals in Grafana (Explore or a dashboard, data source of the stack's Prometheus):**
-- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app sets no CPU limit, so this is empty for it; use usage in cores instead)
+- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app's limit is 1.5 cores in prod, #319; empty for containers without a CPU limit, such as Traefik: use usage in cores there)
 - Memory % of limit: `container_memory_working_set_bytes / container_spec_memory_limit_bytes`
 - Throttling: `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])`
 - Errors: restarts as `changes(container_start_time_seconds{namespace="collab-prod"}[1h])` (approximate: there is no kube-state-metrics, to save a pod) and `increase(container_oom_events_total[1h])`

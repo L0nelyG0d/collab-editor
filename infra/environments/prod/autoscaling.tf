@@ -95,6 +95,11 @@ resource "aws_eks_addon" "metrics_server" {
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 
+  # The add-on's default is 2 replicas (#317). One is enough here: the second
+  # would take 200Mi and a pod slot on the only node, and idle would need a
+  # second node.
+  configuration_values = jsonencode({ replicas = 1 })
+
   depends_on = [aws_eks_node_group.main]
 }
 
