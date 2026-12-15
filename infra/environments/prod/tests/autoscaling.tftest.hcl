@@ -90,6 +90,13 @@ run "defaults_idle_one_node_cap_two" {
     error_message = "metrics-server and the Pod Identity agent must be EKS add-ons."
   }
 
+  # #317: the add-on's own default is 2; the node sizing in _docs/deploy.md
+  # counts one.
+  assert {
+    condition     = try(jsondecode(aws_eks_addon.metrics_server.configuration_values).replicas, null) == 1
+    error_message = "metrics-server must run 1 replica (#317)."
+  }
+
   assert {
     condition = (
       aws_eks_pod_identity_association.cluster_autoscaler.namespace == "kube-system" &&
