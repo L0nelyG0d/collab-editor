@@ -19,12 +19,11 @@ import (
 // join that reads slowly holds only its share and never the whole budget
 // (#225). Its slot it holds until SYNC_DONE is written. A join that has
 // held its slot for joinGrace and sees another join wait for a slot gives
-// its slot up at its next log frame or piece and queues again behind it
-// (#237). Inside a large value it yields only between pieces, so a slow
-// join delays the others by joinGrace plus the rest of what it is writing:
-// for log rows one frame (up to about 12 s for a whole piece); for a
-// snapshot or a larger row the rest of the current piece, up to four
-// fragments of writeTimeout(joinFragment) each, about 50 s in all (#246).
+// its slot up at its next log frame or fragment and queues again behind
+// it (#237, #246), so a slow join delays the others by joinGrace plus the
+// one write in progress: a fragment, writeTimeout(joinFragment), about
+// 10.5 s, or a log frame of up to a whole piece, about 12 s; about 20 s at
+// most.
 // While no join waits it keeps its slot, so a slow client on an idle pod
 // still opens its document (#238), unless the value it streams is
 // compacted while half written: then the join is aborted and the retry
@@ -33,7 +32,7 @@ import (
 
 const (
 	// joinGrace is how long a join keeps its slot while other joins wait
-	// for one, before it yields at its next frame or piece: the fixed part
+	// for one, before it yields at its next frame or fragment: the fixed part
 	// of one write's timeout (syncWriteTimeout); a write of n bytes may
 	// take that plus n at joinMinRate (writeTimeout).
 	joinGrace = syncWriteTimeout
@@ -328,7 +327,8 @@ func (js *joinStream) readPiece(query string, seq, off, count int64) (piece []by
 // row at seq, length bytes) as one STATE message, written in pieces of at
 // most joinPiece bytes as they are read. errMoved when it is gone before
 // the first piece; once part of the message is written, the join can only
-// be aborted. The join may yield its slot between pieces.
+// be aborted. The join may yield its slot between fragments (#246): it
+// then gives back its share and reads the rest of the piece again.
 func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) error {
 	mw := newMessageWriter(c, js)
 	defer mw.cancel()
@@ -338,7 +338,9 @@ func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) er
 		}
 		return err
 	}
-	for off := int64(0); off == 0 || off < length; off += joinPiece {
+	// Every turn writes at least one byte of the value, or the header of
+	// an empty one, so the loop ends.
+	for off, first := int64(0), true; first || off < length; first = false {
 		if err := c.nextPiece(js, off); err != nil {
 			return abort(err)
 		}
@@ -346,20 +348,23 @@ func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) er
 		if err == nil && !ok {
 			err = errMoved
 		}
+		var n int64
 		if err == nil {
-			err = mw.write(seq, piece)
+			n, err = mw.write(seq, piece)
 		}
 		js.unreserve()
 		if err != nil {
 			return abort(err)
 		}
+		off += n
 	}
 	return mw.timed(mw.w.Close, 0)
 }
 
 // nextPiece prepares the piece at off of a large value: the connection is
-// not closing, the join yields its slot if it must (between pieces only),
-// and it takes a share of the budget.
+// not closing, the join yields its slot if it must (not before the first
+// piece, whose header opens the message), and it takes a share of the
+// budget.
 func (c *syncConn) nextPiece(js *joinStream, off int64) error {
 	if c.stopping() {
 		return errJoinStopped
@@ -404,10 +409,15 @@ func (mw *messageWriter) timed(f func() error, n int64) error {
 }
 
 // write writes the next piece of the value at seq; the first opens the
-// message with its header.
-func (mw *messageWriter) write(seq int64, piece []byte) error {
+// message with its header. It stops before a fragment, after the first,
+// when the join must yield its slot (#246), and returns how many bytes of
+// the value it wrote; the caller reads the rest again.
+func (mw *messageWriter) write(seq int64, piece []byte) (int64, error) {
+	header := 0
 	if mw.w == nil {
+		header = -len(piece)
 		piece = seqFrame(msgState, uint64(seq), piece)
+		header += len(piece)
 		if mw.c.onWrite != nil {
 			mw.c.onWrite(piece)
 		}
@@ -416,17 +426,21 @@ func (mw *messageWriter) write(seq int64, piece []byte) error {
 			return err
 		}
 		if err := mw.timed(open, 0); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	for len(piece) > 0 {
-		f := piece[:min(len(piece), joinFragment)]
+	written := 0
+	for written < len(piece) {
+		if written > 0 && mw.js.mustYield(mw.c.userID) {
+			break
+		}
+		f := piece[written:min(len(piece), written+joinFragment)]
 		if err := mw.timed(func() error { _, err := mw.w.Write(f); return err }, int64(len(f))); err != nil {
-			return err
+			return 0, err
 		}
-		piece = piece[len(f):]
+		written += len(f)
 	}
-	return nil
+	return int64(written - header), nil
 }
 
 // writeJoinFrame writes one frame of the opening state.
