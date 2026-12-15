@@ -110,6 +110,8 @@ jobs:
         run: scripts/test-ecr-push.sh
       - name: Test the prod deploy guard (stale runs, #281)
         run: scripts/test-deploy-guard.sh
+      - name: Test the supersede selection (stale waiting runs, #291)
+        run: scripts/test-supersede.sh
 
   workflows:
     runs-on: ubuntu-latest
