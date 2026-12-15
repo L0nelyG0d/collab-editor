@@ -9,8 +9,9 @@ name: Deploy
 # set, once:
 #   - secret AWS_DEPLOY_DEV_ROLE_ARN (terraform output github_deploy_dev_role_arn)
 #   - secret AWS_DEPLOY_ROLE_ARN (terraform output github_deploy_role_arn)
-#   - environment "production" with required reviewers; the prod job
-#     refuses to run while that rule is missing.
+#   - environment "production": deployment branches = main only, required
+#     reviewers, "Prevent self-review" on; the prod job refuses to run
+#     otherwise, and outside deploy.yml on main (#296, _docs/deploy.md).
 
 on:
   workflow_run:
@@ -204,23 +205,25 @@ jobs:
       name: production
       url: ${{ env.PROD_URL }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
-      - name: Require a reviewer on the production environment
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rules="$(gh api "repos/$GITHUB_REPOSITORY/environments/production" \
-            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')"
-          if [ "$rules" = "0" ]; then
-            echo "::error::Environment 'production' has no required reviewers, so nothing approved this promotion. Add reviewers in Settings > Environments > production, then re-run this job."
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build.outputs.sha }}
           persist-credentials: false
+      # Before any AWS access: only deploy.yml on main, and only while the
+      # environment allows main alone, needs a reviewer and prevents
+      # self-review (#296). The prod role's AWS trust checks ref and workflow
+      # too. Tests: scripts/test-prod-env-guard.sh.
+      - name: Refuse a run outside main or a loose production environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/production" > "$RUNNER_TEMP/production.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/production/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/branch-policies.json"
+          scripts/prod-env-guard.sh "$RUNNER_TEMP/production.json" "$RUNNER_TEMP/branch-policies.json"
       - name: Refuse a stale run (not the head of main)
         env:
           GH_TOKEN: ${{ github.token }}

@@ -10,11 +10,22 @@ resource "aws_iam_openid_connect_provider" "github" {
 
 # Two roles, so that the approval of the "production" environment is enforced
 # by AWS too: a job on main without that environment only gets the dev role.
+# The prod role also requires the ref and the workflow (#296): the environment
+# is a GitHub setting that can let other branches in, so a job with
+# environment "production" from any other branch or workflow file is refused
+# by AWS itself. Every condition is an exact match (StringEquals);
+# tests/test_github_oidc_trust.py fails if this trust widens.
 locals {
   github_trust = {
-    for env, subject in {
-      dev  = "${var.github_oidc_subject_prefix}:ref:refs/heads/main"
-      prod = "${var.github_oidc_subject_prefix}:environment:production"
+    for env, claims in {
+      dev = {
+        sub = "${var.github_oidc_subject_prefix}:ref:refs/heads/main"
+      }
+      prod = {
+        sub              = "${var.github_oidc_subject_prefix}:environment:production"
+        ref              = "refs/heads/main"
+        job_workflow_ref = "${var.github_repository}/.github/workflows/deploy.yml@refs/heads/main"
+      }
       } : env => jsonencode({
         Version = "2012-10-17"
         Statement = [{
@@ -22,10 +33,10 @@ locals {
           Principal = { Federated = aws_iam_openid_connect_provider.github.arn }
           Action    = "sts:AssumeRoleWithWebIdentity"
           Condition = {
-            StringEquals = {
-              "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-              "token.actions.githubusercontent.com:sub" = subject
-            }
+            StringEquals = merge(
+              { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" },
+              { for claim, value in claims : "token.actions.githubusercontent.com:${claim}" => value },
+            )
           }
         }]
     })

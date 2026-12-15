@@ -48,6 +48,14 @@ variable "github_oidc_subject_prefix" {
   default = "repo:L0nelyG0d@161339364/collab-editor@1485008150"
 }
 
+# owner/name of the repository, for the job_workflow_ref claim the prod deploy
+# role requires (#296). The claim carries names, not ids: after a rename the
+# prod role refuses every job until this is updated.
+variable "github_repository" {
+  type    = string
+  default = "L0nelyG0d/collab-editor"
+}
+
 variable "hosted_zone_name" {
   description = "Registered domain whose public Route 53 zone Terraform manages (#11). Set its name servers at the registrar from the name_servers output. Null creates no zone."
   type        = string
