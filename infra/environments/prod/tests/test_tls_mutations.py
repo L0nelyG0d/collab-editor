@@ -2,9 +2,12 @@
 
 Each mutation removes or weakens one piece of the HTTPS setup: the 443
 listener, the HTTP->HTTPS redirect, the ssl_policy, the ACM certificate and
-its DNS validation, or the ALB's 443 ingress. The other tests in this folder
-run in a child process that reads the mutated main.tf; every mutation must
-make them fail. No Terraform, no AWS.
+its DNS validation, or the ALB's 443 ingress. The red-team mutations on PR
+#306 go round the redirect (a listener rule on the HTTP listener, a redirect
+to another host, path or query), add a weak-policy listener, ignore drift of
+the HTTPS listener, or hide the real setting in a comment. The other tests in
+this folder run in a child process that reads the mutated main.tf; every
+mutation must make them fail. No Terraform, no AWS.
 """
 
 from pathlib import Path
@@ -20,6 +23,50 @@ MAIN_TF = PROD / "main.tf"
 
 VALIDATED_ARN = r"aws_acm_certificate_validation\.app\[0\]\.certificate_arn"
 COUNT_ON_DOMAIN = r"(?m)^(  count\s*=\s*)var\.domain_name == null \? 0 : 1$"
+END_OF_FILE = r"\Z"
+REDIRECT_PORT = r'(?m)^(        )port(\s*)= "443"$'
+# Rules are evaluated before the listener's default action, so this one serves
+# all HTTP traffic in clear text and the 301 never fires.
+HTTP_LISTENER_RULE = """
+resource "{kind}" "http_forward" {{
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 1
+
+  action {{
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.nginx.arn
+  }}
+
+  condition {{
+    path_pattern {{
+      values = ["/*"]
+    }}
+  }}
+}}
+"""
+WEAK_LISTENER = """
+resource "{kind}" "https_legacy" {{
+  count = var.domain_name == null ? 0 : 1
+
+  load_balancer_arn = aws_lb.main.arn
+  port              = {port}
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-2016-08"
+  certificate_arn   = aws_acm_certificate_validation.app[0].certificate_arn
+
+  default_action {{
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.nginx.arn
+  }}
+}}
+"""
+SSL_POLICY_LINE = r"(?m)^  ssl_policy\s*=.*$"
+
+
+def redirect_also_sets(attribute, value):
+    return (REDIRECT_PORT, rf'\g<1>{attribute}\g<2>= "{value}"\n\g<1>port\g<2>= "443"')
+
+
 REDIRECT_TO_FORWARD = (
     r'(?s)type = "redirect"\n\s*redirect \{.*?\n      \}',
     'type             = "forward"\n      target_group_arn = aws_lb_target_group.nginx.arn',
@@ -72,6 +119,35 @@ MUTATIONS = [
      [(r"(?m)^(  validation_record_fqdns\s*=\s*).*$", r"\g<1>[]")]),
     ("ALB security group without 443", ("aws_security_group", "alb"),
      [(r"(?ms)^  ingress \{\n    from_port   = 443\n.*?^  \}\n\n", "")]),
+    # Red-team findings on PR #306.
+    ("listener rule forwards HTTP before the 301", None,
+     [(END_OF_FILE, HTTP_LISTENER_RULE.format(kind="aws_lb_listener_rule"))]),
+    ("listener rule (aws_alb alias) forwards HTTP before the 301", None,
+     [(END_OF_FILE, HTTP_LISTENER_RULE.format(kind="aws_alb_listener_rule"))]),
+    ("http redirect to another host", ("aws_lb_listener", "http"),
+     [redirect_also_sets("host", "evil.example.org")]),
+    ("http redirect to a fixed path", ("aws_lb_listener", "http"), [redirect_also_sets("path", "/")]),
+    ("http redirect with a fixed query", ("aws_lb_listener", "http"),
+     [redirect_also_sets("query", "next=https://evil.example.org")]),
+    ("second HTTPS listener with a TLS 1.0 policy on 8443", None,
+     [(END_OF_FILE, WEAK_LISTENER.format(kind="aws_lb_listener", port=8443))]),
+    ("second HTTPS listener with a TLS 1.0 policy on 443", None,
+     [(END_OF_FILE, WEAK_LISTENER.format(kind="aws_lb_listener", port=443))]),
+    ("second HTTPS listener (aws_alb alias) with a TLS 1.0 policy", None,
+     [(END_OF_FILE, WEAK_LISTENER.format(kind="aws_alb_listener", port=8443))]),
+    ("https listener ignores drift of ssl_policy", ("aws_lb_listener", "https"),
+     [(r"\}\Z", "\n  lifecycle {\n    ignore_changes = [ssl_policy]\n  }\n}")]),
+    ("https listener ignores all drift", ("aws_lb_listener", "https"),
+     [(r"\}\Z", "\n  lifecycle {\n    ignore_changes = all\n  }\n}")]),
+    ("ssl_policy only inside a block comment", ("aws_lb_listener", "https"),
+     [(SSL_POLICY_LINE, '  /*\n  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"\n  */')]),
+    ("https listener only inside a block comment", None,
+     [(r'(?ms)^(resource "aws_lb_listener" "https" \{\n.*?^\}\n)', "/*\n\\g<1>*/\n")]),
+    ("http redirect only inside a block comment", ("aws_lb_listener", "http"),
+     [(r'(?ms)^(  dynamic "default_action" \{\n    for_each = var\.domain_name == null \? \[\] : \[1\]\n.*?^  \}\n)',
+       "  /*\n\\g<1>  */\n")]),
+    ("ALB 443 ingress only inside a block comment", ("aws_security_group", "alb"),
+     [(r"(?ms)^(  ingress \{\n    from_port   = 443\n.*?^  \}\n)", "  /*\n\\g<1>  */\n")]),
 ]
 
 
