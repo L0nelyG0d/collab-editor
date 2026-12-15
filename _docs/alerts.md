@@ -21,6 +21,26 @@ users ─▶ ALB (aws_lb.main) ─▶ Traefik ─▶ prod pods
                       alerts"  ◀── 3. diagnosis as a reply   Gemini: short AI summary (optional)
 ```
 
+### Sync pod statistics
+
+Each pod writes a `sync_stats` JSON record every 15 seconds (change with
+`SYNC_STATS_INTERVAL`, a positive Go duration). The record contains only
+aggregate socket, room, frame, queued-byte and pgxpool counters; it never
+contains user IDs, document IDs or document text. In Grafana Explore, select
+the production pod log stream and use this LogQL query to graph joined sockets
+per pod over the last minute:
+
+```logql
+last_over_time({namespace="collab-prod"} | json | msg="sync_stats" | unwrap joined_sockets | __error__="" [1m]) by (pod)
+```
+
+Replace `joined_sockets` with `open_sockets`, `rooms`, `joins_in_progress`,
+`queued_bytes`, `frames_in`, `frames_out`, `pool_acquired`, `pool_idle`,
+`pool_max`, `pool_acquire_count`, `pool_empty_acquire_count` or
+`pool_acquire_wait` to inspect another field. `pool_acquire_wait` is the cumulative time in
+nanoseconds spent waiting for a connection when the pool was empty. Frame counts are deltas since the previous record;
+other values are gauges or cumulative pool statistics.
+
 - The alarms use the ALB's own metrics, so no application code or agent is needed.
 - Dev has no public Ingress (`values-dev.yaml`), so everything on the ALB is production traffic.
 - Every alarm sends both **ALARM** (🔴) and **OK** (✅ recovered) messages. Right after the first `terraform apply` each alarm goes from "insufficient data" to OK once; that sends one ℹ️ "MONITORING OK" message per alarm, which is expected.
@@ -175,7 +195,7 @@ Next steps:
 - Removed against the first version of this PR: the `amazon-cloudwatch-observability` addon, its 4 log groups, `CloudWatchAgentServerPolicy` on the node role (#128: no pod gets CloudWatch write rights any more) and the on-call role's Logs Insights grant.
 
 **USE signals in Grafana (Explore or a dashboard, data source of the stack's Prometheus):**
-- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app sets no CPU limit, so this is empty for it; use usage in cores instead)
+- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app's limit is 1.5 cores in prod, #319; empty for containers without a CPU limit, such as Traefik: use usage in cores there)
 - Memory % of limit: `container_memory_working_set_bytes / container_spec_memory_limit_bytes`
 - Throttling: `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])`
 - Errors: restarts as `changes(container_start_time_seconds{namespace="collab-prod"}[1h])` (approximate: there is no kube-state-metrics, to save a pod) and `increase(container_oom_events_total[1h])`
@@ -184,7 +204,9 @@ Next steps:
 - DB: the DB row of the same dashboard (CloudWatch data source).
 - All of the above are panels in `deploy/grafana/collab-editor-prod.json`.
 
-**Pod capacity (#127).** The single `t3.small` node takes at most **11 pods** (no prefix delegation or `max_pods` override). Pods after this change: collab-prod 1, collab-dev 1, Traefik 1, CoreDNS 2, aws-node 1, kube-proxy 1, Alloy 1 = **8** (the Container Insights version had 10). A `maxSurge: 1` rollout of prod and dev at the same time needs 10; Traefik rolling at the same moment, 11. So there is room for both rollouts; the 11th slot is the last. Anything new (a Job, another add-on, a second replica) has to be counted against this. Alloy requests 50m CPU and 128Mi memory (limit 256Mi) of the node's 2 vCPU / 2 GiB.
+**Pod capacity (#127).** The single `t3.small` node takes at most **11 pods** (no prefix delegation or `max_pods` override). #188 lifts this: with VPC CNI prefix delegation a node takes up to 110 pods, so memory (about 1.4 GiB allocatable per node) becomes the limit, and the Cluster Autoscaler adds nodes up to `node_max_size` (`_docs/deploy.md` "Node autoscaling"). The count below is the state before #188. Pods after this change: collab-prod 1, collab-dev 1, Traefik 1, CoreDNS 2, aws-node 1, kube-proxy 1, Alloy 1 = **8** (the Container Insights version had 10). A `maxSurge: 1` rollout of prod and dev at the same time needs 10; Traefik rolling at the same moment, 11. So there is room for both rollouts; the 11th slot is the last. Anything new (a Job, another add-on, a second replica) has to be counted against this. Alloy requests 50m CPU and 128Mi memory (limit 256Mi) of the node's 2 vCPU / 2 GiB.
+
+**Traefik at 2 replicas (#187).** 9 pods steady. A Traefik rollout uses no surge pod (`maxSurge: 0`, one pod at a time), but the old pod keeps its slot while it drains (up to 35 s) and the new one is created at once, so for that time a Traefik rollout needs one slot more. The worst case is 11 with prod and dev rolling at the same time, and 12 if Traefik rolls then too: one pod stays `Pending` until the draining Traefik pod exits. So Traefik is not upgraded during an app rollout (`_docs/deploy.md`, section Traefik). Requests on the node (EKS add-on defaults for CoreDNS 2 x 100m / 70Mi, kube-proxy 100m, aws-node 25m; read the real ones with `kubectl describe node`): prod 100m / 128Mi, dev 50m / 96Mi, Traefik 2 x 100m / 256Mi, CoreDNS 200m / 140Mi, kube-proxy 100m, aws-node 25m, Alloy 50m / 128Mi = about **725m CPU / 1004Mi** (before: about 575m / 556Mi), plus 128Mi and 96Mi while prod and dev roll. A `t3.small` has about 1.93 vCPU and about 1.4 GiB allocatable (2 GiB less the EKS kube-reserved 376Mi for 11 pods and the 100Mi eviction threshold), so it fits without #188. The limits add up to more than the node (Traefik alone 2 x 768Mi): fine at today's traffic, but a 10K-socket run needs the nodes of #188. PgBouncer (#186, 2 pods per namespace) does not fit in the 2 free slots for both namespaces; it waits for #188's pods per node.
 
 **Expected volume.** Metrics: about 9 containers × about 11 kept series each + about 15 node series + `up` ≈ **150 active series**; each rollout adds about 15 new series for the new pod name for a while. Even at 100 rollouts a month this stays far below 10k. Logs: about **1 GB a month** (a guess; nothing in the repo measures it; node and kubelet logs are no longer shipped), against 50 GB. Check the real numbers after a day in the stack's usage/billing page.
 

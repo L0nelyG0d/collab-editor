@@ -13,10 +13,17 @@ image:
 # exists.
 replicaCount: 1
 
-# "production" sets the Secure attribute on the session cookie; a browser
-# drops a Secure cookie on plain HTTP, so an HTTP-only endpoint needs
-# "development" until TLS is in front.
+# APP_ENV. It no longer decides the cookies' Secure attribute in a release:
+# cookieSecure (COOKIE_SECURE) does, whatever appEnv says (#294).
 appEnv: production
+
+# COOKIE_SECURE: the session cookie is Secure and named __Host-session, so a
+# sibling subdomain cannot set or shadow it (#294). Every release is served
+# over HTTPS through the shared ALB, dev included (#289), so the chart refuses
+# false for a release with an Ingress and in collab-prod. false is only for a
+# plain-HTTP endpoint without TLS in front (a browser drops a Secure cookie
+# there).
+cookieSecure: true
 
 # Proxies allowed to name the client in X-Forwarded-For (login and register
 # limits). The ALB and Traefik both have addresses in the VPC
@@ -28,11 +35,14 @@ trustedProxies: "10.42.0.0/16"
 # values or in git.
 runtimeSecretName: collab-editor-runtime
 
+# The CPU limit (#319) only caps bursts: a t3.small has 2 vCPU, and 1500m
+# leaves room for Traefik and the system pods. Go reads it for GOMAXPROCS.
 resources:
   requests:
     cpu: 100m
     memory: 128Mi
   limits:
+    cpu: 1500m
     memory: 256Mi
 
 # Soft heap limit of the Go runtime (GOMEMLIMIT): the GC works harder before
@@ -83,6 +93,13 @@ loadTest: false
 # only in the Secret.
 pgbouncer:
   enabled: false
+  # DB_MAX_CONN_LIFETIME on the PgBouncer route, in place of
+  # db.maxConnLifetime: a stopping PgBouncer pod keeps serving the app's
+  # connections until they close, for at most drainSeconds (45) of
+  # deploy/helm/pgbouncer/values.yaml, so each connection must close sooner
+  # (with its tenth of jitter) and the pool dials the other replica (#234).
+  # Reconnecting to PgBouncer is cheap; RDS sees no new connections.
+  maxConnLifetime: 30s
 
 # Pre-install/pre-upgrade hook Job that runs `server migrate` on the direct
 # RDS URL before any pod is replaced (#295). Switch off only for a local
@@ -94,12 +111,14 @@ migrate:
       cpu: 50m
       memory: 64Mi
     limits:
+      cpu: 1000m
       memory: 128Mi
 
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,
 # DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME. Size maxConns so that
 # replicas x maxConns stays below RDS max_connections (or the PgBouncer pool).
-# These win over pool_* parameters in DATABASE_URL.
+# These win over pool_* parameters in DATABASE_URL. On the PgBouncer route
+# pgbouncer.maxConnLifetime replaces maxConnLifetime.
 db:
   maxConns: 10
   minConns: 1
@@ -113,12 +132,21 @@ ingress:
   # a host would catch every Host on the shared ALB (#250). Outside collab-prod
   # the chart refuses production's hosts (collab.productionHosts in
   # templates/_helpers.tpl), the ALB DNS name (*.elb.amazonaws.com) and
-  # wildcards. All hosts share the ALB's wildcard certificate (#289).
+  # wildcards, and a host's first label must be dev or start with loadtest
+  # (dev.<domain>, loadtest.<domain>), both refused in collab-prod. A load
+  # test needs loadtest* hosts only (#242). All hosts share the ALB's
+  # wildcard certificate (#289).
   hosts: []
   # Adds a host-less rule for the exact path /healthz, which the ALB health
   # check calls with the node's IP as Host. collab-prod only.
   healthCheckRoute: false
-  # Per-client-IP rate limit at the edge (Traefik middleware).
+  # Per-client-IP rate limit at the edge (Traefik middleware): requests per
+  # second on average, and the burst. Counted in memory by each Traefik
+  # replica, so with 2 Traefik replicas (deploy/k8s/traefik-values.yaml) one
+  # client gets up to 2 x these numbers. These are the production values,
+  # and the chart refuses anything higher in collab-prod (ceiling in
+  # templates/_helpers.tpl). Raise them only for a load-test window outside
+  # collab-prod with values-loadtest-edge.yaml (_docs/deploy.md).
   rateLimit:
     average: 50
     burst: 100

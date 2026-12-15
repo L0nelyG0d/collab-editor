@@ -9,6 +9,85 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "collab.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+{{/*
+Per-client-IP edge rate limit (ingress.rateLimit, #187). Both values must be
+whole numbers above 0. In the collab-prod namespace they may not exceed the
+production limit below, whatever values file or --set raised them: the
+ceiling lives in the chart, not in values, so only a reviewed change to this
+file can move it. Raised limits for a load test (values-loadtest-edge.yaml)
+render only outside collab-prod.
+*/}}
+{{- define "collab.edgeRateLimit.prodMax" -}}
+{{- dict "average" 50 "burst" 100 | toJson -}}
+{{- end -}}
+{{- define "collab.edgeRateLimit.check" -}}
+{{- $limit := .Values.ingress.rateLimit -}}
+{{- if not (kindIs "map" $limit) -}}
+{{- fail "ingress.rateLimit must set average and burst" -}}
+{{- end -}}
+{{- $max := include "collab.edgeRateLimit.prodMax" . | fromJson -}}
+{{- range $key := list "average" "burst" -}}
+{{- $v := get $limit $key -}}
+{{- if not (or (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) -}}
+{{- fail (printf "ingress.rateLimit.%s must be a number, got %q" $key (toString $v)) -}}
+{{- end -}}
+{{- if or (le (float64 $v) 0.0) (ne (float64 $v) (float64 (int64 $v))) -}}
+{{- fail (printf "ingress.rateLimit.%s must be a whole number above 0, got %v" $key $v) -}}
+{{- end -}}
+{{- if and (eq $.Release.Namespace "collab-prod") (gt (float64 $v) (float64 (get $max $key))) -}}
+{{- fail (printf "ingress.rateLimit.%s=%v is above the production edge limit of %v and must not be deployed to collab-prod; raised edge limits are for load tests outside collab-prod only (values-loadtest-edge.yaml, _docs/deploy.md)" $key (int64 $v) (get $max $key)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{/*
+Who gets which route (#242, #250), on top of collab.checkHost below. Traefik
+sends a request to the most specific matching rule, so a release outside
+collab-prod must never name a host that production, or another release, is
+served on. Hosts are compared lower-case and without a trailing dot, as the
+Ingress renders them. Outside collab-prod:
+- a host's first label must be "dev" or start with "loadtest"
+  (dev.<domain>, loadtest.<domain>), and collab-prod refuses both, so the two
+  sets never meet, whatever production's hosts are later (#250);
+- dev.* hosts are collab-dev's own (its load-test overlays of #183 and #187
+  run on them); every other namespace, such as one made for a load test,
+  needs loadtest* hosts, so it takes neither production's nor dev's traffic
+  (#242).
+The same holds for obs.host (collab.route.checkHost below).
+An empty ingress.hosts is refused by collab.checkHost (ingress.yaml).
+*/}}
+{{- define "collab.route.check" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $enabled := .Values.ingress.enabled -}}
+{{- range $h := (.Values.ingress.hosts | default list) -}}
+{{- include "collab.route.checkHost" (dict "ns" $ns "enabled" $enabled "field" "ingress.hosts" "host" $h) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+collab.route.checkHost (dict "ns" <namespace> "enabled" <ingress.enabled>
+"field" <values key> "host" <host>) is the rule above for one host. Every
+Ingress rule's host goes through it: ingress.hosts (ingress.yaml) and obs.host
+(obs-redirect.yaml, red-team F1 on PR #236). collab-prod's refusals hold even
+with the Ingress disabled.
+*/ -}}
+{{- define "collab.route.checkHost" -}}
+{{- $host := .host | toString | lower | trimSuffix "." -}}
+{{- if eq .ns "collab-prod" -}}
+{{- if hasPrefix "loadtest" $host -}}
+{{- fail (printf "%s: %s is for load tests and must not be deployed to collab-prod" .field .host) -}}
+{{- end -}}
+{{- if hasPrefix "dev." $host -}}
+{{- fail (printf "%s: %s is for other namespaces and must not be deployed to collab-prod" .field .host) -}}
+{{- end -}}
+{{- else if .enabled -}}
+{{- if not (regexMatch "^(dev|loadtest[a-z0-9-]*)\\.[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $host) -}}
+{{- fail (printf "%s: %s: outside collab-prod (here %s) a host's first label must be dev or start with loadtest (dev.<domain>, loadtest.<domain>), which collab-prod refuses, so no other release takes production's host" .field .host .ns) -}}
+{{- end -}}
+{{- if and (ne .ns "collab-dev") (not (hasPrefix "loadtest" $host)) -}}
+{{- fail (printf "%s: %s: dev.* hosts are collab-dev's; a release in %s (a load test, for example) needs its own hosts, whose first label must start with loadtest (loadtest.<domain>), which collab-prod refuses" .field .host .ns) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 
 {{- /*
 Hosts that only the collab-prod release may serve (#250, #289). Traefik

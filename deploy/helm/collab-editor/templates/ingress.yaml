@@ -1,3 +1,5 @@
+{{- include "collab.edgeRateLimit.check" . }}
+{{- include "collab.route.check" . }}
 {{- if .Values.ingress.enabled }}
 {{- if not .Values.ingress.hosts }}
 {{- include "collab.checkHost" (dict "ns" .Release.Namespace "host" "") }}
@@ -15,8 +17,8 @@ metadata:
   labels: {{- include "collab.labels" . | nindent 4 }}
 spec:
   rateLimit:
-    average: {{ .Values.ingress.rateLimit.average }}
-    burst: {{ .Values.ingress.rateLimit.burst }}
+    average: {{ int64 .Values.ingress.rateLimit.average }}
+    burst: {{ int64 .Values.ingress.rateLimit.burst }}
     sourceCriterion:
       ipStrategy:
         # The ALB appends the real client address as the last X-Forwarded-For
@@ -46,7 +48,9 @@ metadata:
   labels: {{- include "collab.labels" . | nindent 4 }}
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-{{ include "collab.name" . }}-ratelimit@kubernetescrd{{ if .Values.ingress.hsts.enabled }},{{ .Release.Namespace }}-{{ include "collab.name" . }}-hsts@kubernetescrd{{ end }}
+    # HSTS first (#284): Traefik runs the chain in order, and the rate limit
+    # answers 429 itself without calling the next middleware.
+    traefik.ingress.kubernetes.io/router.middlewares: {{ if .Values.ingress.hsts.enabled }}{{ .Release.Namespace }}-{{ include "collab.name" . }}-hsts@kubernetescrd,{{ end }}{{ .Release.Namespace }}-{{ include "collab.name" . }}-ratelimit@kubernetescrd
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:

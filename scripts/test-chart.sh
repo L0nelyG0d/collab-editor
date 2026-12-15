@@ -3,7 +3,9 @@
 #
 #   1. prod sends Strict-Transport-Security from the edge (#277): a Traefik
 #      headers Middleware with a one-year max-age and forceSTSHeader (TLS ends
-#      at the ALB, so Traefik sees plain HTTP), referenced by the Ingress
+#      at the ALB, so Traefik sees plain HTTP), referenced by the Ingress, and
+#      first in every Ingress's chain (#284), so the rate limit's own 429 and
+#      the obs redirect carry it too
 #   2. includeSubDomains is on (every subdomain is HTTPS only, #289); preload
 #      stays off
 #   3. ingress.hsts.enabled=false removes the Middleware and its reference
@@ -12,7 +14,8 @@
 #      obs.), no ALB DNS name (*.elb.amazonaws.com) and no wildcard host
 #   5. prod serves collabeditor.com and api.collabeditor.com, and /healthz for
 #      any Host (the ALB health check sends the node IP)
-#   6. dev serves dev.collabeditor.com only, with HSTS (#289)
+#   6. dev serves dev.collabeditor.com only, with HSTS (#289), first in the
+#      chain (#284)
 #   7. obs.collabeditor.com redirects (302) to obs.redirectURL in prod only,
 #      and nothing renders while the URL is empty
 #   8. a pre-install/pre-upgrade hook Job runs `migrate` on the direct RDS URL
@@ -24,6 +27,11 @@
 #      check is on the values, not on the overlay's name or flag (#224);
 #      dev with the load-test overlay renders its raised limits
 #  10. helm lint passes for dev, prod and dev + the load-test overlay
+#  11. every release served through the ALB (HTTPS) sets COOKIE_SECURE=true,
+#      dev included and whatever appEnv says (#294); the chart refuses
+#      cookieSecure: false for a release with an Ingress or in collab-prod
+#  12. every container (the app and the migrate Job, prod and dev) has a CPU and
+#      a memory request and limit (#11 criterion 7, #319)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,12 +47,28 @@ render() {
 		--set image.repository=example/collab --set image.tag=test "$@"
 }
 
+# hsts_first <namespace> <rendered>: every Ingress lists the HSTS middleware
+# first (#284). Traefik runs router.middlewares in order, and the rate limit
+# (429) and the obs redirect answer without calling the next middleware, so a
+# headers middleware after them never sees their responses.
+hsts_first() {
+	local ns="$1" ingresses chains chain
+	ingresses="$(grep -c '^kind: Ingress$' <<<"$2")" || true
+	chains="$(grep -E '^ +traefik.ingress.kubernetes.io/router.middlewares:' <<<"$2" | sed 's/.*router.middlewares: *//')" || true
+	[[ "$ingresses" -gt 0 && "$(grep -c . <<<"$chains")" == "$ingresses" ]] || fail "$ns: $ingresses Ingresses but middleware chains: $chains"
+	while read -r chain; do
+		[[ "$chain" == "$ns-collab-editor-hsts@kubernetescrd,"* ]] \
+			|| fail "$ns: HSTS is not the first middleware in '$chain', so a 429 from the rate limit has no Strict-Transport-Security"
+	done <<<"$chains"
+}
+
 out="$(render)"
 grep -q 'stsSeconds: 31536000' <<<"$out" || fail "prod renders no stsSeconds: 31536000"
 grep -q 'forceSTSHeader: true' <<<"$out" || fail "prod renders no forceSTSHeader: true"
 grep -q 'router.middlewares:.*collab-prod-collab-editor-hsts@kubernetescrd' <<<"$out" || fail "the Ingress does not reference the HSTS middleware"
 grep -q 'router.middlewares:.*collab-prod-collab-editor-ratelimit@kubernetescrd' <<<"$out" || fail "the Ingress lost the rate limit middleware"
-echo "ok 1 - prod sends HSTS through a Traefik middleware"
+hsts_first collab-prod "$out"
+echo "ok 1 - prod sends HSTS through a Traefik middleware, first in every Ingress"
 
 grep -q 'stsIncludeSubdomains: true' <<<"$out" || fail "includeSubDomains is not on"
 grep -q 'stsPreload: false' <<<"$out" || fail "preload is not off by default"
@@ -117,7 +141,8 @@ hosts="$(grep -E '^ *- host:' <<<"$out" | sed 's/.*host: //' | tr -d '"' | tr '\
 grep -q 'router.middlewares:.*collab-dev-collab-editor-hsts@kubernetescrd' <<<"$out" || fail "dev has no HSTS"
 ! grep -q 'redirectRegex' <<<"$out" || fail "dev renders the obs redirect"
 ! template ingress.yaml <<<"$out" | grep -q 'path: /healthz' || fail "dev renders the host-less /healthz rule"
-echo "ok 6 - dev serves dev.collabeditor.com with HSTS"
+hsts_first collab-dev "$out"
+echo "ok 6 - dev serves dev.collabeditor.com with HSTS, first in the chain"
 
 out="$(render_ns collab-prod)"
 obs="$(template obs-redirect.yaml <<<"$out")"
@@ -236,3 +261,60 @@ lint --namespace collab-dev -f "$chart/values-dev.yaml"
 lint --namespace collab-prod -f "$chart/values-prod.yaml"
 lint --namespace collab-dev -f "$chart/values-dev.yaml" -f "$chart/values-loadtest.yaml"
 echo "ok 10 - helm lint passes for dev, prod and dev + the load-test overlay"
+
+# 11. The session cookie is Secure on every HTTPS release (#294). Dev runs with
+# appEnv: development but is public on https://dev.collabeditor.com.
+# cookie_secure: the COOKIE_SECURE value the Deployment renders (stdin).
+cookie_secure() { template deployment.yaml | grep -A1 -E '^ +- name: COOKIE_SECURE$' | sed -n 's/^ *value: //p' | tr -d '"'; }
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	[[ "$(cookie_secure <<<"$out")" == true ]] || fail "$ns renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+done
+out="$(render_ns collab-dev -f "$chart/values-loadtest.yaml")" || fail "dev with the load-test overlay does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == true ]] || fail "the load-test overlay renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+# #236 F2: dev's appEnv (development) in collab-prod; the cookie must not
+# follow it. values-dev.yaml itself no longer renders there: its
+# dev.collabeditor.com host is refused by the route check (#250), so the case
+# is prod's values with dev's appEnv.
+if out="$(helm template collab "$chart" --namespace collab-prod -f "$chart/values-dev.yaml" \
+	--set image.repository=example/collab --set image.tag=test 2>&1)"; then
+	fail "values-dev.yaml rendered in collab-prod"
+fi
+grep -q 'must not be deployed to collab-prod' <<<"$out" || fail "values-dev.yaml in collab-prod refused, but not by the route check: $out"
+out="$(render_ns collab-prod --set appEnv=development)" || fail "collab-prod with appEnv=development does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == true ]] || fail "collab-prod with appEnv=development renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want true"
+# not_secure_refused <why> <namespace> [helm args...]
+not_secure_refused() {
+	local why="$1" ns="$2" out
+	shift 2
+	if out="$(render_ns "$ns" --set cookieSecure=false "$@")"; then fail "$why: cookieSecure=false rendered in $ns"; fi
+	grep -q 'cookieSecure' <<<"$out" || fail "$why: refused in $ns, but not by the cookie check: $out"
+}
+not_secure_refused "dev behind the ALB" collab-dev
+not_secure_refused "prod behind the ALB" collab-prod
+not_secure_refused "prod without an Ingress" collab-prod --set ingress.enabled=false
+out="$(render_ns collab-dev --set cookieSecure=false --set ingress.enabled=false)" || fail "cookieSecure=false without an Ingress outside collab-prod does not render: $out"
+[[ "$(cookie_secure <<<"$out")" == false ]] || fail "cookieSecure=false renders COOKIE_SECURE='$(cookie_secure <<<"$out")', want false"
+echo "ok 11 - every HTTPS release, dev included, sets COOKIE_SECURE=true whatever appEnv says"
+
+# 12. Requests and limits of every container (#319). resource_of <section>
+# <key>: the value in the container's resources block (stdin: one template).
+resource_of() {
+	awk -v section="$1:" -v key="$2:" '
+		$1 == "resources:" { inside = 1; part = ""; next }
+		inside && ($1 == "requests:" || $1 == "limits:") { part = $1; next }
+		inside && $1 != "cpu:" && $1 != "memory:" { inside = 0 }
+		inside && part == section && $1 == key { print $2 }'
+}
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	[[ "$(grep -cE '^ +image:' <<<"$out")" == 2 ]] || fail "$ns renders other containers than the app and the migrate Job: add them to this check"
+	for tpl in deployment.yaml migrate-job.yaml; do
+		for section in requests limits; do
+			for key in cpu memory; do
+				[[ -n "$(template "$tpl" <<<"$out" | resource_of "$section" "$key")" ]] || fail "$ns: the container in $tpl has no $key in resources.$section"
+			done
+		done
+	done
+done
+echo "ok 12 - every container has CPU and memory requests and limits, in prod and dev"

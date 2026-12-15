@@ -47,8 +47,9 @@ export function confirmTarget() {
     tags: { name: 'POST /api/logout (target check)', kind: 'probe' },
     responseCallback: http.expectedStatuses({ min: 200, max: 599 }),
   })
-  const cookies = (res.cookies && res.cookies.session) || []
-  const headers = cookies.map((c) => `session=${c.value}${c.secure ? '; Secure' : ''}`)
+  const headers = ['session', '__Host-session'].flatMap((name) =>
+    ((res.cookies && res.cookies[name]) || []).map((c) => `${name}=${c.value}${c.secure ? '; Secure' : ''}`),
+  )
   try {
     return checkTarget(__ENV, headers)
   } catch (e) {

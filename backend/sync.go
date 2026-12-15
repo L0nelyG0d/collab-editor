@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -55,6 +56,8 @@ type hub struct {
 	cancel context.CancelFunc
 	// onRoomClosed, if set, is called after a room stops (tests use it).
 	onRoomClosed func(docID string)
+	// onConnLeft is called after a joined connection leaves (tests only).
+	onConnLeft func()
 	// onFrame, if set, sees every client frame before it is handled (tests
 	// use it to inject a panic inside a session).
 	onFrame func(data []byte)
@@ -82,12 +85,43 @@ type hub struct {
 
 	mu    sync.Mutex
 	rooms map[string]*room
+	stats *syncCounters
 }
+
+// syncCounters are the aggregates sync_stats logs (sync_stats.go, #191):
+//   - open: accepted sockets, until syncSocket returns.
+//   - joining: sockets whose join has not ended: waiting at the join gate,
+//     loaded by the room, or streaming the opening state (syncjoin.go). A
+//     join ends once, when SYNC_DONE is about to be written or when it
+//     can no longer finish (its writer stopped).
+//   - joined: sockets whose join reached SYNC_DONE and that are still in
+//     their room's broadcast set. joining and joined never count the same
+//     socket.
+//   - queued: bytes of live frames in the connections' queues. The opening
+//     state is not queued (the writer streams it under the join budget), so
+//     it is not counted here.
+//   - framesIn, framesOut: messages read and written since the last record;
+//     framesOut counts every message of the opening state and SYNC_DONE too.
+type syncCounters struct {
+	open, joined, joining, queued atomic.Int64
+	framesIn, framesOut           atomic.Uint64
+}
+
+// joinPhase is where a connection stands in syncCounters.joining and
+// joined. Guarded by syncConn.mu.
+type joinPhase uint8
+
+const (
+	phaseNone        joinPhase = iota // in neither
+	phaseJoining                      // counted in joining
+	phaseJoined                       // counted in joined
+	phaseLeftJoining                  // left the room while joining; still in joining until the join ends
+)
 
 func newHub(db *pgxpool.Pool) *hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &hub{db: db, ctx: ctx, cancel: cancel, compactAfter: compactAfter, rooms: map[string]*room{},
-		joinGrace: joinGrace, joinMinRate: joinMinRate}
+		joinGrace: joinGrace, joinMinRate: joinMinRate, stats: &syncCounters{}}
 	h.setLimits(defaultSyncLimits)
 	return h
 }
@@ -553,7 +587,14 @@ func (rm *room) leave(c *syncConn) { rm.drop(c) }
 // drop removes c from the room and withdraws a compaction request it holds.
 // Room goroutine only.
 func (rm *room) drop(c *syncConn) {
+	if _, ok := rm.conns[c]; !ok {
+		return
+	}
 	delete(rm.conns, c)
+	c.leftRoom()
+	if rm.hub.onConnLeft != nil {
+		rm.hub.onConnLeft()
+	}
 	if rm.asked == c {
 		rm.asked = nil
 	}
@@ -597,7 +638,8 @@ type syncConn struct {
 	// Room goroutine only.
 	compactSeq int64
 	// log carries the IDs of the request that opened the connection.
-	log *slog.Logger
+	log   *slog.Logger
+	stats *syncCounters
 
 	// maxQueued bounds queued, the bytes of live frames not yet written; a
 	// client that falls further behind is dropped and resyncs on reconnect.
@@ -607,10 +649,12 @@ type syncConn struct {
 
 	mu      sync.Mutex
 	queue   [][]byte
-	queued  int
+	queued  int // also counted in stats.queued until written or discarded
 	closing *closeInfo
 	dead    bool
 	wake    chan struct{} // capacity 1
+	// phase is where c stands in stats.joining and stats.joined.
+	phase joinPhase
 	// ticket admitted the join; released once SYNC_DONE is written or the
 	// connection ends.
 	ticket *joinTicket
@@ -626,7 +670,7 @@ func newSyncConn(ws *websocket.Conn, userID int64, role, memberRole string) *syn
 	stop, cancelStop := context.WithCancel(context.Background())
 	return &syncConn{ws: ws, userID: userID, role: role, memberRole: memberRole, canWrite: role != roleViewer,
 		maxQueued: defaultSyncLimits.MaxQueued, wake: make(chan struct{}, 1), log: slog.Default(),
-		stop: stop, cancelStop: cancelStop}
+		stop: stop, cancelStop: cancelStop, stats: &syncCounters{}}
 }
 
 // setTicket records the join's admission. The writer releases it, or
@@ -670,7 +714,63 @@ func (c *syncConn) send(frame []byte) {
 	}
 	c.queue = append(c.queue, frame)
 	c.queued += len(frame)
+	c.stats.queued.Add(int64(len(frame)))
 	c.signal()
+}
+
+// discard runs when the writer ends: nothing is written any more, so the
+// queued frames are dropped from the counters, and a join not yet ended
+// can no longer finish.
+func (c *syncConn) discard() {
+	c.mu.Lock()
+	c.dead = true
+	queued := c.queued
+	c.queue, c.queued = nil, 0
+	c.mu.Unlock()
+	c.stats.queued.Add(-int64(queued))
+	c.endJoin(false)
+}
+
+// beginJoin counts c as joining; syncSocket calls it before the join waits
+// at the gate.
+func (c *syncConn) beginJoin() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.phase = phaseJoining
+	c.stats.joining.Add(1)
+}
+
+// endJoin ends c's join in the counters, once: ok when SYNC_DONE is about
+// to be written, which counts c as joined unless it already left its room.
+func (c *syncConn) endJoin(ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch c.phase {
+	case phaseJoining:
+		c.stats.joining.Add(-1)
+		c.phase = phaseNone
+		if ok {
+			c.stats.joined.Add(1)
+			c.phase = phaseJoined
+		}
+	case phaseLeftJoining:
+		c.stats.joining.Add(-1)
+		c.phase = phaseNone
+	}
+}
+
+// leftRoom records that c left its room's broadcast set (drop). A join
+// still streaming stays counted in joining until it ends.
+func (c *syncConn) leftRoom() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch c.phase {
+	case phaseJoined:
+		c.stats.joined.Add(-1)
+		c.phase = phaseNone
+	case phaseJoining:
+		c.phase = phaseLeftJoining
+	}
 }
 
 // closeWith closes the connection with code after the queued frames are
@@ -691,14 +791,16 @@ func (c *syncConn) closeWith(code websocket.StatusCode, reason string) {
 func (c *syncConn) writeLoop() {
 	defer c.releaseTicket()
 	defer c.cancelStop()
+	defer c.discard()
 	for range c.wake {
 		if js := c.takeJoin(); js != nil && !c.finishJoin(js) {
 			return
 		}
 		c.mu.Lock()
-		frames, closing, dead := c.queue, c.closing, c.dead
+		frames, closing, dead, queued := c.queue, c.closing, c.dead, c.queued
 		c.queue, c.queued = nil, 0
 		c.mu.Unlock()
+		c.stats.queued.Add(-int64(queued))
 		if dead {
 			return
 		}
@@ -714,6 +816,7 @@ func (c *syncConn) writeLoop() {
 				return
 			}
 			frames[i] = nil
+			c.stats.framesOut.Add(1)
 		}
 		if closing != nil {
 			c.ws.Close(closing.code, closing.reason) //nolint:errcheck // best effort
@@ -784,8 +887,12 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(maxCompactFrame)
 	c := newSyncConn(ws, userFrom(r.Context()).ID, d.Role, d.memberRole)
+	c.stats = s.hub.stats
 	c.log = requestLogger(r.Context())
 	c.maxQueued, c.onWrite = s.hub.maxQueued, s.hub.onWrite
+	// Counted as joining from here; the writer ends the join at the latest
+	// when it stops, and this function waits for that.
+	c.beginJoin()
 
 	writerDone := make(chan struct{})
 	go func() {
@@ -806,7 +913,9 @@ func (s *Server) syncSocket(w http.ResponseWriter, r *http.Request) {
 		<-writerDone
 		c.releaseTicket() // the writer may have stopped before the join
 		ws.CloseNow()     //nolint:errcheck // make sure the socket is released
+		s.hub.stats.open.Add(-1)
 	}()
+	s.hub.stats.open.Add(1)
 	rm := s.hub.acquire(d.ID, true)
 	defer s.hub.release(rm)
 	// The join waits for the hub's join gate while frames are read, so a
@@ -848,6 +957,7 @@ func (c *syncConn) readLoop(ctx context.Context, rm *room) (websocket.StatusCode
 		if err != nil {
 			return websocket.StatusNormalClosure, ""
 		}
+		c.stats.framesIn.Add(1)
 		if typ != websocket.MessageBinary || len(data) == 0 {
 			return websocket.StatusProtocolError, "expected a binary frame"
 		}

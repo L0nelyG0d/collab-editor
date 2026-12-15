@@ -6,6 +6,7 @@ resources:
     cpu: 50m
     memory: 96Mi
   limits:
+    cpu: 500m
     memory: 192Mi
 # About 80% of the smaller limit, and half the opening state in flight.
 goMemLimit: 150MiB

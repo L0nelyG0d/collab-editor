@@ -27,11 +27,18 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
 | P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
 | P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
-| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | open | - |
+| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | in review (then owner settings + apply) | `issue-296-prod-env-guard` |
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 | P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
+| P-21 | P2 | A failed `kubectl apply` of the runtime Secret prints its values into the public Actions log | #315 | in review | `issue-315-secret-apply-stderr` |
 
 ## Details
+
+### P-21 A failed Secret apply prints the Secret
+- **Where:** the three `kubectl apply -f -` of the runtime Secret in `scripts/deploy-eks.sh`
+- **Cause:** only stdout was hidden. On a refused or dropped patch kubectl prints the whole patch on stderr, with the database password and the JWT secret. Found by QA of PR #311. The logs of all 98 finished Deploy runs were searched on 2026-12-15: no such output, so no rotation.
+- **Done:** one function, `apply_runtime_secret`, hides kubectl's stderr and prints the step and a one-word reason (also for 401 and 422), and keeps kubectl's exit code. The collab-dev URL check hides jq's error, and the manual recipe in `deploy.md` hides kubectl's. `scripts/test-deploy-eks.sh` 5 covers the direct route, the PgBouncer route and both fallbacks.
+- **Left:** QA and review; a green Deploy run after the merge.
 
 ### P-17 No pre-deploy migration Job
 - **Where:** `deploy/helm/collab-editor/templates/` (no hook), `scripts/deploy-eks.sh`, `deploy/k8s/deployer-rbac.yaml` (no `jobs` rule), `backend/main.go` (`server migrate`, start-time `ensureSchema`)
@@ -42,7 +49,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 ### P-18 The `production` environment is not locked to main
 - **Where:** GitHub environment `production` settings; the prod OIDC role trusts only `environment:production`.
 - **Cause:** `deployment_branch_policy` null, `prevent_self_review` false, `can_admins_bypass` true: a branch workflow can reach prod credentials. QA audit of #11, criterion 9.
-- **Left:** owner settings change (branch policy `main` only, prevent self-review, decide on admin bypass), recorded in `deploy.md`.
+- **Done (code, #296):** the prod role's AWS trust also requires `ref = refs/heads/main` and `job_workflow_ref = deploy.yml@refs/heads/main` (`oidc.tf`, test `tests/test_github_oidc_trust.py`); `deploy-prod` runs `scripts/prod-env-guard.sh` before any AWS access (test `scripts/test-prod-env-guard.sh`, CI job `workflows`).
+- **Left:** review and QA; owner steps in `deploy.md`, "Production environment (#296)": environment settings (main only, prevent self-review, admin bypass decision) before the merge, then the targeted `terraform apply` of `aws_iam_role.github_deploy`.
 
 ### P-19 Prod Terraform drift
 - **Where:** `infra/environments/prod` (`aws_cloudwatch_log_group.rds_postgresql`, `aws_db_instance.main`, `aws_iam_role_policy.oncall`, `aws_lambda_function.oncall`)
@@ -54,6 +62,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Cause:** a run waiting for the `production` approval held the group; newer runs queued behind it; approving the old run deployed an old image.
 - **Done:** no workflow-level group; job-level groups (never cancelling a running rollout); a `supersede` job cancels older runs that are only waiting; `deploy-prod` refuses a SHA that is not the head of `main` before any AWS access. Test: `scripts/test-deploy-guard.sh` (CI job `chart`), reproduced first as `test: reproduce #281`.
 - **Left:** QA and review. actionlint was not run locally (no Docker); the CI `workflows` job runs it. An old run is cancelled only when a newer one reaches the gate.
+- **#291:** the `supersede` selection moved to `scripts/supersede.sh` (older run, `waiting`, `production` only, not the head of `main`, same workflow, branch and repository; read again before the cancel) with offline tests `scripts/test-supersede.sh` (CI job `chart`); `deploy-prod` no longer needs `supersede` to succeed (`!cancelled()`). Reproduced first as `test: reproduce #291`.
 
 ### P-01 Login limits are shared by all users in production
 - **Where:** `clientIP` in `backend/ratelimit.go`
@@ -80,6 +89,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **In review (2026-12-15):** HSTS through a Traefik `headers` Middleware in the chart, branch `issue-277-hsts`; verify with `curl -sI https://collabeditor.com` after the deploy.
 - **Done (2026-12-15):** HSTS live (#277, `035353b`, run 49379980342): `max-age=31536000` on every path. CI runs the prod Terraform tests (#278, `74bb3f7`); `dns.auto.tfvars` is now tracked. A stale waiting deploy run can no longer roll prod back (#281, `83c4808`). The owner created a certificate for `collabeditor.com` + `*.collabeditor.com` in the console and set it on the HTTPS listener; Terraform still holds the old one until #289 imports it, so do not apply before #289. SSL Labs: **A+** on both ALB addresses, TLS 1.2/1.3 only (`docs/infra/tls-proof.png`, `docs/infra/tls-proof-endpoints.png`).
 - **In review (2026-12-15):** #289 and the route side of #250 on `issue-289-subdomains`: Terraform has the wildcard SAN, one deduplicated validation record and alias records for `api.`, `dev.`, `obs.`; the chart serves `collabeditor.com` + `api.` from prod (plus a host-less `/healthz` for the ALB health check), `dev.` from `collab-dev`, a 302 from `obs.` to the RED dashboard, HSTS `includeSubDomains`, and refuses production's hosts, the ALB name and wildcards outside `collab-prod`. The certificate import and the targeted apply are owner steps (`_docs/deploy.md`, "Import the wildcard certificate"); until the import, a plan would replace the certificate.
+- **In review (2026-12-15):** #284 on `issue-284-hsts-order`: the app Ingress lists the HSTS middleware before the rate limit, so Traefik's own 429 carries `Strict-Transport-Security` (checked with Traefik v3.6 in Docker); `make test-chart` check 9 keeps HSTS first on every Ingress.
 - **Left:** QA and review; the owner's import, plan approval and apply; after the deploy, `curl` checks of the four hosts; a live login and `wss://` check with a real account.
 
 ### P-04 No browser tests on `main`

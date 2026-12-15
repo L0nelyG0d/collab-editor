@@ -133,12 +133,13 @@ export function isLocalURL(url, localHosts = []) {
  * What the target says it is, from the Set-Cookie headers of its answer to
  * POST /api/logout without a session (setup() sends it before any write; it
  * stores nothing). The server clears the session cookie with the Secure
- * attribute unless APP_ENV=development (backend/main.go), so a missing
- * Secure means a development server. Returns "development" or "production";
+ * attribute, named __Host-session (#294), unless COOKIE_SECURE=false or,
+ * with COOKIE_SECURE unset, APP_ENV=development (backend/main.go), so a
+ * missing Secure means a development server. Returns "development" or "production";
  * throws when the target is, or may be, production without ALLOW_PROD=yes.
  */
 export function checkTarget(env, setCookies) {
-  const session = (setCookies || []).map(String).find((c) => /^\s*session=/.test(c))
+  const session = (setCookies || []).map(String).find((c) => /^\s*(__Host-)?session=/.test(c))
   const allowed = env.ALLOW_PROD === 'yes'
   if (!session) {
     if (allowed) return 'production'

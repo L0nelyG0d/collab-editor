@@ -318,10 +318,11 @@ whether it was started by run.sh or by `k6 run` directly:
   production lands on `localhost:8080`, the default `BASE_URL`. So before
   setup writes anything, it sends `POST /api/logout` without a session
   (stores nothing) and looks at the cleared session cookie: the server sets
-  its `Secure` attribute unless it runs with `APP_ENV=development`
-  (`backend/main.go`). A target whose cookie is `Secure`, or that sets no
-  session cookie at all, stops the run with exit code 108 unless
-  `ALLOW_PROD=yes`. Local stacks run with `APP_ENV=development` (Quick
+  its `Secure` attribute (and names it `__Host-session`, #294) unless it
+  runs with `COOKIE_SECURE=false`, or with `APP_ENV=development` and no
+  `COOKIE_SECURE` (`backend/main.go`). A target whose cookie is `Secure`,
+  or that sets no session cookie at all, stops the run with exit code 108
+  unless `ALLOW_PROD=yes`. Local stacks run with `APP_ENV=development` (Quick
   start, compose and the GitHub Actions workflow all do).
 
 ## Rate limits
@@ -359,13 +360,23 @@ address, so:
   (QA of #183: 120 sequential successful logins from one address all
   answered 200; 60 at once, 30 answered 200 and 30 answered 429). So a
   production run needs its accounts created before the run without the
-  API (not built yet; the suite of #175 registers through the API) and
-  the ingress limit of #187. It does not need raised app limits:
-  production keeps today's values (#176 section 3), and
-  `scripts/deploy-eks.sh` and the chart refuse the load-test overlay
-  `deploy/helm/collab-editor/values-loadtest.yaml` for `collab-prod`; it
-  raises the limits (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`,
-  `REGISTER_LIMIT_PER_IP`, #183) on `collab-dev` only.
+  API (not built yet; the suite of #175 registers through the API). It
+  does not need raised app limits: production keeps today's values (#176
+  section 3).
+
+  Production also keeps its edge limit of 50 / 100 per address and Traefik
+  replica (#187). Both load-test overlays are refused for `collab-prod`, by
+  `scripts/deploy-eks.sh` (by name and by `loadTest: true`) and by the
+  chart (by `loadTest: true` and by the edge values):
+  `deploy/helm/collab-editor/values-loadtest.yaml` raises the app limits
+  (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`, `REGISTER_LIMIT_PER_IP`, #183),
+  `values-loadtest-edge.yaml` the edge limit (`ingress.rateLimit`, #187).
+  `collab-dev` runs either overlay on its own host (`dev.collabeditor.com`);
+  any other namespace needs its own `loadtest*.` hosts and its own runtime
+  secret and database (#242, `_docs/deploy.md` "Load-test window"), so it
+  never gets production traffic or production data. Whether the paid tiers run against
+  production at 50 / 100 per address or against such a namespace is an
+  owner decision.
 
 ## Load generators
 
@@ -528,21 +539,23 @@ owner's approval.
 
 Not started by #175. Each needs the owner's approval and the steps above:
 
-1. Create the run's accounts before the run without the API, and deploy
-   the ingress limit of #187 for the test window (see "Rate limits"); keep
-   production's app limits as they are (the load-test overlay of #183 is
-   refused for `collab-prod`). Set `EXTERNAL_APIS=sandbox` or `mock` once
+1. Decide where the run goes (see "Rate limits"): against production,
+   whose app limits and edge limit stay as they are (both load-test
+   overlays are refused for `collab-prod`), or against another namespace
+   with a route and the edge overlay of #187 for the test window. Create
+   the run's accounts before the run without the API. Set `EXTERNAL_APIS=sandbox` or `mock` once
    §2.5 integrations exist ("External APIs"). Never add generator
    addresses to `TRUSTED_PROXIES`.
-2. Run `1k` from one c7i.xlarge in ap-southeast-2 against production
-   (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
+2. Run `1k` from one c7i.xlarge in ap-southeast-2 against the target of
+   step 1 (`ALLOW_PROD=yes`, a fresh `RUN_ID` and `LOADTEST_PASSWORD`); record the
    row in REPORT.md and check the generator sizing assumptions.
 3. Run `5k` and `10k`, scaling the node group and RDS class as the 1K run
    suggests.
 4. Run `25k`, `50k`, `75k` and `100k` with the generator fleets above, with
    HPA and replicas enabled first (`_docs/updates.md`, section A).
 5. Fill in REPORT.md, the bottleneck log and the before/after graphs, then
-   restore the normal ingress limit and scale down.
+   close the load-test window if one was opened (`_docs/deploy.md`) and
+   scale down.
 6. Delete every run's accounts and documents with `cleanup.sql` and its
    `RUN_ID` ("Cleaning up a run"), and check that its dry run then counts 0.
 

@@ -172,6 +172,9 @@ func (c *syncConn) streamJoin(js *joinStream) error {
 		case cursor < js.lastSeq:
 			cursor, err = c.sendRows(js, cursor)
 		default:
+			// Counted before the write, so a client that reads SYNC_DONE
+			// finds itself joined in the next record.
+			c.endJoin(true)
 			return c.writeJoinFrame(js, seqFrame(msgSyncDone, uint64(js.lastSeq), nil))
 		}
 		if errors.Is(err, errMoved) {
@@ -358,7 +361,11 @@ func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) er
 		}
 		off += n
 	}
-	return mw.timed(mw.w.Close, 0)
+	if err := mw.timed(mw.w.Close, 0); err != nil {
+		return err
+	}
+	c.stats.framesOut.Add(1)
+	return nil
 }
 
 // nextPiece prepares the piece at off of a large value: the connection is
@@ -453,6 +460,7 @@ func (c *syncConn) writeJoinFrame(js *joinStream, f []byte) error {
 	if err := c.ws.Write(ctx, websocket.MessageBinary, f); err != nil {
 		return joinWriteError(ctx)
 	}
+	c.stats.framesOut.Add(1)
 	return nil
 }
 

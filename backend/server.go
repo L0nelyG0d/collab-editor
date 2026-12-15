@@ -28,7 +28,7 @@ const defaultBodyReadTimeout = 60 * time.Second
 type Server struct {
 	DB           *pgxpool.Pool
 	JWTSecret    []byte
-	CookieSecure bool             // Secure attribute on the session cookie
+	CookieSecure bool             // Secure attribute on the cookies; with it the session cookie is __Host-session
 	Now          func() time.Time // injectable clock
 	// BodyReadTimeout bounds reading a request body (408 when exceeded).
 	BodyReadTimeout time.Duration
@@ -44,6 +44,12 @@ type Server struct {
 	// RateLimits bound login and register attempts (ratelimit.go).
 	RateLimits rateLimits
 
+	// AI runs the AI actions (ai.go); nil when GEMINI_API_KEY is not set,
+	// and the endpoint answers 503. AIPerUser: AI requests per user and
+	// rate-limit window.
+	AI        aiGenerator
+	AIPerUser int
+
 	// Log receives the service logs (logging.go); nil means slog.Default().
 	Log *slog.Logger
 
@@ -53,7 +59,7 @@ type Server struct {
 
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
-	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout, Limits: defaultLimits, RateLimits: defaultRateLimits}
+	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout, Limits: defaultLimits, RateLimits: defaultRateLimits, AIPerUser: aiPerUser}
 	s.limiter = newLimiter(db, func() time.Duration { return s.RateLimits.Window })
 	s.hub = newHub(db)
 	s.hub.maxStorage = func() int64 { return s.Limits.StoragePerUser }
@@ -79,6 +85,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/documents/{id}", s.requireAuth(s.renameDocument))
 	mux.HandleFunc("DELETE /api/documents/{id}", s.requireAuth(s.deleteDocument))
 	mux.HandleFunc("GET /api/documents/{id}/ws", s.requireAuth(s.syncSocket))
+	mux.HandleFunc("POST /api/documents/{id}/ai", s.requireAuth(s.aiAction))
 	mux.HandleFunc("GET /api/documents/{id}/members", s.requireAuth(s.listMembers))
 	mux.HandleFunc("PUT /api/documents/{id}/members/{username}", s.requireAuth(s.setMember))
 	mux.HandleFunc("DELETE /api/documents/{id}/members/{username}", s.requireAuth(s.removeMember))
