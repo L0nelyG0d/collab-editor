@@ -3,8 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -116,6 +123,16 @@ func TestMigrateErrorSummaryDropsServerText(t *testing.T) {
 		{"timeout", fmt.Errorf("apply schema: read version: %w", context.DeadlineExceeded), "apply schema: read version: timed out"},
 		{"unknown error", fmt.Errorf("apply schema: %w", errors.New("dial owner@rds-host")), "apply schema: *errors.errorString"},
 		{"foreign error first", fmt.Errorf("pool: %w", errors.New("user@example.com")), "*errors.errorString"},
+		// Fails closed: an own-looking prefix is not enough to log a leaf
+		// error's text, only this package's own sentinel errors are.
+		{"%v wrap", fmt.Errorf("apply schema: read version: %v", data), "*errors.errorString"},
+		{"own-looking leaf", errors.New("apply schema: lock user@example.com"), "*errors.errorString"},
+		{"joined", errors.Join(errors.New("apply schema: read version"), data),
+			`ERROR SQLSTATE 23505 schema="public" table="users" constraint="users_email_key"`},
+		{"joined with own text", errors.Join(errors.New("database config: DATABASE_URL is required"), data),
+			`ERROR SQLSTATE 23505 schema="public" table="users" constraint="users_email_key"`},
+		{"two %w", fmt.Errorf("apply schema: %w: %w", errors.New("read version"), data),
+			`ERROR SQLSTATE 23505 schema="public" table="users" constraint="users_email_key"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -130,4 +147,82 @@ func TestMigrateErrorSummaryDropsServerText(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMigrateErrorSummaryTLS: a TLS failure names its class, not the host
+// that the server's certificate or the error text would name.
+func TestMigrateErrorSummaryTLS(t *testing.T) {
+	cases := []struct {
+		name, sslmode, want string
+		serve               func(net.Conn)
+	}{
+		{"server refused TLS", "require", "failed to connect: server refused TLS connection", func(c net.Conn) {
+			_, _ = c.Write([]byte{'N'})
+		}},
+		{"certificate not trusted", "verify-full", "failed to connect: TLS certificate verification failed (x509.UnknownAuthorityError)", func(c net.Conn) {
+			if _, err := c.Write([]byte{'S'}); err != nil {
+				return
+			}
+			_ = tls.Server(c, &tls.Config{Certificates: []tls.Certificate{selfSignedCert(t)}, MinVersion: tls.VersionTLS12}).Handshake()
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close() //nolint:errcheck // test listener
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close() //nolint:errcheck // test connection
+				// The SSLRequest: length and code, 8 bytes.
+				if _, err := io.ReadFull(conn, make([]byte, 8)); err != nil {
+					return
+				}
+				c.serve(conn)
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			port := ln.Addr().(*net.TCPAddr).Port
+			conn, err := pgconn.Connect(ctx, fmt.Sprintf("postgres://owner299user:pw299secret@127.0.0.1:%d/db299name?sslmode=%s&connect_timeout=10", port, c.sslmode))
+			if err == nil {
+				_ = conn.Close(ctx)
+				t.Fatal("connected")
+			}
+			got := migrateErrorSummary(fmt.Errorf("apply schema: read version: %w", err))
+			if want := "apply schema: read version: " + c.want; got != want {
+				t.Errorf("summary = %q, want %q (error: %v)", got, want, err)
+			}
+			for _, leak := range []string{"owner299user", "pw299secret", "db299name", "127.0.0.1", "localhost"} {
+				if strings.Contains(got, leak) {
+					t.Errorf("summary %q holds %q", got, leak)
+				}
+			}
+		})
+	}
+}
+
+// selfSignedCert is a certificate for localhost that no client trusts.
+func selfSignedCert(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(299),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
