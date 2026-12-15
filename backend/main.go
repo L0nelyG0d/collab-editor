@@ -238,6 +238,7 @@ func run() error {
 	go purgeTrashLoop(ctx, pool)
 
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
+	startSyncStats(ctx, srv.hub, pool, slog.Default())
 	srv.Limits = storageLimits
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies

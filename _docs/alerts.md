@@ -21,6 +21,26 @@ users ─▶ ALB (aws_lb.main) ─▶ Traefik ─▶ prod pods
                       alerts"  ◀── 3. diagnosis as a reply   Gemini: short AI summary (optional)
 ```
 
+### Sync pod statistics
+
+Each pod writes a `sync_stats` JSON record every 15 seconds (change with
+`SYNC_STATS_INTERVAL`, a positive Go duration). The record contains only
+aggregate socket, room, frame, queued-byte and pgxpool counters; it never
+contains user IDs, document IDs or document text. In Grafana Explore, select
+the production pod log stream and use this LogQL query to graph joined sockets
+per pod over the last minute:
+
+```logql
+last_over_time({namespace="collab-prod"} | json | msg="sync_stats" | unwrap joined_sockets | __error__="" [1m]) by (pod)
+```
+
+Replace `joined_sockets` with `open_sockets`, `rooms`, `joins_in_progress`,
+`queued_bytes`, `frames_in`, `frames_out`, `pool_acquired`, `pool_idle`,
+`pool_max`, `pool_acquire_count`, `pool_empty_acquire_count` or
+`pool_acquire_wait` to inspect another field. `pool_acquire_wait` is the cumulative time in
+nanoseconds spent waiting for a connection when the pool was empty. Frame counts are deltas since the previous record;
+other values are gauges or cumulative pool statistics.
+
 - The alarms use the ALB's own metrics, so no application code or agent is needed.
 - Dev has no public Ingress (`values-dev.yaml`), so everything on the ALB is production traffic.
 - Every alarm sends both **ALARM** (🔴) and **OK** (✅ recovered) messages. Right after the first `terraform apply` each alarm goes from "insufficient data" to OK once; that sends one ℹ️ "MONITORING OK" message per alarm, which is expected.
