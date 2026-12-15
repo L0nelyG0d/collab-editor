@@ -10,8 +10,8 @@ The course asks for external API integrations with timeouts, retries, circuit br
 ## Decision
 Every external client follows the Gemini client in `backend/ai.go`:
 - a timeout per try (10 s);
-- retries only for errors that may pass (429, 5xx, network errors, timeouts), at most 2, with backoff;
-- a circuit breaker per client: open after 5 failures in a row, one trial call after 30 s; refused input and callers who left do not count;
+- retries only for errors that may pass (429, 5xx, network errors, timeouts), at most 2, with exponential backoff and jitter;
+- a circuit breaker per client: open after 5 failures in a row, one trial call after 30 s; refused input and callers who left do not count. A request admitted before the circuit opened cannot resolve its trial;
 - the feature is off when its key is not set (503), and keys come only from the environment;
 - logs name the error only, never the key, the prompt or the answer;
 - tests use a local fake server (`httptest`), never the real API.

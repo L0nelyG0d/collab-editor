@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -83,28 +85,37 @@ func newGeminiClient(key, model string, now func() time.Time) *geminiClient {
 		BaseURL: geminiDefaultURL,
 		Model:   model,
 		Key:     key,
-		HTTP:    &http.Client{},
+		HTTP: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
 		Timeout: geminiTimeout,
 		Retries: geminiRetries,
-		Backoff: func(n int) time.Duration { return time.Duration(n) * 500 * time.Millisecond },
+		Backoff: func(n int) time.Duration {
+			base := 500 * time.Millisecond << (n - 1)
+			return base + time.Duration(rand.Int64N(int64(base/2)))
+		},
 		breaker: newBreaker(now, breakerThreshold, breakerCooldown),
 	}
 }
 
 // Generate returns the model's text for prompt. A failure counts toward the
-// breaker unless the request itself was refused (400), or the caller left.
+// breaker unless Gemini refused the input, returned no text, or the caller left.
 func (c *geminiClient) Generate(ctx context.Context, prompt string) (string, error) {
-	if !c.breaker.allow() {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	generation, allowed := c.breaker.allow()
+	if !allowed {
 		return "", errAIUnavailable
 	}
 	text, err := c.tryAll(ctx, prompt)
 	switch {
-	case err == nil:
-		c.breaker.record(outcomeSuccess)
 	case ctx.Err() != nil || isRequestRefused(err) || errors.Is(err, errAIEmpty):
-		c.breaker.record(outcomeNeutral)
+		c.breaker.record(generation, outcomeNeutral)
+	case err == nil:
+		c.breaker.record(generation, outcomeSuccess)
 	default:
-		c.breaker.record(outcomeFailure)
+		c.breaker.record(generation, outcomeFailure)
 	}
 	return text, err
 }
@@ -118,7 +129,7 @@ func (c *geminiClient) tryAll(ctx context.Context, prompt string) (string, error
 		var text string
 		var retry bool
 		text, retry, err = c.try(ctx, prompt)
-		if err == nil || !retry {
+		if err == nil || !retry || ctx.Err() != nil {
 			return text, err
 		}
 	}
@@ -161,18 +172,24 @@ func (c *geminiClient) try(ctx context.Context, prompt string) (text string, ret
 	req.Header.Set("x-goog-api-key", c.Key)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return "", true, err
+		var transportErr *net.OpError
+		var dnsErr *net.DNSError
+		retry := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) ||
+			errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &transportErr) || errors.As(err, &dnsErr)
+		return "", retry, err
 	}
-	defer res.Body.Close() //nolint:errcheck // the body is read in full below
-	data, err := io.ReadAll(io.LimitReader(res.Body, geminiMaxResponse))
+	defer res.Body.Close() //nolint:errcheck
+	if res.StatusCode != http.StatusOK {
+		retry := res.StatusCode == http.StatusTooManyRequests ||
+			(res.StatusCode >= http.StatusInternalServerError && res.StatusCode < 600)
+		return "", retry, &aiStatusError{Status: res.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, geminiMaxResponse+1))
 	if err != nil {
 		return "", true, err
 	}
-	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
-		return "", true, &aiStatusError{Status: res.StatusCode}
-	}
-	if res.StatusCode != http.StatusOK {
-		return "", false, &aiStatusError{Status: res.StatusCode}
+	if len(data) > geminiMaxResponse {
+		return "", false, errors.New("ai: response too large")
 	}
 	text, err = geminiText(data)
 	return text, false, err
@@ -232,37 +249,42 @@ const (
 // is half-open: one trial call passes; success closes it, failure opens it
 // for another cooldown.
 type breaker struct {
-	mu        sync.Mutex
-	now       func() time.Time
-	threshold int
-	cooldown  time.Duration
-	failures  int
-	openUntil time.Time
-	trial     bool // a half-open trial call is running
+	mu         sync.Mutex
+	now        func() time.Time
+	threshold  int
+	cooldown   time.Duration
+	failures   int
+	openUntil  time.Time
+	trial      bool // a half-open trial call is running
+	generation uint64
 }
 
 func newBreaker(now func() time.Time, threshold int, cooldown time.Duration) *breaker {
 	return &breaker{now: now, threshold: threshold, cooldown: cooldown}
 }
 
-// allow reports whether a call may be made now.
-func (b *breaker) allow() bool {
+// allow returns the generation each admitted call must use to record its outcome.
+func (b *breaker) allow() (uint64, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.failures < b.threshold {
-		return true
+		return b.generation, true
 	}
 	if b.trial || b.now().Before(b.openUntil) {
-		return false
+		return 0, false
 	}
 	b.trial = true
-	return true
+	return b.generation, true
 }
 
 // record notes how an allowed call ended.
-func (b *breaker) record(o outcome) {
+func (b *breaker) record(generation uint64, o outcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// Opening the circuit invalidates every request admitted before that transition.
+	if generation != b.generation {
+		return
+	}
 	b.trial = false
 	switch o {
 	case outcomeSuccess:
@@ -271,6 +293,7 @@ func (b *breaker) record(o outcome) {
 		b.failures++
 		if b.failures >= b.threshold {
 			b.openUntil = b.now().Add(b.cooldown)
+			b.generation++
 		}
 	}
 }
@@ -352,6 +375,19 @@ func writeAIError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "the AI service could not process this text")
 		return
 	}
-	requestLogger(r.Context()).Warn("ai action failed", slog.Any("error", err))
+	if errors.Is(err, errAIUnavailable) {
+		writeError(w, http.StatusServiceUnavailable, "ai_unavailable")
+		return
+	}
+	logger := requestLogger(r.Context())
+	var status *aiStatusError
+	switch {
+	case errors.As(err, &status):
+		logger.Warn("ai upstream returned an error", slog.Int("upstream_status", status.Status))
+	case errors.Is(err, context.DeadlineExceeded):
+		logger.Warn("ai upstream request timed out")
+	default:
+		logger.Warn("ai upstream request failed")
+	}
 	writeError(w, http.StatusServiceUnavailable, "the AI service is unavailable, try again later")
 }

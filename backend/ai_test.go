@@ -246,19 +246,24 @@ func TestBreakerAllowsOneTrial(t *testing.T) {
 	t.Parallel()
 	clock := newFakeClock()
 	b := newBreaker(clock.Now, 1, time.Minute)
-	b.record(outcomeFailure)
-	if b.allow() {
+	generation, allowed := b.allow()
+	if !allowed {
+		t.Fatal("closed breaker refused a request")
+	}
+	b.record(generation, outcomeFailure)
+	if _, allowed := b.allow(); allowed {
 		t.Fatal("open breaker allowed a call")
 	}
 	clock.Advance(time.Minute)
-	if !b.allow() {
+	probe, allowed := b.allow()
+	if !allowed {
 		t.Fatal("half-open breaker refused the trial")
 	}
-	if b.allow() {
+	if _, allowed := b.allow(); allowed {
 		t.Fatal("half-open breaker allowed a second call during the trial")
 	}
-	b.record(outcomeNeutral)
-	if !b.allow() {
+	b.record(probe, outcomeNeutral)
+	if _, allowed := b.allow(); !allowed {
 		t.Fatal("a neutral trial must free the half-open slot")
 	}
 }
@@ -276,17 +281,19 @@ func TestBreakerIgnoresStaleCompletions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newFakeClock()
 			b := newBreaker(clock.Now, 1, time.Minute)
-			if !b.allow() || !b.allow() {
+			stale, firstAllowed := b.allow()
+			generation, secondAllowed := b.allow()
+			if !firstAllowed || !secondAllowed {
 				t.Fatal("closed breaker did not admit both requests")
 			}
-			b.record(outcomeFailure)
+			b.record(generation, outcomeFailure)
 			clock.Advance(time.Minute)
-			if !b.allow() {
+			if _, allowed := b.allow(); !allowed {
 				t.Fatal("half-open breaker refused the probe")
 			}
-			b.record(tc.result)
+			b.record(stale, tc.result)
 			clock.Advance(time.Minute)
-			if b.allow() {
+			if _, allowed := b.allow(); allowed {
 				t.Fatal("a stale completion released the probe slot")
 			}
 		})
@@ -333,6 +340,7 @@ func TestAIAction(t *testing.T) {
 		body any
 		want int
 	}{
+		{"anonymous", env.client(), map[string]string{"action": "summarize", "text": "x"}, http.StatusUnauthorized},
 		{"viewer", s.viewer, map[string]string{"action": "summarize", "text": "x"}, http.StatusForbidden},
 		{"outsider", s.outsider, map[string]string{"action": "summarize", "text": "x"}, http.StatusNotFound},
 		{"unknown action", s.owner, map[string]string{"action": "translate", "text": "x"}, http.StatusBadRequest},
@@ -356,14 +364,15 @@ func TestAIActionErrors(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want int
+		body string
 	}{
-		{errAIUnavailable, http.StatusServiceUnavailable},
-		{&aiStatusError{Status: http.StatusBadGateway}, http.StatusServiceUnavailable},
-		{&aiStatusError{Status: http.StatusBadRequest}, http.StatusUnprocessableEntity},
-		{errAIEmpty, http.StatusUnprocessableEntity},
+		{errAIUnavailable, http.StatusServiceUnavailable, "ai_unavailable"},
+		{&aiStatusError{Status: http.StatusBadGateway}, http.StatusServiceUnavailable, "the AI service is unavailable, try again later"},
+		{&aiStatusError{Status: http.StatusBadRequest}, http.StatusUnprocessableEntity, "the AI service could not process this text"},
+		{errAIEmpty, http.StatusUnprocessableEntity, "the AI service could not process this text"},
 	} {
 		env.srv.AI = &stubAI{err: tc.err}
-		c.expect("POST", path, body, tc.want)
+		c.expectBody("POST", path, body, tc.want, map[string]any{"error": tc.body})
 	}
 }
 
@@ -384,4 +393,23 @@ func TestAIActionRateLimit(t *testing.T) {
 	other, _ := env.registered()
 	otherPath := "/api/documents/" + other.createDoc("Doc")["id"].(string) + "/ai"
 	other.expect("POST", otherPath, body, http.StatusOK)
+}
+
+func TestAIErrorLogOmitsUpstreamErrorDetails(t *testing.T) {
+	t.Parallel()
+	const upstreamDetail = "dummy upstream detail"
+	logs := &logBuffer{}
+	rl := &requestLog{base: newLogger(logs)}
+	req := httptest.NewRequest(http.MethodPost, "/api/documents/doc/ai", nil)
+	req = req.WithContext(context.WithValue(req.Context(), requestLogKey{}, rl))
+	res := httptest.NewRecorder()
+
+	writeAIError(res, req, errors.New(upstreamDetail))
+	if res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", res.Code)
+	}
+	log := logs.String()
+	if !strings.Contains(log, "ai upstream request failed") || strings.Contains(log, upstreamDetail) {
+		t.Fatalf("unexpected log: %s", log)
+	}
 }

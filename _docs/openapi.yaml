@@ -920,6 +920,24 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+        "408":
+          "description": "Request body took too long"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "413":
+          "description": "Request body too large"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "415":
+          "description": "Content-Type must be application/json"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
         "422":
           "description": "The AI service could not process this text"
           "content":
@@ -927,13 +945,19 @@
               "schema":
                 "$ref": "#/components/schemas/Error"
         "429":
-          "description": "Too many requests; Retry-After says when to try again"
+          "description": "Too many requests"
+          "headers":
+            "Retry-After":
+              "description": "Seconds until another request can be made"
+              "schema":
+                "type": "integer"
+                "minimum": 1
           "content":
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
         "503":
-          "description": "AI actions are off or the AI service is unavailable"
+          "description": "AI actions are off, the provider or rate limiter is unavailable, or the circuit breaker is open (error ai_unavailable)"
           "content":
             "application/json":
               "schema":
