@@ -175,7 +175,7 @@ Next steps:
 - Removed against the first version of this PR: the `amazon-cloudwatch-observability` addon, its 4 log groups, `CloudWatchAgentServerPolicy` on the node role (#128: no pod gets CloudWatch write rights any more) and the on-call role's Logs Insights grant.
 
 **USE signals in Grafana (Explore or a dashboard, data source of the stack's Prometheus):**
-- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app sets no CPU limit, so this is empty for it; use usage in cores instead)
+- CPU % of limit: `rate(container_cpu_usage_seconds_total{namespace="collab-prod"}[5m]) / (container_spec_cpu_quota / container_spec_cpu_period)` (the app's limit is 1.5 cores in prod, #319; empty for containers without a CPU limit, such as Traefik: use usage in cores there)
 - Memory % of limit: `container_memory_working_set_bytes / container_spec_memory_limit_bytes`
 - Throttling: `rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])`
 - Errors: restarts as `changes(container_start_time_seconds{namespace="collab-prod"}[1h])` (approximate: there is no kube-state-metrics, to save a pod) and `increase(container_oom_events_total[1h])`
@@ -184,7 +184,7 @@ Next steps:
 - DB: the DB row of the same dashboard (CloudWatch data source).
 - All of the above are panels in `deploy/grafana/collab-editor-prod.json`.
 
-**Pod capacity (#127).** The single `t3.small` node takes at most **11 pods** (no prefix delegation or `max_pods` override). Pods after this change: collab-prod 1, collab-dev 1, Traefik 1, CoreDNS 2, aws-node 1, kube-proxy 1, Alloy 1 = **8** (the Container Insights version had 10). A `maxSurge: 1` rollout of prod and dev at the same time needs 10; Traefik rolling at the same moment, 11. So there is room for both rollouts; the 11th slot is the last. Anything new (a Job, another add-on, a second replica) has to be counted against this. Alloy requests 50m CPU and 128Mi memory (limit 256Mi) of the node's 2 vCPU / 2 GiB.
+**Pod capacity (#127).** The single `t3.small` node takes at most **11 pods** (no prefix delegation or `max_pods` override). #188 lifts this: with VPC CNI prefix delegation a node takes up to 110 pods, so memory (about 1.4 GiB allocatable per node) becomes the limit, and the Cluster Autoscaler adds nodes up to `node_max_size` (`_docs/deploy.md` "Node autoscaling"). The count below is the state before #188. Pods after this change: collab-prod 1, collab-dev 1, Traefik 1, CoreDNS 2, aws-node 1, kube-proxy 1, Alloy 1 = **8** (the Container Insights version had 10). A `maxSurge: 1` rollout of prod and dev at the same time needs 10; Traefik rolling at the same moment, 11. So there is room for both rollouts; the 11th slot is the last. Anything new (a Job, another add-on, a second replica) has to be counted against this. Alloy requests 50m CPU and 128Mi memory (limit 256Mi) of the node's 2 vCPU / 2 GiB.
 
 **Expected volume.** Metrics: about 9 containers × about 11 kept series each + about 15 node series + `up` ≈ **150 active series**; each rollout adds about 15 new series for the new pod name for a while. Even at 100 rollouts a month this stays far below 10k. Logs: about **1 GB a month** (a guess; nothing in the repo measures it; node and kubelet logs are no longer shipped), against 50 GB. Check the real numbers after a day in the stack's usage/billing page.
 

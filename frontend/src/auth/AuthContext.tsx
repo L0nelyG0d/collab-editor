@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { cancelDrains } from '../collab/drainingSessions'
 import { offlineProfile } from '../lib/offlineProfile'
 import { ApiError } from '../services/http'
 import { useServices } from '../services/ServicesContext'
@@ -154,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (user: User) => {
       offlineProfile.clearLogoutPending()
       if (offlineProfile.holdsOtherUser(user.id)) {
+        cancelDrains()
         offlineProfile.clear()
         await localStore.clearAll()
       }
@@ -189,6 +191,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { any, titles } = offlineProfile.unsynced(userId)
       if (any || [...guards.current].some((hasUnsaved) => hasUnsaved())) throw new UnsyncedChangesError(titles)
     }
+    cancelDrains()
     let serverError: unknown = null
     try {
       await api.logout()
@@ -197,6 +200,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     // Local copies of documents stay on a device only while someone is signed in:
     // drop them even when the server could not end the session (offline).
+    cancelDrains()
     offlineProfile.clear()
     await localStore.clearAll()
     // Unreachable server: the device is signed out anyway, and the server

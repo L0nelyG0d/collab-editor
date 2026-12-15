@@ -7,6 +7,8 @@ data "aws_availability_zones" "available" {
 locals {
   name = "${var.project}-${var.environment}"
   azs  = slice(data.aws_availability_zones.available.names, 0, 2)
+  # Hostnames under domain_name served by the ALB besides the apex (#289).
+  subdomains = ["api", "dev", "obs"]
 }
 
 resource "aws_vpc" "main" {
@@ -179,20 +181,33 @@ resource "aws_eks_node_group" "main" {
   capacity_type   = "ON_DEMAND"
   disk_size       = 20
 
+  # Bounds for the Cluster Autoscaler (autoscaling.tf, #188). These change in
+  # place (UpdateNodegroupConfig): no node is replaced. The managed node group
+  # tags its Auto Scaling group with k8s.io/cluster-autoscaler/enabled and
+  # k8s.io/cluster-autoscaler/<cluster>, which the autoscaler discovers.
   scaling_config {
-    desired_size = 1
-    min_size     = 1
-    max_size     = 1
+    desired_size = var.node_desired_size
+    min_size     = var.node_min_size
+    max_size     = var.node_max_size
   }
 
   update_config {
     max_unavailable = 1
   }
 
+  # The autoscaler owns the node count after creation; without this every
+  # apply would reset a scaled-out group to node_desired_size.
+  lifecycle {
+    ignore_changes = [scaling_config[0].desired_size]
+  }
+
+  # The managed VPC CNI (prefix delegation) comes first, so that nodes of a
+  # newly created group get the higher max pods from the start.
   depends_on = [
     aws_iam_role_policy_attachment.node_worker,
     aws_iam_role_policy_attachment.node_ecr,
     aws_iam_role_policy_attachment.node_cni,
+    aws_eks_addon.vpc_cni,
   ]
 }
 
@@ -412,29 +427,65 @@ resource "aws_lb_listener" "http" {
   }
 }
 
+# Public DNS for the registered domain (#11). The registrar (Porkbun) delegates
+# to the name_servers output. Kept on purpose: deleting the zone would break the
+# delegation, and a new zone gets new name servers.
+resource "aws_route53_zone" "main" {
+  count = var.hosted_zone_name == null ? 0 : 1
+
+  name    = var.hosted_zone_name
+  comment = "collab-editor public DNS (#11)"
+
+  lifecycle { prevent_destroy = true }
+}
+
+# One certificate for the apex and every subdomain (#289): api., dev. and obs.
+# share it on the HTTPS listener. Created in the console (ACM RequestCertificate
+# fails from the CLI credentials, P-03) and imported; see _docs/deploy.md,
+# "Domain and HTTPS", for the import. A change of domain_name or of the SANs
+# replaces it, and that create fails from the CLI too.
 resource "aws_acm_certificate" "app" {
   count = var.domain_name == null ? 0 : 1
 
-  domain_name       = var.domain_name
-  validation_method = "DNS"
+  domain_name               = var.domain_name
+  subject_alternative_names = ["*.${var.domain_name}"]
+  validation_method         = "DNS"
 
   lifecycle { create_before_destroy = true }
 }
 
+locals {
+  # ACM gives example.com and *.example.com the same validation CNAME, and two
+  # records with one name would collide in Route 53. Group the options by
+  # domain without "*." so the pair becomes one record, keyed by the apex as
+  # before (no state move for the existing record).
+  certificate_validation = var.domain_name == null ? {} : {
+    for domain, options in {
+      for option in aws_acm_certificate.app[0].domain_validation_options :
+      trimprefix(option.domain_name, "*.") => {
+        name   = option.resource_record_name
+        record = option.resource_record_value
+        type   = option.resource_record_type
+      }...
+    } : domain => options
+  }
+}
+
 resource "aws_route53_record" "certificate" {
-  for_each = var.domain_name == null ? {} : {
-    for option in aws_acm_certificate.app[0].domain_validation_options : option.domain_name => {
-      name   = option.resource_record_name
-      record = option.resource_record_value
-      type   = option.resource_record_type
+  for_each = local.certificate_validation
+
+  zone_id = aws_route53_zone.main[0].zone_id
+  name    = each.value[0].name
+  type    = each.value[0].type
+  ttl     = 60
+  records = [each.value[0].record]
+
+  lifecycle {
+    precondition {
+      condition     = length(distinct(each.value)) == 1
+      error_message = "ACM gave ${each.key} and *.${each.key} different validation records; key the records by name instead."
     }
   }
-
-  zone_id = var.route53_zone_id
-  name    = each.value.name
-  type    = each.value.type
-  ttl     = 60
-  records = [each.value.record]
 }
 
 resource "aws_acm_certificate_validation" "app" {
@@ -462,7 +513,7 @@ resource "aws_lb_listener" "https" {
 resource "aws_route53_record" "app" {
   count = var.domain_name == null ? 0 : 1
 
-  zone_id = var.route53_zone_id
+  zone_id = aws_route53_zone.main[0].zone_id
   name    = var.domain_name
   type    = "A"
 
@@ -472,3 +523,21 @@ resource "aws_route53_record" "app" {
     evaluate_target_health = true
   }
 }
+
+# api., dev. and obs. on the same ALB and the wildcard certificate (#289).
+# Traefik routes them by Host: api. to the prod release with the apex, dev. to
+# the collab-dev release, obs. to a redirect to the RED dashboard (Helm chart).
+resource "aws_route53_record" "subdomain" {
+  for_each = var.domain_name == null ? toset([]) : toset(local.subdomains)
+
+  zone_id = aws_route53_zone.main[0].zone_id
+  name    = "${each.key}.${var.domain_name}"
+  type    = "A"
+
+  alias {
+    name                   = aws_lb.main.dns_name
+    zone_id                = aws_lb.main.zone_id
+    evaluate_target_health = true
+  }
+}
+

@@ -76,6 +76,10 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+      - name: Test the bundle budget script
+        run: node --test scripts/bundle-budget.test.mjs
+      - name: Bundle budget (gzip sizes of the first visit and the lazy chunks, #192)
+        run: node scripts/bundle-budget.mjs frontend/dist
 
   openapi:
     runs-on: ubuntu-latest
@@ -89,6 +93,26 @@ jobs:
       - name: Lint OpenAPI
         run: npx --yes @redocly/cli@2.87.0 lint _docs/openapi.yaml
 
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Test the app chart (HSTS #277, hosts and route check #250 #289, prod login limits #224, helm lint)
+        run: scripts/test-chart.sh
+      - name: Test deploy-eks.sh with stub cloud tools (load-test limits kept out of prod #183 #224, no Job logs #299)
+        run: scripts/test-deploy-eks.sh
+      - name: Test the Deploy image push (same-commit race on the immutable tag, #290)
+        run: scripts/test-ecr-push.sh
+      - name: Test the prod deploy guard (stale runs, #281)
+        run: scripts/test-deploy-guard.sh
+      - name: Test the supersede selection (stale waiting runs, #291)
+        run: scripts/test-supersede.sh
+
   workflows:
     runs-on: ubuntu-latest
     steps:
@@ -97,6 +121,8 @@ jobs:
           persist-credentials: false
       - name: Lint workflows
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:9d36088643581e728c969f35141f88139fec77280b2be23c1f66f8e40e1025e7
+      - name: Test the prod environment guard (main only, no self-review, #296)
+        run: scripts/test-prod-env-guard.sh
 
   secret-scan:
     runs-on: ubuntu-latest

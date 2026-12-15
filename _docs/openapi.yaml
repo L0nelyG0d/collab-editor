@@ -274,6 +274,7 @@
               "properties":
                 "title":
                   "type": "string"
+                  "description": "Trimmed; 1 to 200 characters of UTF-8 text without NUL, else 400"
   "/api/documents/{id}":
     "parameters":
       -
@@ -349,6 +350,7 @@
               "properties":
                 "title":
                   "type": "string"
+                  "description": "Trimmed; 1 to 200 characters of UTF-8 text without NUL, else 400"
     "delete":
       "operationId": "deleteDocument"
       "summary": "Moved to the trash, or deleted for good with permanent=1"
@@ -432,6 +434,7 @@
         "name": "username"
         "in": "path"
         "required": true
+        "description": "A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user"
         "schema":
           "type": "string"
     "put":
@@ -708,6 +711,7 @@
         "name": "username"
         "in": "path"
         "required": true
+        "description": "A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user"
         "schema":
           "type": "string"
     "post":
@@ -782,6 +786,7 @@
         "name": "username"
         "in": "path"
         "required": true
+        "description": "A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user"
         "schema":
           "type": "string"
     "delete":
@@ -867,6 +872,7 @@
               "properties":
                 "username":
                   "type": "string"
+                  "description": "A name no account can have (not 3 to 32 of a-z, 0-9, _ and -) answers 404 like an unknown user"
   "/api/documents/{id}/ai":
     "parameters":
       -
@@ -1046,6 +1052,7 @@
               "properties":
                 "name":
                   "type": "string"
+                  "description": "Trimmed; 1 to 200 characters of UTF-8 text without NUL, else 400"
                 "state":
                   "type": "string"
                   "format": "byte"
@@ -1146,7 +1153,8 @@
     "session":
       "type": "apiKey"
       "in": "cookie"
-      "name": "session"
+      "name": "__Host-session"
+      "description": "HttpOnly, SameSite=Lax, Path=/, no Domain. Named __Host-session with Secure on every HTTPS deployment; `session` without Secure only when COOKIE_SECURE=false (or APP_ENV=development with COOKIE_SECURE unset), for plain-HTTP localhost (#294)."
   "schemas":
     "Error":
       "type": "object"

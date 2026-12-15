@@ -25,7 +25,7 @@ Read these rules together with `_docs/AGENTS.md`, `_docs/process.md` and `_docs/
 
 ## 3. Domain, TLS and edge (§3.1–3.3)
 
-- Use a real registered Kazakhstan domain; verify DNS/hosting compliance before choosing the hosting and edge architecture.
+- Use a real registered domain. The course asks for a Kazakhstan domain (`.kz`), but the instructor allowed `.com` (2026-12-14); with `.kz`, verify DNS/hosting compliance before choosing the hosting and edge architecture.
 - Separate production app, `api`, `dev` and protected `obs`/`grafana` hostnames. Configure SPF, DKIM and DMARC if sending transactional email.
 - Automate TLS for all hostnames, enforce HTTPS redirects, TLS 1.2/1.3 and HSTS; verify certificate renewal and SSL Labs A/A+ (`docs/infra/tls-proof.png`).
 - Use a maintained production ingress/reverse proxy with host/path routing, per-IP and per-route rate limits, body size caps, HSTS, X-Content-Type-Options, X-Frame-Options, CSP, compression and WebSocket/SSE passthrough as applicable.
@@ -63,7 +63,7 @@ Read these rules together with `_docs/AGENTS.md`, `_docs/process.md` and `_docs/
 
 ## 8. Required evidence and completion
 
-- Maintain `README.md` (verified .kz PROD/DEV URLs, architecture, quickstart), `infra/`, deployment manifests and `_docs/deploy.md` (setup, rollback, troubleshooting).
+- Maintain `README.md` (verified PROD/DEV URLs, architecture, quickstart), `infra/`, deployment manifests and `_docs/deploy.md` (setup, rollback, troubleshooting).
 - Maintain `docs/infra/tls-proof.png`, OTel dashboard/alert evidence, `backup-restore-drill.md`, `RUNBOOKS.md`, `postmortem-01.md`, `finops.md`, and `docs/load-testing/REPORT.md`.
 - Preserve deployment/orchestrator evidence for `presentation/dev-info.md` and infrastructure evidence for `presentation/infra-info.md` (max three pages each).
 - Live-check home, deep links, health, register/login/logout, document create/edit/reload, persistence, two-user collaboration, reconnect and security behavior. Record actual results and deployed SHA.

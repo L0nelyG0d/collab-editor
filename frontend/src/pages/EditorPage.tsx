@@ -1,3 +1,4 @@
+import { cancelDrains } from '../collab/drainingSessions'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useAuth, useUser } from '../auth/AuthContext'
@@ -55,6 +56,7 @@ export function EditorPage() {
   /** Access is gone (deleted, removed, left): drop this device's copy, then go. */
   const loseAccess = useCallback(
     (notice: string) => {
+      cancelDrains(me.id, id)
       offlineProfile.forgetDoc(me.id, id)
       void localStore.clear(me.id, id)
       leave(notice)

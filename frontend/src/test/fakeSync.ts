@@ -130,10 +130,14 @@ export class FakeSyncServer {
     ws.onClientFrame = (frame) => this.enqueue(() => this.onFrame(conn, frame))
     const origClose = ws.close.bind(ws)
     ws.close = (code?: number) => {
-      this.conns.delete(conn)
+      if (ws.readyState === CLOSED) return
+      // Like the room's read loop, post leave behind frames already received.
+      // The browser socket closes now and can no longer receive ACKs.
+      this.enqueue(() => this.conns.delete(conn))
       origClose(code)
     }
     this.enqueue(() => {
+      if (!this.conns.has(conn) || ws.readyState !== CONNECTING) return
       ws.open()
       if (this.snapshot) this.to(conn, { type: MsgType.STATE, seq: this.snapshotSeq, update: this.snapshot })
       for (const row of this.log) this.to(conn, { type: MsgType.STATE, seq: row.seq, update: row.data })

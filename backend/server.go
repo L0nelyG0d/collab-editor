@@ -28,7 +28,7 @@ const defaultBodyReadTimeout = 60 * time.Second
 type Server struct {
 	DB           *pgxpool.Pool
 	JWTSecret    []byte
-	CookieSecure bool             // Secure attribute on the session cookie
+	CookieSecure bool             // Secure attribute on the cookies; with it the session cookie is __Host-session
 	Now          func() time.Time // injectable clock
 	// BodyReadTimeout bounds reading a request body (408 when exceeded).
 	BodyReadTimeout time.Duration
@@ -60,7 +60,7 @@ type Server struct {
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
 	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout, Limits: defaultLimits, RateLimits: defaultRateLimits, AIPerUser: aiPerUser}
-	s.limiter = newLimiter(db, func() time.Time { return s.Now() }, func() time.Duration { return s.RateLimits.Window })
+	s.limiter = newLimiter(db, func() time.Duration { return s.RateLimits.Window })
 	s.hub = newHub(db)
 	s.hub.maxStorage = func() int64 { return s.Limits.StoragePerUser }
 	s.hub.logger = s.logger

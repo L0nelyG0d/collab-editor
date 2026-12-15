@@ -2,6 +2,14 @@
 
 A real-time collaborative document editor. People sign up, create documents, share them with editors and viewers, and write together with live cursors, each person in their own ink. Edits made offline merge when the connection comes back. Documents keep named versions and comment threads.
 
+Live: https://collabeditor.com
+
+- API: https://api.collabeditor.com (the same production app)
+- Dev: https://dev.collabeditor.com (the `collab-dev` release, its own database)
+- Observability: https://obs.collabeditor.com (redirects to the CloudWatch RED dashboard; AWS console login)
+
+The three subdomains answer once the #289 Terraform change is applied and deployed (`_docs/deploy.md`, "Hostnames").
+
 The stack:
 - **Frontend:** React, Vite, TypeScript, TipTap and Yjs.
 - **Backend:** Go (`net/http`, `pgx`, `coder/websocket`).
@@ -63,12 +71,13 @@ Configuration is read from the environment, never from committed files.
 | `DATABASE_LISTEN_URL` | deployment (not read by the backend yet) | Always the direct RDS URL, also when PgBouncer is on. For connections that need one server session: `LISTEN` (#184), a session-level advisory lock, `SET` without `LOCAL`, a temporary table. Written into the runtime Secret by `scripts/deploy-eks.sh` |
 | `JWT_SECRET` | backend (required) | Session signing key, at least 32 bytes |
 | `PORT` | backend | Listen port, default 8080 |
-| `APP_ENV` | backend | `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
+| `COOKIE_SECURE` | backend | `true` or `false`: the `Secure` flag of the cookies. With it the session cookie is `__Host-session`, so no sibling subdomain can set or shadow it; without it `session` (#294). Unset, `APP_ENV` decides. The chart sets `true` for every release (`cookieSecure`, dev included) |
+| `APP_ENV` | backend | When `COOKIE_SECURE` is unset: `development` drops the cookie's `Secure` flag for plain-HTTP localhost; anything else keeps it |
 | `TRUSTED_PROXIES` | backend | Comma-separated CIDRs of the reverse proxies in front. Only they may name the client in `X-Forwarded-For`, which the login and register limits use. Each IPv4 entry must be /8 or narrower and each IPv6 entry /16 or narrower, apart from the private `fc00::/7` and `fd00::/8`; wider entries are refused at startup. IPv4-mapped entries such as `::ffff:10.42.0.0/112` are read as `10.42.0.0/16` and must be /96 or narrower. Empty by default: the header is ignored |
 | `STATIC_DIR` | backend | Folder of the built frontend to serve (the image sets it) |
 | `MAX_DOCUMENTS_PER_USER`, `MAX_VERSIONS_PER_DOCUMENT`, `MAX_STORAGE_MB_PER_USER`, `MAX_MEMBERSHIPS_PER_USER` | backend | Storage and membership limits; default 100, 50, 200 and 1000 |
 | `DB_MAX_CONNS`, `DB_MIN_CONNS`, `DB_MAX_CONN_LIFETIME`, `DB_MAX_CONN_IDLE_TIME` | backend | Database pool of each pod; default 10, 1, `30m` (with a tenth of it as jitter) and `5m`. Durations use Go syntax (`90s`, `1h`). An invalid value, a maximum below 1 or a minimum above the maximum stops the start. A variable that is set wins over the matching `pool_max_conns`, `pool_min_conns`, `pool_max_conn_lifetime` or `pool_max_conn_idle_time` parameter of `DATABASE_URL`; without the variable the URL parameter is kept, and without both the default applies. Helm: `db.*` in `values.yaml` |
-| `RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_PER_USER_IP`, `LOGIN_LIMIT_PER_IP`, `LOGIN_LIMIT_PER_USER`, `REGISTER_LIMIT_PER_IP` | backend | Login and register limits per fixed window; default `15m`, 5 per (address, username), 30 per address, 10 per username (a known-device cookie skips this one) and 10 registrations per address. The counters are in the `rate_limits` table, so they hold for every pod together; if the database cannot be reached, login and register answer 503 without checking a password. Whole numbers from 1 to 1000000, a window from `1s` to `24h`; an invalid value stops the start. Helm: `rateLimits.*` in `values.yaml`; `values-loadtest.yaml` raises them for a load test and is refused for `collab-prod` |
+| `RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_PER_USER_IP`, `LOGIN_LIMIT_PER_IP`, `LOGIN_LIMIT_PER_USER`, `REGISTER_LIMIT_PER_IP` | backend | Login and register limits per fixed window; default `15m`, 5 per (address, username), 30 per address, 10 per username (a known-device cookie skips this one) and 10 registrations per address. The counters are in the `rate_limits` table, so they hold for every pod together; if the database cannot be reached, login and register answer 503 without checking a password. Whole numbers from 1 to 1000000, a window from `1s` to `24h`; an invalid value stops the start. Helm: `rateLimits.*` in `values.yaml`; `values-loadtest.yaml` raises them for a load test; in `collab-prod` the chart refuses any limit looser than production's, however set (#224) |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | backend | AI actions in the editor (summarize, improve; #264) through the Gemini API. Unset key: the actions are off and `POST /api/documents/{id}/ai` answers 503. `GEMINI_MODEL` defaults to `gemini-2.5-flash`. A secret: in production it goes in the runtime Secret (read through `envFrom`), locally in the git-ignored `.env`; never commit it |
 | `API_PROXY_TARGET` | Vite dev and preview | Where `/api` (HTTP and WebSocket) and `/healthz` go; default `http://localhost:8080`, and `make dev` sets it from `PORT` |
 | `PGTEST_PORT` | scripts, Makefile | Port of the local test cluster (default 54330) |
@@ -82,6 +91,7 @@ In production the app's pool can go through an in-cluster PgBouncer (`deploy/hel
 
 - Through `DATABASE_URL` (the pool), keep every piece of state inside one transaction: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` (the schema lock and the trash-purge lock are both transaction-scoped), `SET LOCAL`, `NOTIFY` (delivered at commit).
 - Anything that needs one session for longer uses `DATABASE_LISTEN_URL`, straight to RDS: the `LISTEN` connection of cross-pod sync (#184, one per pod), a session-level `pg_advisory_lock`, a plain `SET`, a temporary table, a `search_path` given at connect. Count one such connection per pod against RDS `max_connections`.
+- CI enforces the first point: the Semgrep rule `go-session-state-through-pool` (`.github/quality/semgrep-rules/`, #231) fails a pull request that adds a plain `SET`, `set_config(..., false)`, `pg_advisory_lock` / `pg_try_advisory_lock`, `LISTEN`, `PREPARE` or a temporary table to backend code. A line that really runs on a `DATABASE_LISTEN_URL` connection says so with `// nosemgrep: go-session-state-through-pool`.
 - pgx uses unnamed statements on the pooled URL (`default_query_exec_mode=cache_describe`): PgBouncer 1.26.1 drops a client that sends again a named statement whose first Parse failed, which pgx's statement cache does.
 
 ## Architecture

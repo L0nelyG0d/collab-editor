@@ -46,3 +46,11 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 55 | Deterministic evals for AI features | Implemented AI feature and approved eval criteria | feature, ai-agent, needs-decision, blocked, ci-cd |
 | 70 | Production outage and SLO alerts to Telegram | 11 | feature, infra, observability |
 | 71 | AI On-Call Responder: read-only diagnosis attached to each alert | 70 | feature, observability, ai-agent, infra |
+| 262 | Skills inventory: 10+ GitHub skills and 3 custom skills (course §2.2) | - | documentation, feature, ci-cd, ai-agent, skills |
+| 264 | External API 1/3: Gemini AI actions with timeout, retries and circuit breaker (course §2.5) | - | feature, backend |
+| 268 | Specs and ADRs: docs/specs and docs/adr | - | documentation, spec |
+| 289 | Subdomains api., dev. and obs.collabeditor.com on HTTPS, explicit prod Ingress hosts (also the route side of #250) | 11 | feature, infra, security |
+| 295 | Run schema migrations as a forward-only pre-deploy Job (#11 criterion 8) | 11, 178 | feature, infra, ci-cd, devops |
+| 296 | Production environment: restrict to main and prevent self-review (prod OIDC role reachable from any branch) | 11 | bug, devops, ci-cd, security |
+| 297 | Prod Terraform drift: #141 RDS log export and on-call Lambda/IAM changes merged but not applied | 11, 141, 118 | bug, infra, observability |
+| 315 | deploy-eks.sh: a failed apply of the runtime Secret prints its values into the public Actions log | 299 | bug, infra, ci-cd, security |

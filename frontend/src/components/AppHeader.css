@@ -34,6 +34,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  /* Page controls never squeeze the username or Log out (#301). */
+  flex-shrink: 0;
 }
 
 .app-header__user {

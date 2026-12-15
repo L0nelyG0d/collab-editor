@@ -9,7 +9,9 @@
 #   3. scripts/dev.sh hands a non-default PORT to the frontend as API_PROXY_TARGET
 #   4. scripts/compose-env.sh creates a private .env once and keeps it
 #   5. docker-compose.yml is valid and refuses to start without the secrets
-#   6. deploy-eks.sh refuses the load-test values for collab-prod (#183)
+#   6. deploy-eks.sh refuses the load-test values for collab-prod (#183,
+#      #224) and prints no migrate Job logs in CI (#299), see
+#      scripts/test-deploy-eks.sh
 # It uses its own port (TEST_SCRIPTS_PGPORT, default 54339) and stops its
 # cluster at the end; the developer cluster on 54330 is not touched.
 set -euo pipefail
@@ -84,28 +86,8 @@ else
 	echo "ok 5 # SKIP docker compose not installed"
 fi
 
-# 6. deploy-eks.sh refuses the load-test overlay for collab-prod before it
-# calls any cloud tool; the tools are stubs that record their calls.
-stubs="$base/stubs"
-mkdir -p "$stubs"
-for c in aws terraform kubectl helm jq; do
-	printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$c" "$base" >"$stubs/$c"
-	chmod +x "$stubs/$c"
-done
-chart="deploy/helm/collab-editor"
-for args in "$chart/values-loadtest.yaml" "$chart/values-prod.yaml $chart/values-loadtest.yaml"; do
-	rm -f "$base/calls"
-	# shellcheck disable=SC2086 # args holds several values files
-	if (cd "$ROOT" && PATH="$stubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r RUNTIME_SECRET_ID=s \
-		scripts/deploy-eks.sh 0000000 collab-prod $args) >"$base/deploy.log" 2>&1; then
-		fail "deploy-eks.sh deployed $args to collab-prod"
-	fi
-	grep -q "must not be deployed to collab-prod" "$base/deploy.log" || fail "deploy-eks.sh refused $args without saying why: $(cat "$base/deploy.log")"
-	[ ! -e "$base/calls" ] || fail "deploy-eks.sh called $(head -1 "$base/calls") before refusing"
-done
-rm -f "$base/calls"
-(cd "$ROOT" && PATH="$stubs:$PATH" CLUSTER_NAME=c ECR_REPOSITORY_URL=r \
-	scripts/deploy-eks.sh 0000000 collab-dev "$chart/values-dev.yaml" "$chart/values-loadtest.yaml") >"$base/deploy.log" 2>&1 \
-	|| fail "deploy-eks.sh refused the load-test overlay for collab-dev: $(cat "$base/deploy.log")"
-grep -q -- "-f $chart/values-dev.yaml -f $chart/values-loadtest.yaml" "$base/calls" || fail "deploy-eks.sh did not layer both values files: $(cat "$base/calls")"
-echo "ok 6 - deploy-eks.sh keeps the load-test limits out of collab-prod"
+# 6. deploy-eks.sh with stub cloud tools: the load-test limits stay out of
+# collab-prod, no migrate Job logs in CI (scripts/test-deploy-eks.sh, which
+# the CI job "chart" runs on its own).
+"$ROOT/scripts/test-deploy-eks.sh" >"$base/deploy-eks.log" 2>&1 || fail "scripts/test-deploy-eks.sh: $(cat "$base/deploy-eks.log")"
+echo "ok 6 - deploy-eks.sh keeps the load-test limits out of collab-prod (scripts/test-deploy-eks.sh)"

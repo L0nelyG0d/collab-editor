@@ -80,7 +80,7 @@ func schemaHash(sql string) string {
 func schemaFileVersion(sql string) (int, error) {
 	m := schemaVersionLine.FindStringSubmatch(sql)
 	if m == nil {
-		return 0, errors.New("apply schema: schema.sql has no \"-- schema-version: N\" line")
+		return 0, errNoSchemaVersion
 	}
 	return strconv.Atoi(m[1])
 }
@@ -290,7 +290,10 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 // by aborting anyone. So the apply outwaits a transaction of up to 2 s on its
 // busiest table, and once its deadlock_timeout has passed it cancels an
 // autovacuum that blocks it, as any lock waiter does (not one that prevents
-// wraparound).
+// wraparound). That holds only while deadlock_timeout is under
+// schemaLockTimeout (the default is 1 s): with 2 s or more the wait ends
+// before the deadlock check runs, later tables wait less than half of it,
+// and an autovacuum on any table then blocks every attempt (#248).
 //
 // Every later table waits only until budget (schemaLockBudget) has passed
 // since the first was asked for, and with NOWAIT after that. This keeps a
@@ -317,14 +320,26 @@ func applySchemaOnce(ctx context.Context, db *pgxpool.Pool, sql string, force bo
 //     of deadlock_timeout) when the attempt began, so T must keep a lock R
 //     waits for that long without waiting for the apply: a T that only waited
 //     for an earlier attempt goes on at its rollback, and the next attempt
-//     comes at least half of deadlock_timeout later (schemaQuickRetry). The
+//     comes after schemaQuickRetry when a later table failed (at least half
+//     of deadlock_timeout while that is 8 s or less, else at least 4 s) or
+//     after schemaRetryBackoff (1 s at first) when the first table failed
+//     (#248). The
 //     app's request paths do not keep a lock that long (lockUsage reads
 //     user_usage right after it locks the users row); a stalled client or a
 //     new path that locks a row and then works for long can.
 //   - The last resort (plan.lastResort, the last schemaLastResort of the
 //     context): the budget is then schemaLockTimeout, as before #220, so
 //     a request in a cycle with the apply can be the victim. Traffic that
-//     always holds tables in both orders leaves no other way through.
+//     always holds tables in both orders leaves no other way through. The
+//     victim is the waiter whose check runs first, so the apply wins only
+//     against requests that began to wait clearly before it asked for the
+//     table. A request that closes the cycle after that (it held the table
+//     and asked for one the apply holds only then), or a few milliseconds
+//     before it, makes the apply the victim or not as the scheduler
+//     decides; the attempt rolls back and is retried (#285). That is likely
+//     when the apply gets its first table within milliseconds while short
+//     requests keep starting: such traffic lets some last-resort attempts
+//     through, not every one.
 func lockSchemaTables(ctx context.Context, tx pgx.Tx, plan schemaLockPlan) error {
 	rows, err := tx.Query(ctx, `SELECT quote_ident(relname) FROM pg_class
 		WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND relkind IN ('r', 'p')
@@ -413,8 +428,10 @@ func schemaLockBudget(ctx context.Context, tx pgx.Tx) (budget, deadlock time.Dur
 }
 
 // schemaQuickRetry is the pause before the next attempt after one failed on
-// a table other than its first (#240): a random time from half of
-// deadlock_timeout to all of it, the half kept between 50 ms and 4 s. Every
+// a table other than its first (#240): a random time from h to 2h, where h
+// is half of deadlock_timeout kept between 50 ms and 4 s. For a
+// deadlock_timeout from 100 ms to 8 s that is half of it to all of it; above
+// 8 s it is 4 to 8 s, less than half (#248). Every
 // request that waited for the failed attempt goes on at its rollback; the
 // pause lets those requests finish before the next attempt locks tables
 // again (see lockSchemaTables, #241), and the randomness keeps attempts from

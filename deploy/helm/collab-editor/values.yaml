@@ -13,10 +13,17 @@ image:
 # exists.
 replicaCount: 1
 
-# "production" sets the Secure attribute on the session cookie; a browser
-# drops a Secure cookie on plain HTTP, so an HTTP-only endpoint needs
-# "development" until TLS is in front.
+# APP_ENV. It no longer decides the cookies' Secure attribute in a release:
+# cookieSecure (COOKIE_SECURE) does, whatever appEnv says (#294).
 appEnv: production
+
+# COOKIE_SECURE: the session cookie is Secure and named __Host-session, so a
+# sibling subdomain cannot set or shadow it (#294). Every release is served
+# over HTTPS through the shared ALB, dev included (#289), so the chart refuses
+# false for a release with an Ingress and in collab-prod. false is only for a
+# plain-HTTP endpoint without TLS in front (a browser drops a Secure cookie
+# there).
+cookieSecure: true
 
 # Proxies allowed to name the client in X-Forwarded-For (login and register
 # limits). The ALB and Traefik both have addresses in the VPC
@@ -28,11 +35,14 @@ trustedProxies: "10.42.0.0/16"
 # values or in git.
 runtimeSecretName: collab-editor-runtime
 
+# The CPU limit (#319) only caps bursts: a t3.small has 2 vCPU, and 1500m
+# leaves room for Traefik and the system pods. Go reads it for GOMAXPROCS.
 resources:
   requests:
     cpu: 100m
     memory: 128Mi
   limits:
+    cpu: 1500m
     memory: 256Mi
 
 # Storage limits (temporary values, #33). RDS starts at 20 GB.
@@ -44,9 +54,10 @@ limits:
 # Login and register limits (#183): RATE_LIMIT_WINDOW,
 # LOGIN_LIMIT_PER_USER_IP, LOGIN_LIMIT_PER_IP, LOGIN_LIMIT_PER_USER,
 # REGISTER_LIMIT_PER_IP. Counted in the database, so they hold for the whole
-# cluster whatever the replica count. These are the production values; raise
-# them only for a load test with values-loadtest.yaml, which deploy-eks.sh
-# and this chart refuse for collab-prod.
+# cluster whatever the replica count. These are the production values, and in
+# collab-prod the chart refuses any count above them or a window shorter than
+# 15m, however set (ceiling in templates/_helpers.tpl, #224). Raise them only
+# for a load test outside collab-prod with values-loadtest.yaml.
 rateLimits:
   window: 15m
   loginPerUserIP: 5
@@ -64,11 +75,32 @@ loadTest: false
 # only in the Secret.
 pgbouncer:
   enabled: false
+  # DB_MAX_CONN_LIFETIME on the PgBouncer route, in place of
+  # db.maxConnLifetime: a stopping PgBouncer pod keeps serving the app's
+  # connections until they close, for at most drainSeconds (45) of
+  # deploy/helm/pgbouncer/values.yaml, so each connection must close sooner
+  # (with its tenth of jitter) and the pool dials the other replica (#234).
+  # Reconnecting to PgBouncer is cheap; RDS sees no new connections.
+  maxConnLifetime: 30s
+
+# Pre-install/pre-upgrade hook Job that runs `server migrate` on the direct
+# RDS URL before any pod is replaced (#295). Switch off only for a local
+# `helm template` or an emergency deploy; pods still check the schema at start.
+migrate:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 1000m
+      memory: 128Mi
 
 # Database pool of each pod (#177): DB_MAX_CONNS, DB_MIN_CONNS,
 # DB_MAX_CONN_LIFETIME, DB_MAX_CONN_IDLE_TIME. Size maxConns so that
 # replicas x maxConns stays below RDS max_connections (or the PgBouncer pool).
-# These win over pool_* parameters in DATABASE_URL.
+# These win over pool_* parameters in DATABASE_URL. On the PgBouncer route
+# pgbouncer.maxConnLifetime replaces maxConnLifetime.
 db:
   maxConns: 10
   minConns: 1
@@ -78,13 +110,37 @@ db:
 ingress:
   enabled: true
   className: traefik
-  # Empty host matches any Host (the temporary ALB DNS name). Set the .kz
-  # name once DNS and TLS exist.
-  host: ""
+  # Hosts this release serves (Host + PathPrefix /). Required: a rule without
+  # a host would catch every Host on the shared ALB (#250). Outside collab-prod
+  # the chart refuses production's hosts (collab.productionHosts in
+  # templates/_helpers.tpl), the ALB DNS name (*.elb.amazonaws.com) and
+  # wildcards. All hosts share the ALB's wildcard certificate (#289).
+  hosts: []
+  # Adds a host-less rule for the exact path /healthz, which the ALB health
+  # check calls with the node's IP as Host. collab-prod only.
+  healthCheckRoute: false
   # Per-client-IP rate limit at the edge (Traefik middleware).
   rateLimit:
     average: 50
     burst: 100
+  # Strict-Transport-Security from the edge (#277). Every hostname
+  # (collabeditor.com, api., dev., obs.) is HTTPS only: the ALB redirects
+  # HTTP and its certificate covers *.collabeditor.com (#289), so
+  # includeSubDomains is on. A new subdomain must serve HTTPS from the start.
+  # preload stays off: the preload list is hard to leave.
+  hsts:
+    enabled: true
+    maxAge: 31536000
+    includeSubDomains: true
+    preload: false
+
+# obs.<domain> (#289): a 302 to the observability dashboard, whose own login
+# protects it (today the CloudWatch RED dashboard: AWS console login). Not
+# rendered while redirectURL is empty; set in values-prod.yaml only, and the
+# host is refused outside collab-prod (#250). Needs ingress.enabled.
+obs:
+  host: obs.collabeditor.com
+  redirectURL: ""
 
 # Only meaningful with replicaCount > 1 (see above); a PDB that requires 1 of
 # 1 pod would block node drains forever.

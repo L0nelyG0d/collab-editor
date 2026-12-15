@@ -68,18 +68,23 @@ func poolSettingsFromEnv(getenv func(string) string) (poolSettings, error) {
 		}
 		*c.dst = &d
 	}
-	if s.MinConns != nil && *s.MinConns > s.maxConns() {
-		return s, fmt.Errorf("DB_MIN_CONNS (%d) must not exceed DB_MAX_CONNS (%d)", *s.MinConns, s.maxConns())
+	// Both variables set: refuse here, naming both. Otherwise the maximum
+	// in effect may come from DATABASE_URL, which poolConfig checks (#203).
+	if s.MinConns != nil && s.MaxConns != nil && *s.MinConns > *s.MaxConns {
+		return s, fmt.Errorf("DB_MIN_CONNS (%d) must not exceed DB_MAX_CONNS (%d)", *s.MinConns, *s.MaxConns)
 	}
 	return s, nil
 }
 
-// maxConns is DB_MAX_CONNS or its default.
-func (s poolSettings) maxConns() int32 {
-	if s.MaxConns != nil {
-		return *s.MaxConns
+// settingSource names where a pool setting in effect comes from.
+func settingSource(variable string, set bool, param string, inURL map[string]string) string {
+	if set {
+		return variable
 	}
-	return defaultDBMaxConns
+	if _, ok := inURL[param]; ok {
+		return param + " in DATABASE_URL"
+	}
+	return "the default"
 }
 
 // poolConfig builds the pool configuration for databaseURL with s applied.
@@ -120,7 +125,9 @@ func poolConfig(databaseURL string, s poolSettings) (*pgxpool.Config, error) {
 		pc.MaxConnLifetimeJitter = pc.MaxConnLifetime / 10
 	}
 	if pc.MinConns > pc.MaxConns {
-		return nil, fmt.Errorf("DB_MIN_CONNS or pool_min_conns (%d) must not exceed DB_MAX_CONNS or pool_max_conns (%d)", pc.MinConns, pc.MaxConns)
+		return nil, fmt.Errorf("pool minimum %d (%s) must not exceed the maximum %d (%s); set DB_MIN_CONNS or DB_MAX_CONNS",
+			pc.MinConns, settingSource("DB_MIN_CONNS", s.MinConns != nil, "pool_min_conns", inURL),
+			pc.MaxConns, settingSource("DB_MAX_CONNS", s.MaxConns != nil, "pool_max_conns", inURL))
 	}
 	return pc, nil
 }

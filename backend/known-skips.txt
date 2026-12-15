@@ -1,6 +1,8 @@
 # Tests that need TEST_DATABASE_URL and skip without it (one top-level test
 # name per line). A database test missing from this list fails when the
 # variable is unset. `make test` always provides the database.
+# TestPgBouncerStopFailsNoQuery needs PGBOUNCER_TEST_STOP_URL instead
+# (scripts/pgbouncer-test.sh stop, #234).
 TestHealthzOK
 TestSchemaIsIdempotent
 TestRegister
@@ -61,6 +63,8 @@ TestListMembers
 TestListMembersVisibleToMembers
 TestSetMember
 TestRemoveMember
+TestInvalidTextIsRefused
+TestFailedParseRetriedOnTheSameConnection
 TestRoleChangeClosesThatUsersSockets
 TestJoinRechecksRole
 TestCompactionFlow
@@ -141,6 +145,13 @@ TestLoginLimitSharedAcrossServers
 TestPurgeRunsOncePerClusterHour
 TestPurgeSkipsLockedRateLimitRows
 TestRegisterLimitSharedAcrossServers
+TestLimiterUsesDatabaseClockAcrossPods
+TestLimiterUsesDatabaseClockForPurge
+TestRegisterLimiterBoundsRowsAcrossPods
+TestRefusedLoginDoesNotWriteUnneededKeys
+TestFailedParseRetriedOnTheSameConnection
+TestExpiredRowsDoNotHoldBucketCapacity
+TestPgBouncerStopFailsNoQuery
 TestAIActionDisabledWithoutKey
 TestAIAction
 TestAIActionErrors
