@@ -363,8 +363,9 @@ address, so:
   the ingress limit of #187. It does not need raised app limits:
   production keeps today's values (#176 section 3), and
   `scripts/deploy-eks.sh` and the chart refuse the load-test overlay
-  `deploy/helm/collab-editor/values-loadtest.yaml` for `collab-prod`; it
-  raises the limits (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`,
+  `deploy/helm/collab-editor/values-loadtest.yaml` for `collab-prod`, and
+  the chart refuses any login or register limit above production's there
+  however it is set (#224); the overlay raises the limits (`RATE_LIMIT_WINDOW`, `LOGIN_LIMIT_*`,
   `REGISTER_LIMIT_PER_IP`, #183) on `collab-dev` only.
 
 ## Load generators
