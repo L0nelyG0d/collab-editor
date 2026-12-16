@@ -81,6 +81,8 @@ type config struct {
 	// them off.
 	GeminiKey   string
 	GeminiModel string
+	// Tracing: the OTLP trace export, see tracing.go. Off by default.
+	Tracing tracingConfig
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -112,6 +114,9 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	if c.RateLimits, err = rateLimitsFromEnv(getenv); err != nil {
+		return c, err
+	}
+	if c.Tracing, err = tracingConfigFromEnv(getenv); err != nil {
 		return c, err
 	}
 	return c, nil

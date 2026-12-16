@@ -120,6 +120,9 @@ func TestConfigFromEnv(t *testing.T) {
 			if want.RateLimits == (rateLimits{}) {
 				want.RateLimits = defaultRateLimits // unset variables keep the defaults
 			}
+			if want.Tracing.SampleRatio == 0 {
+				want.Tracing = tracingConfig{SampleRatio: defaultTraceSampleRatio} // tracing off (#117)
+			}
 			if !tt.wantErr && !reflect.DeepEqual(got, want) {
 				t.Fatalf("config = %+v, want %+v", got, want)
 			}

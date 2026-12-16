@@ -173,3 +173,5 @@ TestAIActionDisabledWithoutKey
 TestAIAction
 TestAIActionErrors
 TestAIActionRateLimit
+TestTracingRequestHasDBChildSpans
+TestTracingWebSocketHandshakeOnly
