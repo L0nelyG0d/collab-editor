@@ -450,7 +450,21 @@ SELECT calls, round(mean_exec_time::numeric, 2) AS mean_ms, left(query, 80) FROM
 
 `/healthz` of prod and dev must be 200 again without any manual step (the pools reconnect). The next `terraform plan` (with `-var db_slow_query_log=false` after the fallback) shows no change.
 
-Revert: remove `parameter_group_name` from `aws_db_instance.main` (it goes back to `default.postgres16`), then steps 1-3 the same way (pending check, plan, apply, reboot).
+### Revert (owner step, #360)
+
+Removing `parameter_group_name` from `aws_db_instance.main` is **no revert**: in `hashicorp/aws` 6.75.0 that argument is optional and computed, so Terraform keeps the custom group in state, the plan shows no change and the reboot would restart the shared instance for nothing. The revert sets the default group explicitly with `db_custom_parameter_group = false` (`parameter_group_name = "default.postgres16"`) and keeps `aws_db_parameter_group.main` defined (unattached, free), so the apply never destroys a group the instance still uses. `rds_parameters.tftest.hcl` (run `revert_sets_the_default_parameter_group`) checks that plan offline.
+
+1. Pending check as in step 1 above: `PendingModifiedValues` must be `{}`, otherwise stop and post it on #190.
+2. Plan:
+
+   ```sh
+   cd infra/environments/prod
+   terraform plan -var db_custom_parameter_group=false -out rds-190-revert.plan
+   ```
+
+   Expected plan: `aws_db_instance.main` is updated in place, only `parameter_group_name` from the custom group (`collab-editor-prod-pg16-...`) to `default.postgres16`; nothing is created or destroyed. If `parameter_group_name` does not change, stop: the revert did not take. Add `-var db_slow_query_log=false` too if the fallback was used, so the custom group is not changed in the same apply.
+3. Apply, check, reboot as in step 3 above (`terraform apply rds-190-revert.plan`). `DBParameterGroups` must show `default.postgres16`, `pending-reboot` before the reboot and `in-sync` after it; `/healthz` of prod and dev is 200 again.
+4. Keep it reverted: until a PR on #190 sets the default of `db_custom_parameter_group` to `false` on `main`, pass `-var db_custom_parameter_group=false` to every plan, or the next apply attaches the custom group again. Only after step 3 shows `default.postgres16` `in-sync` may a later change delete `aws_db_parameter_group.main` (with the variable, and `parameter_group_name = "default.postgres16"` as a literal); its plan is 1 to destroy and nothing else. Never delete the group in the same apply as the switch.
 
 ## Troubleshooting
 

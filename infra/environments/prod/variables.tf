@@ -109,6 +109,18 @@ variable "db_slow_query_log" {
   default = true
 }
 
+# false is the revert of #190 (#360): the instance goes back to the RDS default
+# group, default.postgres16, set explicitly. parameter_group_name is
+# optional+computed in hashicorp/aws 6.75.0, so removing the argument would
+# keep the custom group in state and plan no change. The custom group stays
+# defined (unattached, no cost) so that this apply never destroys a group the
+# instance still uses; a later change removes aws_db_parameter_group.main once
+# the instance shows default.postgres16 (_docs/deploy.md "Database parameters").
+variable "db_custom_parameter_group" {
+  type    = bool
+  default = true
+}
+
 # GitHub OIDC subject prefix. The repo uses immutable subjects
 # (owner@owner_id/repo@repo_id), so a renamed or re-created repository with
 # the same name cannot assume the deploy role. Read it with:

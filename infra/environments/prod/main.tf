@@ -324,7 +324,10 @@ resource "aws_db_instance" "main" {
   # window). So apply_immediately stays false: true would also apply every
   # other pending modification of the instance prod and dev share (#350,
   # _docs/deploy.md "Database parameters").
-  parameter_group_name = aws_db_parameter_group.main.name
+  # Revert (#360): db_custom_parameter_group = false sets the RDS default group
+  # explicitly. Removing this argument is no revert: it is optional+computed,
+  # so the custom group would stay attached and the plan would show no change.
+  parameter_group_name = var.db_custom_parameter_group ? aws_db_parameter_group.main.name : "default.postgres16"
 
   enabled_cloudwatch_logs_exports = ["postgresql"]
 
