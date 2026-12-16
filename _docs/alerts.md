@@ -183,7 +183,7 @@ Next steps:
 
 ## Grafana Cloud: pod metrics, pod logs, USE dashboard (#116, #118)
 
-**Decision (user, 2026-12-12, "Switch to Grafana"):** Grafana Cloud Free instead of CloudWatch Container Insights (about $52 a month at US East rates against $0). One Grafana Alloy pod ships both pod metrics (#116) and pod logs (#118), so logs are shipped once. Tracing (#117) is not part of this. The on-call responder's bounded log query (#118) follows separately.
+**Decision (user, 2026-12-12, "Switch to Grafana"):** Grafana Cloud Free instead of CloudWatch Container Insights (about $52 a month at US East rates against $0). One Grafana Alloy pod ships both pod metrics (#116) and pod logs (#118), so logs are shipped once. Tracing (#117) does not go through Alloy: the app and Traefik send OTLP straight to Tempo (section "Traces" below). The on-call responder's bounded log query (#118) follows separately.
 
 **What is in the repo**
 - `deploy/k8s/alloy-values.yaml`: chart `grafana/alloy` 1.16.1 (latest on Artifact Hub, read 2026-12-12) as **one Deployment pod** in namespace `monitoring`, no DaemonSet, no kube-state-metrics, no node-exporter, no config reloader. Installed with Helm like Traefik (no Helm or Kubernetes provider in Terraform: the prod root creates the cluster, and a provider configured from a cluster made in the same apply is fragile).
@@ -276,3 +276,50 @@ The responder reads the prod pods' structured JSON logs (#120) that Alloy ships 
    `oncall_loki_url = "https://logs-prod-….grafana.net"` and `oncall_loki_user = "123456"`.
 4. `terraform -chdir=infra/environments/prod plan`: only the Lambda (3 new environment variables) and the role policy (statement `ReadLokiToken`) change in place. Apply after approval.
 5. Test: send the test alert (Owner steps, step 5). The 🩺 reply shows an `App error logs (15 min)` line, or `Logs unavailable: …` with the reason (`Loki HTTP 401`: wrong user or token; `token unavailable (ParameterNotFound)`: step 2 not done; `not configured`: step 3 not applied).
+
+## Traces (#117)
+
+**Decision (owner, 2026-12-16):** the request to close every open issue, with Grafana Cloud Free chosen earlier for metrics and logs (#116, #118), is the approval of the Go OpenTelemetry packages and of the trace backend: OTLP/HTTP from the app and from Traefik straight to Grafana Cloud Tempo, with no collector pod (`_docs/questions.md` Q12). Tracing is **off** until the owner steps below are done.
+
+**What a trace holds**
+- Traefik (when its flag is on): one span per proxied request; it sends a W3C `traceparent` to the app.
+- The app (`backend/tracing.go`): a server span per request named after the route (`GET /api/documents/{id}`), with `http.request.method`, `http.route` and `http.response.status_code`, a child of the incoming `traceparent`. `/healthz` gets none (probes every 10-15 s would fill the quota). The sync WebSocket gets one span for the handshake (auth, document check, upgrade), ended at the `101`; the session and its messages get none.
+- PostgreSQL: one client span per query made inside a sampled request, named after the operation (`SELECT`, `INSERT`, `WITH`, ...), with `db.system.name`, `db.operation.name` and the statement text (`$n` placeholders, string literals replaced by `'?'`, at most 1 KiB). Arguments, error messages (only the SQLSTATE is kept), credentials, cookies and document content are never recorded. Queries outside a request (the hourly purge, sync writes on the room goroutine, the schema check at start) get no span.
+- Logs: every request's JSON log lines carry the span's `trace_id` and `span_id`, so a log line in Loki leads to its trace in Tempo (and the on-call packet's trace IDs, #118, open in Tempo when the trace was sampled). With tracing off the lines keep `trace_id` (from `traceparent` or generated) and have no `span_id`.
+
+**Sampling and bounds**
+- `TRACE_SAMPLE_RATIO` (Helm `tracing.sampleRatio`, default `0.05`): the share of traces kept, decided by trace ID. A `traceparent` from a client is continued (same trace ID), but its sampled flag cannot force sampling. Traefik's `sampleRate` decides by the same trace ID, so the same ratio on both keeps the same traces whole.
+- The batch processor holds at most 2048 spans and sends up to 512 per request every 5 s, gzip, 10 s timeout, retries for at most 30 s; when the queue is full new spans are dropped. Export failures are logged as one `trace export failed` line per minute with only a reason (`HTTP 401`, `timeout`, `connection failed`), never the endpoint, header or the collector's answer.
+
+**Measured overhead** (2026-12-16, this branch on the build machine; `go test -run '^$' -bench 'BenchmarkRequestTracing|BenchmarkTraceQueue' -benchmem` in `backend/`, and the server binary run against local PostgreSQL with 3000 requests from 20 parallel clients):
+
+| | main | tracing off | ratio 0.05 | ratio 1 | ratio 1, collector unreachable |
+|---|---|---|---|---|---|
+| Binary (stripped, as in the image) | 11.9 MB | 19.4 MB | | | |
+| RSS idle | 11.8 MiB | 17.2 MiB | 16.9 MiB | 17.1 MiB | 17.1 MiB |
+| RSS after the load (peak) | 17.3 MiB | 23.4 MiB | 22.8 MiB | 27.0 MiB | 26.8 MiB |
+| Request path (benchmark, per request) | | 1.6 KB, 27 allocs | 2.8 KB, 50 allocs | 4.0 KB, 54 allocs | |
+
+- Most of the fixed cost is the OTLP exporter's code (its protobuf package brings in gRPC), paid even with tracing off: about +7.5 MB of image and +5.5 MiB RSS. A full span queue holds about 1.4 MiB (`BenchmarkTraceQueueMemory`). Both fit the app's 128Mi request / 256Mi limit and `GOMEMLIMIT=200MiB` without a change; the pod count does not change (no collector).
+- CPU: a few microseconds per request at ratio 0.05 (benchmark 5.6-8.5 µs off, 8.0-11.7 µs at 0.05, 7.9-13.1 µs at 1, on a shared machine with noisy timings); about 40 % more process CPU at ratio 1 on the trivial 401 route of the load run, no visible change at 0.05.
+
+**Volume and cost.** One sampled `GET /api/documents` trace (server span plus its database spans) measured 1.6 KB of OTLP protobuf, about 110 bytes gzip on the wire; count about 2 KB with Traefik's span. At ratio 0.05 that is about 100 MB per million requests, against the 50 GB of traces a month of Grafana Cloud Free (the issue's [Grafana Free limits](https://grafana.com/get/); check the stack's usage page after a day). AWS egress is about 5.5 MB per million requests at ratio 0.05, well inside the 100 GB a month of free data transfer out. A load test at ratio 1 is the one way to use the quota quickly: keep the ratio low during load tests.
+
+**Owner steps** — nothing is sent until these are done; each step can be undone by setting the flag back to `false`.
+1. **Endpoint and token.** Grafana Cloud portal → the stack → **OpenTelemetry** (OTLP) tile → *Configure*: note the OTLP endpoint (`https://otlp-gateway-prod-<zone>.grafana.net/otlp`) and the instance ID (a number). *Administration → Access policies* → create a policy for this stack with the scope **`traces:write` only**, name it `collab-editor-traces`, add a token and copy it once.
+2. **Kubernetes Secret** `otel-traces` (keys `endpoint` and `authorization`) in `collab-prod` and `traefik` (and `collab-dev` if dev should trace too). The token is read without echo, so it is not in the shell history, a file or the process list:
+   ```sh
+   read -rs GC_TRACES_TOKEN   # paste the token, Enter
+   GC_TRACES_AUTH="Basic $(printf '%s:%s' '<instance ID>' "$GC_TRACES_TOKEN" | base64 | tr -d '\n')"
+   for ns in collab-prod traefik; do
+     kubectl -n "$ns" create secret generic otel-traces \
+       --from-literal=endpoint='https://otlp-gateway-prod-<zone>.grafana.net/otlp' \
+       --from-file=authorization=<(printf %s "$GC_TRACES_AUTH")
+   done
+   unset GC_TRACES_TOKEN GC_TRACES_AUTH
+   ```
+   The token stays out of Secrets Manager and the runtime Secret on purpose: the Deploy workflow never reads it. To rotate, delete and create the Secret again, then `kubectl -n collab-prod rollout restart deploy/collab-editor` (and the same for `traefik`).
+3. **App flag** (a pull request): in `deploy/helm/collab-editor/values-prod.yaml` add `tracing: {enabled: true}` (keep `sampleRatio` at `"0.05"`, or set `"1"` for the first check and back afterwards). The Deploy workflow rolls it out; without the Secret the new pod does not start and helm rolls back.
+4. **Traefik flag** (the same or another pull request): in `deploy/k8s/traefik-values.yaml` set `tracing.otlp.enabled: true` and add `sampleRate: 0.05` under `tracing` (the same ratio as the app). `scripts/deploy-eks.sh` upgrades Traefik with that file on the next deploy (not during an app rollout, see "Pod capacity" above).
+5. **Check.** `kubectl -n collab-prod logs deploy/collab-editor | grep '"tracing enabled"'` shows the ratio; no `trace export failed` lines (`HTTP 401`/`403`: wrong instance ID or token scope; `HTTP 404`: endpoint without `/otlp`). In Grafana, Explore → Loki: `{namespace="collab-prod", container="app"} | json | msg="http request" | span_id != ""`, take a `trace_id`, and open it in Explore → Tempo (with ratio `0.05` only 1 in 20 is there; TraceQL `{resource.service.name="collab-editor"}` lists the kept ones). The trace shows the Traefik span, the app's server span under it and the `SELECT`/`INSERT` spans under that, all with one trace ID.
+6. **Optional: link logs to traces.** Loki data source → *Derived fields* → name `TraceID`, regex `"trace_id":"(\w+)"`, internal link to the Tempo data source, query `${__value.raw}`.

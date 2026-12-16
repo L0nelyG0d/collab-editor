@@ -92,6 +92,29 @@ spec:
               value: "8080"
             - name: TRUSTED_PROXIES
               value: {{ .Values.trustedProxies | quote }}
+            {{- if .Values.tracing.enabled }}
+            {{- if not .Values.tracing.secretName }}{{ fail "tracing.enabled needs tracing.secretName" }}{{ end }}
+            # OpenTelemetry traces (#117): endpoint and token only from the
+            # Secret; the header is composed by the kubelet ($(VAR) below).
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tracing.secretName }}
+                  key: endpoint
+            - name: OTLP_AUTHORIZATION
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tracing.secretName }}
+                  key: authorization
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              value: "Authorization=$(OTLP_AUTHORIZATION)"
+            - name: TRACE_SAMPLE_RATIO
+              value: {{ .Values.tracing.sampleRatio | quote }}
+            - name: OTEL_SERVICE_NAME
+              value: collab-editor
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: {{ printf "deployment.environment.name=%s" .Release.Namespace | quote }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ .Values.runtimeSecretName }}

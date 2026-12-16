@@ -87,17 +87,19 @@ func spanAttr(s tracetest.SpanStub, key string) (attribute.Value, bool) {
 	return attribute.Value{}, false
 }
 
-func TestTracingConfigFromEnv(t *testing.T) {
-	t.Parallel()
-	env := func(kv ...string) func(string) string {
-		m := map[string]string{}
-		for i := 0; i+1 < len(kv); i += 2 {
-			m[kv[i]] = kv[i+1]
-		}
-		return func(k string) string { return m[k] }
+// fakeEnv returns a getenv of the pairs kv.
+func fakeEnv(kv ...string) func(string) string {
+	m := map[string]string{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
 	}
-	const auth = "Basic SECRETMARK-dG9rZW4="
+	return func(k string) string { return m[k] }
+}
 
+func TestTracingConfigOff(t *testing.T) {
+	t.Parallel()
+	env := fakeEnv
+	const auth = "Basic SECRETMARK-dG9rZW4="
 	c, err := tracingConfigFromEnv(env())
 	if err != nil || c.Enabled {
 		t.Fatalf("no variables: %+v, %v; want tracing off", c, err)
@@ -111,8 +113,13 @@ func TestTracingConfigFromEnv(t *testing.T) {
 			t.Errorf("tracing on: %+v, %v", c, err)
 		}
 	}
+}
 
-	c, err = tracingConfigFromEnv(env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.example/otlp/",
+func TestTracingConfigOn(t *testing.T) {
+	t.Parallel()
+	env := fakeEnv
+	const auth = "Basic SECRETMARK-dG9rZW4="
+	c, err := tracingConfigFromEnv(env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.example/otlp/",
 		"OTEL_EXPORTER_OTLP_HEADERS", "Authorization="+strings.ReplaceAll(auth, " ", "%20")+", X-Scope=a"))
 	if err != nil || !c.Enabled {
 		t.Fatalf("endpoint set: %+v, %v; want tracing on", c, err)
@@ -132,7 +139,11 @@ func TestTracingConfigFromEnv(t *testing.T) {
 	if err != nil || c.Endpoint != "https://traces.example/custom" || c.SampleRatio != 1 {
 		t.Errorf("traces endpoint and ratio: %+v, %v", c, err)
 	}
+}
 
+func TestTracingConfigInvalid(t *testing.T) {
+	t.Parallel()
+	env := fakeEnv
 	for _, e := range []func(string) string{
 		env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.example", "TRACE_SAMPLE_RATIO", "1.5"),
 		env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.example", "TRACE_SAMPLE_RATIO", "-0.1"),
@@ -206,33 +217,39 @@ func TestTracingHonoursTraceparent(t *testing.T) {
 		t.Errorf("log IDs %v; want trace %s span %s", rec, inTrace, s.SpanContext.SpanID())
 	}
 	if v, _ := spanAttr(s, "http.response.status_code"); v.AsInt64() != http.StatusNotFound {
-		t.Errorf("status attribute %v, want 404", v.Emit())
+		t.Errorf("status attribute %v, want 404", v.String())
 	}
+}
 
-	// A malformed header starts a new trace; the log follows the span.
-	exp.Reset()
+// A malformed traceparent starts a new trace; the log follows the span.
+func TestTracingMalformedTraceparentStartsTrace(t *testing.T) {
+	t.Parallel()
+	env, logs, exp := tracedEnv(t, 1, false)
 	rawGet(t, env, "/nowhere/else", "traceparent", "00-garbage-SECRETMARK")
-	rec = logs.wait(t, "http request", unmatchedRoute, 2)[1]
-	spans = serverSpans(exp, "GET")
+	rec := logs.wait(t, "http request", unmatchedRoute, 1)[0]
+	spans := serverSpans(exp, "GET")
 	if len(spans) != 1 || spans[0].Parent.IsValid() {
 		t.Fatalf("malformed traceparent: spans %+v", spans)
 	}
 	if rec["trace_id"] != spans[0].SpanContext.TraceID().String() || rec["span_id"] != spans[0].SpanContext.SpanID().String() {
 		t.Errorf("log IDs %v differ from the span's", rec)
 	}
+	if strings.Contains(logs.String(), "SECRETMARK") {
+		t.Error("header value echoed into logs")
+	}
+}
 
-	// Ratio 0: a client's sampled flag exports nothing, the IDs still log.
-	env0, logs0, exp0 := tracedEnv(t, 0, false)
-	rawGet(t, env0, "/nowhere", "traceparent", "00-"+inTrace+"-"+inParent+"-01")
-	rec = logs0.wait(t, "http request", unmatchedRoute, 1)[0]
-	if n := len(exp0.GetSpans()); n != 0 {
+// Ratio 0: a client's sampled flag exports nothing; the IDs still log.
+func TestTracingSampledFlagCannotForceSampling(t *testing.T) {
+	t.Parallel()
+	env, logs, exp := tracedEnv(t, 0, false)
+	rawGet(t, env, "/nowhere", "traceparent", "00-"+inTrace+"-"+inParent+"-01")
+	rec := logs.wait(t, "http request", unmatchedRoute, 1)[0]
+	if n := len(exp.GetSpans()); n != 0 {
 		t.Errorf("ratio 0 exported %d spans for a sampled traceparent", n)
 	}
 	if rec["trace_id"] != inTrace || !spanHex.MatchString(rec["span_id"].(string)) {
 		t.Errorf("unsampled request IDs: %v", rec)
-	}
-	if strings.Contains(logs.String()+logs0.String(), "SECRETMARK") {
-		t.Error("header value echoed into logs")
 	}
 }
 
@@ -267,16 +284,28 @@ func TestTracingRequestHasDBChildSpans(t *testing.T) {
 	if v, _ := spanAttr(srv, "http.route"); v.AsString() != "/api/documents" {
 		t.Errorf("http.route = %q", v.AsString())
 	}
-	var db []tracetest.SpanStub
-	for _, s := range exp.GetSpans() {
-		if v, _ := spanAttr(s, "db.system.name"); v.AsString() == "postgresql" {
-			db = append(db, s)
+	checkDBChildren(t, exp.GetSpans(), srv)
+	checkNoSecretAttrs(t, exp.GetSpans(), name, password, "CONTENT-FIXTURE", c.cookie())
+
+	exp.Reset()
+	if _, err := env.srv.DB.Exec(context.Background(), "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(exp.GetSpans()); n != 0 {
+		t.Errorf("a query outside a request made %d spans", n)
+	}
+}
+
+// checkDBChildren checks that spans hold database spans and that each is a
+// client child of the server span srv with an operation name.
+func checkDBChildren(t *testing.T, spans []tracetest.SpanStub, srv tracetest.SpanStub) {
+	t.Helper()
+	n := 0
+	for _, s := range spans {
+		if v, _ := spanAttr(s, "db.system.name"); v.AsString() != "postgresql" {
+			continue
 		}
-	}
-	if len(db) == 0 {
-		t.Fatalf("no database spans: %+v", exp.GetSpans())
-	}
-	for _, s := range db {
+		n++
 		if s.SpanKind != trace.SpanKindClient || s.Parent.SpanID() != srv.SpanContext.SpanID() ||
 			s.SpanContext.TraceID() != srv.SpanContext.TraceID() {
 			t.Errorf("database span %q is not a client child of the server span: %+v", s.Name, s)
@@ -285,23 +314,22 @@ func TestTracingRequestHasDBChildSpans(t *testing.T) {
 			t.Errorf("database span %q has no operation", s.Name)
 		}
 	}
-	for _, s := range exp.GetSpans() {
+	if n == 0 {
+		t.Fatalf("no database spans: %+v", spans)
+	}
+}
+
+// checkNoSecretAttrs fails if an attribute of spans contains a secret.
+func checkNoSecretAttrs(t *testing.T, spans []tracetest.SpanStub, secrets ...string) {
+	t.Helper()
+	for _, s := range spans {
 		for _, kv := range s.Attributes {
-			v := kv.Value.Emit()
-			for _, secret := range []string{name, password, "CONTENT-FIXTURE", c.cookie()} {
-				if strings.Contains(v, secret) {
+			for _, secret := range secrets {
+				if strings.Contains(kv.Value.String(), secret) {
 					t.Errorf("span %q attribute %s holds %q", s.Name, kv.Key, secret)
 				}
 			}
 		}
-	}
-
-	exp.Reset()
-	if _, err := env.srv.DB.Exec(context.Background(), "SELECT 1"); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(exp.GetSpans()); n != 0 {
-		t.Errorf("a query outside a request made %d spans", n)
 	}
 }
 
@@ -328,7 +356,7 @@ func TestTracingWebSocketHandshakeOnly(t *testing.T) {
 		t.Fatalf("%d handshake spans while the socket is open, want 1 ended at the upgrade: %+v", len(spans), exp.GetSpans())
 	}
 	if v, _ := spanAttr(spans[0], "http.response.status_code"); v.AsInt64() != http.StatusSwitchingProtocols {
-		t.Errorf("handshake status %v, want 101", v.Emit())
+		t.Errorf("handshake status %v, want 101", v.String())
 	}
 	before := len(exp.GetSpans())
 	for i := uint32(1); i <= 3; i++ {
