@@ -1012,3 +1012,17 @@ func TestFanoutClientLatency(t *testing.T) {
 		t.Fatalf("p95 %v", p95)
 	}
 }
+
+// With SYNC_FANOUT off, main.go starts no fan-out and has nothing to wait
+// for at shutdown.
+func TestStartFanoutFromConfigOff(t *testing.T) {
+	t.Parallel()
+	h := newHub(nil)
+	wait := startFanoutFromConfig(fanoutSettings{}, nil, h, testSecret)
+	if h.fan != nil {
+		t.Fatal("fan-out started while off")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	wait(ctx)
+}

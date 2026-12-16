@@ -273,6 +273,23 @@ func startFanout(h *hub, f *pgFanout) <-chan struct{} {
 	return done
 }
 
+// startFanoutFromConfig starts the fan-out of s for h (nothing when it is
+// off) and returns a function that waits, at most until ctx ends, for it
+// to stop after the hub has shut down.
+func startFanoutFromConfig(s fanoutSettings, pool *pgxpool.Pool, h *hub, secret []byte) (wait func(ctx context.Context)) {
+	if !s.Enabled {
+		return func(context.Context) {}
+	}
+	done := startFanout(h, newPGFanout(pool, s.ListenURL, s.Flush, h, secret))
+	slog.Info("sync fanout", slog.String("mode", "postgres"), slog.Duration("flush", s.Flush))
+	return func(ctx context.Context) {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+}
+
 func (f *pgFanout) publishUpdate(docID string, seq int64, update []byte) {
 	f.stats.published.Add(1)
 	f.mu.Lock()
