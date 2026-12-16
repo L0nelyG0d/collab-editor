@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,11 +75,14 @@ const (
 	// further updates are sent as references (one per document).
 	fanoutPendingMax = 1 << 20
 	// fanoutInboxLen bounds the notifications received and not yet
-	// dispatched; past it they are dropped and every room catches up.
+	// dispatched, so their memory too: at most this many signed payloads of
+	// at most fanoutPayloadMax bytes, 8 MiB (#361); past it they are
+	// dropped and every room catches up.
 	fanoutInboxLen = 1024
 	// fanoutRoomQueueMax bounds the items queued for one room, and
-	// fanoutQueuedMax their bytes for all rooms of a pod; past either the
-	// room's queue is dropped and it catches up from the database (#354).
+	// fanoutQueuedMax the memory they hold for all rooms of a pod (their
+	// data and the queues' slots, #361); past either the room's queue is
+	// dropped and it catches up from the database (#354).
 	fanoutRoomQueueMax = 256
 	fanoutQueuedMax    = 8 << 20
 	// fanoutIdlePing: a listener that heard nothing this long checks its
@@ -219,7 +224,9 @@ type pgFanout struct {
 	// shorten them).
 	idlePing, checkEvery time.Duration
 
-	inbox chan []fanoutItem
+	// inbox: bodies of signed notifications, decoded by the dispatcher, so
+	// it holds at most fanoutInboxLen payloads (#361).
+	inbox chan string
 	stale atomic.Bool   // every room must catch up
 	poke  chan struct{} // wakes the dispatcher for stale; capacity 1
 
@@ -244,7 +251,7 @@ func newPGFanout(pool *pgxpool.Pool, listenURL string, flush time.Duration, sink
 	}
 	return &pgFanout{pool: pool, listenURL: listenURL, channel: fanoutChannel, origin: hex.EncodeToString(b), key: fanoutKey(secret),
 		flush: flush, sink: sink, log: slog.Default(), idlePing: fanoutIdlePing, checkEvery: fanoutCheckEvery, refs: map[string]int64{}, awareness: map[awarenessKey]string{},
-		inbox: make(chan []fanoutItem, fanoutInboxLen), poke: make(chan struct{}, 1)}
+		inbox: make(chan string, fanoutInboxLen), poke: make(chan struct{}, 1)}
 }
 
 // run publishes, listens, dispatches and checks until ctx ends; then it
@@ -631,7 +638,8 @@ func (f *pgFanout) listenOnce(ctx context.Context) (heard bool, err error) {
 	}
 }
 
-// receive decodes a signed payload of another pod into the inbox, or marks
+// receive puts the body of a signed payload of another pod into the inbox
+// (the dispatcher decodes it), or marks
 // every room stale when the inbox is full; anything else is counted and
 // ignored (#356): a notification is never authoritative, so one that is
 // dropped is healed by seq like a lost one. Listener goroutine only.
@@ -647,20 +655,15 @@ func (f *pgFanout) receive(payload string) {
 		f.stats.rejected.Add(1)
 		if now := time.Now(); now.Sub(f.rejectLogged) > time.Minute {
 			f.rejectLogged = now
-			f.log.Warn("sync fanout: ignored a notification that no pod of this deployment signed (another version, another JWT_SECRET, a replay or a forgery)",
+			f.log.Warn("sync fanout: ignored a notification that no pod of this deployment signed (another version, another JWT_SECRET, a clock more than a minute off, a replay or a forgery)",
 				slog.Int("bytes", len(payload)))
 		}
 		return
 	}
-	items := decodeFanout(body)
-	if len(items) == 0 {
-		return
-	}
-	f.stats.received.Add(uint64(len(items)))
 	select {
-	case f.inbox <- items:
+	case f.inbox <- body:
 	default:
-		f.stats.dropped.Add(uint64(len(items)))
+		f.stats.dropped.Add(uint64(strings.Count(body, "\n")))
 		f.markStale()
 	}
 }
@@ -674,18 +677,20 @@ func decodeFanout(body string) []fanoutItem {
 		if len(fields) < 3 || len(fields[0]) != 1 {
 			continue
 		}
-		it := fanoutItem{kind: fanoutKind(fields[0][0]), doc: fields[1]}
+		// A copy of the id: a substring would keep the whole notification
+		// alive while the items wait in the inbox (#361).
+		it := fanoutItem{kind: fanoutKind(fields[0][0]), doc: strings.Clone(fields[1])}
 		var err error
 		switch {
 		case it.kind == fanUpdate && len(fields) == 4:
 			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
 			if err == nil {
-				it.data, err = base64.StdEncoding.DecodeString(fields[3])
+				it.data, err = decodeData(fields[3])
 			}
 		case it.kind == fanRef && len(fields) == 3:
 			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
 		case it.kind == fanAwareness && len(fields) == 3:
-			it.data, err = base64.StdEncoding.DecodeString(fields[2])
+			it.data, err = decodeData(fields[2])
 			if err == nil && (len(it.data) < 2 || it.data[0] != msgAwareness) {
 				err = errors.New("not an awareness frame")
 			}
@@ -697,6 +702,13 @@ func decodeFanout(body string) []fanoutItem {
 		}
 	}
 	return items
+}
+
+// decodeData decodes base64 into a slice of its own, whose capacity is the
+// size of its allocation (append rounds it up to the allocator's size
+// class), so cap(data) is the memory a queued item's data holds.
+func decodeData(s string) ([]byte, error) {
+	return base64.StdEncoding.AppendDecode(nil, []byte(s))
 }
 
 func (f *pgFanout) markStale() {
@@ -712,8 +724,11 @@ func (f *pgFanout) dispatchLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case items := <-f.inbox:
-			f.sink.deliver(items)
+		case body := <-f.inbox:
+			if items := decodeFanout(body); len(items) > 0 {
+				f.stats.received.Add(uint64(len(items)))
+				f.sink.deliver(items)
+			}
 		case <-f.poke:
 		}
 		if f.stale.Swap(false) {
@@ -741,10 +756,26 @@ type remoteQueue struct {
 	wake chan struct{} // capacity 1: items or stale are waiting
 
 	mu    sync.Mutex
-	items []fanoutItem
-	bytes int  // of items' data, counted in syncCounters.remoteQueued
-	stale bool // catch up from the database before the items
+	items []queuedItem
+	// bytes: the memory the queue holds, counted in
+	// syncCounters.remoteQueued: each item's data (its capacity) and every
+	// slot of items (its capacity), filled or not (#361).
+	bytes  int
+	stale  bool // catch up from the database before the items
+	closed bool // the room has stopped; nothing is queued any more
 }
+
+// queuedItem is what a room needs of a fanoutItem: not the document id,
+// which is the room's, and which as a substring of the notification would
+// keep the whole notification alive while the item waits (#361).
+type queuedItem struct {
+	kind fanoutKind
+	seq  int64
+	data []byte
+}
+
+// queuedItemSize is the size of one slot of remoteQueue.items.
+var queuedItemSize = int(reflect.TypeFor[queuedItem]().Size())
 
 func newRemoteQueue() *remoteQueue { return &remoteQueue{wake: make(chan struct{}, 1)} }
 
@@ -755,27 +786,42 @@ func (q *remoteQueue) signal() {
 	}
 }
 
+// take empties the queue and subtracts its bytes from the pod's count.
+// Call with q.mu held.
+func (q *remoteQueue) take(c *syncCounters) []queuedItem {
+	items := q.items
+	c.remoteQueued.Add(-int64(q.bytes))
+	q.items, q.bytes = nil, 0
+	return items
+}
+
 // push queues it for rm, or, past fanoutRoomQueueMax items or the pod's
 // fanoutQueuedMax bytes, drops the room's queue and marks it stale. Never
 // waits for the room.
 func (h *hub) push(rm *room, it fanoutItem) {
 	q := rm.remoteQ
 	q.mu.Lock()
-	switch {
-	case q.stale:
-		// The catch-up reads every row committed before the room takes the
-		// queue, this one included.
-	case len(q.items) >= fanoutRoomQueueMax || h.stats.remoteQueued.Load()+int64(len(it.data)) > fanoutQueuedMax:
-		h.stats.remoteQueued.Add(-int64(q.bytes))
-		h.stats.remoteOverflows.Add(1)
-		q.items, q.bytes, q.stale = nil, 0, true
-	default:
-		q.items = append(q.items, it)
-		q.bytes += len(it.data)
-		h.stats.remoteQueued.Add(int64(len(it.data)))
+	defer q.signal()
+	defer q.mu.Unlock()
+	if q.stale || q.closed {
+		// Stale: the catch-up reads every row committed before the room
+		// takes the queue, this one included. Closed: no client is left.
+		return
 	}
-	q.mu.Unlock()
-	q.signal()
+	items := q.items
+	if len(items) < fanoutRoomQueueMax && len(items) == cap(items) {
+		items = slices.Grow(items, 1) // the old array is garbage once replaced
+	}
+	cost := cap(it.data) + (cap(items)-cap(q.items))*queuedItemSize
+	if len(q.items) >= fanoutRoomQueueMax || h.stats.remoteQueued.Load()+int64(cost) > fanoutQueuedMax {
+		q.take(h.stats)
+		h.stats.remoteOverflows.Add(1)
+		q.stale = true
+		return
+	}
+	q.items = append(items, queuedItem{kind: it.kind, seq: it.seq, data: it.data})
+	q.bytes += cost
+	h.stats.remoteQueued.Add(int64(cost))
 }
 
 // markStale makes rm catch up from the database; its queued items are
@@ -783,8 +829,8 @@ func (h *hub) push(rm *room, it fanoutItem) {
 func (h *hub) markStale(rm *room) {
 	q := rm.remoteQ
 	q.mu.Lock()
-	h.stats.remoteQueued.Add(-int64(q.bytes))
-	q.items, q.bytes, q.stale = nil, 0, true
+	q.take(h.stats)
+	q.stale = true
 	q.mu.Unlock()
 	q.signal()
 }
@@ -794,9 +840,8 @@ func (h *hub) markStale(rm *room) {
 func (rm *room) applyRemote() {
 	q := rm.remoteQ
 	q.mu.Lock()
-	items, stale := q.items, q.stale
-	rm.hub.stats.remoteQueued.Add(-int64(q.bytes))
-	q.items, q.bytes, q.stale = nil, 0, false
+	items, stale := q.take(rm.hub.stats), q.stale
+	q.stale = false
 	q.mu.Unlock()
 	if stale && len(rm.conns) > 0 && !rm.gone {
 		rm.catchUpOrResync(0)
@@ -804,6 +849,17 @@ func (rm *room) applyRemote() {
 	for _, it := range items {
 		rm.remote(it)
 	}
+}
+
+// closeRemote drops what is still queued when the room stops, so its bytes
+// leave the pod's count (#361), and queues nothing more. Room goroutine
+// only.
+func (rm *room) closeRemote() {
+	q := rm.remoteQ
+	q.mu.Lock()
+	q.take(rm.hub.stats)
+	q.closed = true
+	q.mu.Unlock()
 }
 
 // deliver queues each item for its document's room on this pod; items of a
@@ -833,7 +889,7 @@ func (h *hub) catchUpAll() {
 }
 
 // remote applies an item of another pod. Room goroutine only.
-func (rm *room) remote(it fanoutItem) {
+func (rm *room) remote(it queuedItem) {
 	if len(rm.conns) == 0 || rm.gone {
 		return // a join reads the current state itself
 	}

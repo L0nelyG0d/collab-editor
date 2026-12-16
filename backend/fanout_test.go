@@ -814,8 +814,8 @@ func TestFanoutRoomQueueIsBounded(t *testing.T) {
 	for i := range fanoutRoomQueueMax {
 		h.push(rm, fanoutItem{kind: fanUpdate, doc: "d", seq: int64(i + 1), data: []byte("xy")})
 	}
-	if q := rm.remoteQ; len(q.items) != fanoutRoomQueueMax || q.stale || h.stats.remoteQueued.Load() != 2*fanoutRoomQueueMax {
-		t.Fatalf("%d items, stale %v, %d bytes queued", len(q.items), q.stale, h.stats.remoteQueued.Load())
+	if q := rm.remoteQ; len(q.items) != fanoutRoomQueueMax || q.stale || h.stats.remoteQueued.Load() != int64(heldBy(q)) {
+		t.Fatalf("%d items, stale %v, %d bytes queued, %d held", len(q.items), q.stale, h.stats.remoteQueued.Load(), heldBy(q))
 	}
 	h.push(rm, fanoutItem{kind: fanUpdate, doc: "d", seq: fanoutRoomQueueMax + 1, data: []byte("xy")})
 	if q := rm.remoteQ; len(q.items) != 0 || !q.stale || h.stats.remoteQueued.Load() != 0 || h.stats.remoteOverflows.Load() != 1 {
@@ -895,6 +895,44 @@ func TestFanoutQueuedMemoryIsBounded(t *testing.T) {
 	}
 }
 
+// The inbox holds at most fanoutInboxLen payloads, nothing derived from
+// them (#361): full of signed payloads of the densest kind (references,
+// about 170 items each), it grows the live heap by about their size.
+func TestFanoutInboxMemoryIsBounded(t *testing.T) {
+	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
+	sub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
+	payloads := make([]string, fanoutInboxLen)
+	size := 0
+	for p := range payloads {
+		var b strings.Builder
+		for n := 0; b.Len() < fanoutPayloadMax-fanoutHeaderMax-50; n++ {
+			fmt.Fprintf(&b, "%c %08x-0000-4000-8000-%012x %d\n", fanRef, p, n, n+1)
+		}
+		payloads[p] = pub.seal(b.String())
+		size += len(payloads[p])
+	}
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapAlloc
+	for i, p := range payloads {
+		sub.receive(p)
+		payloads[i] = "" // the inbox holds the only reference, as with pgconn's
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	// The payloads were already counted in base; what receive adds on top
+	// of them should be next to nothing.
+	grew := int64(ms.HeapAlloc) - int64(base)
+	t.Logf("inbox of %d payloads (%.1f MiB) added %.2f MiB of live heap", len(sub.inbox), float64(size)/(1<<20), float64(grew)/(1<<20))
+	if len(sub.inbox) != fanoutInboxLen || sub.stale.Load() {
+		t.Fatalf("%d in the inbox, stale %v", len(sub.inbox), sub.stale.Load())
+	}
+	if grew > 1<<20 {
+		t.Errorf("a full inbox added %.1f MiB to the payloads it holds; want at most 1 MiB", float64(grew)/(1<<20))
+	}
+}
+
 // A room that closes while items are queued for it subtracts their bytes
 // (#361): otherwise the leaked bytes reach fanoutQueuedMax over time and
 // every later item overflows.
@@ -918,6 +956,15 @@ func TestFanoutClosedRoomReleasesQueue(t *testing.T) {
 	if n := h.stats.remoteQueued.Load(); n != 0 {
 		t.Fatalf("%d bytes still counted as queued after every room closed", n)
 	}
+}
+
+// heldBy is the memory q's items hold: their data and every slot (#361).
+func heldBy(q *remoteQueue) int {
+	n := cap(q.items) * queuedItemSize
+	for _, it := range q.items {
+		n += cap(it.data)
+	}
+	return n
 }
 
 // Updates acked just before a graceful shutdown still reach the other pods

@@ -111,7 +111,8 @@ type hub struct {
 //     that the rooms broadcast, and catch-ups from the database, since the
 //     last record; remoteOverflows: rooms whose queue of items from other
 //     pods overflowed and catch up instead (#354), since the last record;
-//     remoteQueued: bytes of those items waiting now.
+//     remoteQueued: memory those items hold now (their data and the
+//     queues' slots, #361).
 type syncCounters struct {
 	open, joined, joining, queued         atomic.Int64
 	framesIn, framesOut                   atomic.Uint64
@@ -210,6 +211,7 @@ func (rm *room) run() {
 		case <-rm.remoteQ.wake:
 			rm.applyRemote()
 		case <-rm.done:
+			rm.closeRemote()
 			if rm.hub.onRoomClosed != nil {
 				rm.hub.onRoomClosed(rm.id)
 			}
