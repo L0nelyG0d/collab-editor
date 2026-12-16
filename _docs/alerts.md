@@ -99,6 +99,8 @@ Nothing in AWS changes until these are done. Profile `collab`, region `ap-southe
 
 ## Runbook
 
+The short first steps per alarm. The full runbooks for the top 5 failure modes, the real postmortem and the Chaos Game Day drill plan are in `docs/infra/` (#344): [RUNBOOKS.md](../docs/infra/RUNBOOKS.md), [postmortem-01.md](../docs/infra/postmortem-01.md), [chaos-game-day.md](../docs/infra/chaos-game-day.md).
+
 **🔴 prod down**
 1. Open the app URL and `/healthz`. 503 from `/healthz` means the app cannot reach the database; 502/504 means no pod answers.
 2. `kubectl -n collab-prod get pods` and `kubectl -n collab-prod describe pod …`: CrashLoopBackOff, OOMKilled, image pull errors.
