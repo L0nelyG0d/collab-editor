@@ -266,10 +266,10 @@ func run() error {
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies
 	srv.hub.setLimits(syncLim)
+	var fanDone <-chan struct{} // nil without fan-out: never waited for
 	if cfg.Fanout.Enabled {
-		f := newPGFanout(pool, cfg.Fanout.ListenURL, cfg.Fanout.Flush, srv.hub)
-		srv.hub.fan = f
-		go f.run(srv.hub.ctx) // until the hub has shut down
+		// Runs until the hub has shut down, then announces its last rows.
+		fanDone = startFanout(srv.hub, newPGFanout(pool, cfg.Fanout.ListenURL, cfg.Fanout.Flush, srv.hub))
 		slog.Info("sync fanout", slog.String("mode", "postgres"), slog.Duration("flush", cfg.Fanout.Flush))
 	}
 	srv.RateLimits = cfg.RateLimits
@@ -306,6 +306,13 @@ func run() error {
 	select {
 	case <-hubDone:
 	case <-shutdownCtx.Done():
+	}
+	if fanDone != nil {
+		// The fan-out's last flush needs the pool (#355).
+		select {
+		case <-fanDone:
+		case <-shutdownCtx.Done():
+		}
 	}
 	return err
 }

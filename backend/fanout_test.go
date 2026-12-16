@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -23,11 +24,12 @@ import (
 
 // fanoutOpts adjusts a test pod's fan-out before it starts.
 type fanoutOpts struct {
-	pool      *pgxpool.Pool             // default testDB
-	onReceive func(payload string) bool // see pgFanout.onReceive
-	tune      func(h *hub)              // e.g. compactAfter
-	idlePing  time.Duration             // see pgFanout.idlePing
-	flush     time.Duration             // default 5ms
+	pool       *pgxpool.Pool             // default testDB
+	onReceive  func(payload string) bool // see pgFanout.onReceive
+	tune       func(h *hub)              // e.g. compactAfter
+	idlePing   time.Duration             // see pgFanout.idlePing
+	flush      time.Duration             // default 5ms
+	checkEvery time.Duration             // see pgFanout.checkEvery
 	// asMain runs the fan-out on the hub's context, as main.go does, so
 	// that Shutdown stops it.
 	asMain bool
@@ -74,20 +76,28 @@ func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout)
 	if o.idlePing > 0 {
 		f.idlePing = o.idlePing
 	}
-	srv.hub.fan = f
-	ctx, cancel := context.WithCancel(context.Background())
-	if o.asMain {
-		ctx, cancel = srv.hub.ctx, srv.Shutdown
+	if o.checkEvery > 0 {
+		f.checkEvery = o.checkEvery
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		f.run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
+	if o.asMain {
+		done := startFanout(srv.hub, f)
+		t.Cleanup(func() {
+			srv.Shutdown()
+			<-done
+		})
+	} else {
+		srv.hub.fan = f
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.run(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+	}
 	waitFor(t, "listener connected", func() bool { return f.listenPID.Load() != 0 })
 	return env, f
 }
@@ -548,6 +558,8 @@ func (r *recordingSink) catchUpAll() {
 	r.catchUp++
 }
 
+func (r *recordingSink) roomIDs() []string { return nil }
+
 // Payloads stay under PostgreSQL's limit, large updates become references,
 // awareness is coalesced per client, and a pod ignores its own payloads.
 func TestFanoutPayloads(t *testing.T) {
@@ -717,7 +729,8 @@ func (c *chanSink) deliver(items []fanoutItem) {
 		c.ch <- it.seq
 	}
 }
-func (c *chanSink) catchUpAll() {}
+func (c *chanSink) catchUpAll()       {}
+func (c *chanSink) roomIDs() []string { return nil }
 
 // A room that is busy on the database delays only its own document (#354):
 // while pod B's room of X waits on a row lock and pod A sends B an item for
@@ -827,5 +840,32 @@ func TestFanoutShutdownFlushesPending(t *testing.T) {
 	}
 	if f[0] != msgUpdate || binary.BigEndian.Uint64(f[1:9]) != 1 || string(f[9:]) != "last words" {
 		t.Fatalf("pod B's viewer got %x", f)
+	}
+}
+
+// A row whose notification is lost for good (the publishing pod crashed
+// inside its flush interval) reaches the other pod's clients by the
+// periodic check of documents.last_seq, with no further write or join
+// (#355); the check also samples pg_notification_queue_usage().
+func TestFanoutPeriodicCheckHealsLostNotification(t *testing.T) {
+	t.Parallel()
+	a, b, _, fb := fanoutPair(t, fanoutOpts{}, fanoutOpts{
+		checkEvery: 50 * time.Millisecond,
+		onReceive:  func(string) bool { return false }, // hears nothing
+	})
+	s := a.sharedDoc()
+	owner := joinPeer(a, s.owner, s.id)
+	viewer := joinPeer(b, s.viewer, s.id)
+	owner.write(1, "unannounced")
+	viewer.upTo(1)
+	if viewer.rows[0] != "unannounced" {
+		t.Fatalf("viewer holds %v", viewer.rows)
+	}
+	if err := fb.sampleQueue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	attrs := fmt.Sprint(fanoutStatsAttrs(b.srv.hub, fb))
+	if u := math.Float64frombits(fb.stats.queueUsage.Load()); u < 0 || u > 1 || !strings.Contains(attrs, "fanout_queue_usage=") {
+		t.Fatalf("queue usage %v; sync_stats %s", u, attrs)
 	}
 }

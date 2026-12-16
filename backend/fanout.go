@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"strconv"
 	"strings"
@@ -71,6 +72,22 @@ const (
 	// (its clients rejoin) instead of catching up row by row.
 	fanoutCatchUpMax = 4096
 
+	// fanoutStopFlush bounds the last flush on a graceful shutdown (#355);
+	// main.go waits for it within the shutdown timeout.
+	fanoutStopFlush = 2 * time.Second
+	// fanoutCheckEvery: how often a pod compares its rooms with
+	// documents.last_seq (one query per pod), so a row whose notification
+	// was lost (the publishing pod crashed inside its flush interval, a full
+	// NOTIFY queue) still reaches the clients within this interval when
+	// nothing else happens to the document (#355); it also samples
+	// pg_notification_queue_usage() for sync_stats.
+	fanoutCheckEvery = 5 * time.Second
+	// fanoutCheckBatch: documents per query of that check.
+	fanoutCheckBatch = 1000
+	// fanoutQueueWarn: pg_notification_queue_usage() above which a pod
+	// logs a warning (the README's alert threshold).
+	fanoutQueueWarn = 0.5
+
 	defaultFanoutFlush = 15 * time.Millisecond
 )
 
@@ -108,6 +125,8 @@ type fanoutSink interface {
 	// catchUpAll makes every local room read what it may have missed:
 	// after a (re)connect of the listener or an inbox overflow.
 	catchUpAll()
+	// roomIDs lists the documents with a room on this pod.
+	roomIDs() []string
 }
 
 // fanoutCounters are logged by sync_stats (#191) while fan-out is on.
@@ -115,6 +134,10 @@ type fanoutCounters struct {
 	published, notifies, flushErrors atomic.Uint64
 	received, dropped, reconnects    atomic.Uint64
 	flushMaxMicros                   atomic.Int64
+	// queueUsage: the last pg_notification_queue_usage(), as float64 bits,
+	// read every fanoutCheckEvery; the queue is shared by every database of
+	// the PostgreSQL server.
+	queueUsage atomic.Uint64
 }
 
 // fanoutSettings: SYNC_FANOUT, SYNC_FANOUT_FLUSH and DATABASE_LISTEN_URL.
@@ -172,8 +195,9 @@ type pgFanout struct {
 	refs      map[string]int64 // document -> highest seq sent as a reference
 	awareness map[awarenessKey]string
 
-	// idlePing: see fanoutIdlePing (tests shorten it).
-	idlePing time.Duration
+	// idlePing, checkEvery: see fanoutIdlePing and fanoutCheckEvery (tests
+	// shorten them).
+	idlePing, checkEvery time.Duration
 
 	inbox chan []fanoutItem
 	stale atomic.Bool   // every room must catch up
@@ -191,18 +215,34 @@ func newPGFanout(pool *pgxpool.Pool, listenURL string, flush time.Duration, sink
 		panic(err) // crypto/rand does not fail on supported platforms
 	}
 	return &pgFanout{pool: pool, listenURL: listenURL, channel: fanoutChannel, origin: hex.EncodeToString(b),
-		flush: flush, sink: sink, log: slog.Default(), idlePing: fanoutIdlePing, refs: map[string]int64{}, awareness: map[awarenessKey]string{},
+		flush: flush, sink: sink, log: slog.Default(), idlePing: fanoutIdlePing, checkEvery: fanoutCheckEvery, refs: map[string]int64{}, awareness: map[awarenessKey]string{},
 		inbox: make(chan []fanoutItem, fanoutInboxLen), poke: make(chan struct{}, 1)}
 }
 
-// run publishes, listens and dispatches until ctx ends.
+// run publishes, listens, dispatches and checks until ctx ends; then it
+// sends what is still pending (#355) and returns.
 func (f *pgFanout) run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
 	go func() { defer wg.Done(); f.publishLoop(ctx) }()
 	go func() { defer wg.Done(); f.listenLoop(ctx) }()
 	go func() { defer wg.Done(); f.dispatchLoop(ctx) }()
+	go func() { defer wg.Done(); f.checkLoop(ctx) }()
 	wg.Wait()
+}
+
+// startFanout makes f h's fan-out and runs it on the hub's context, which
+// the hub cancels after it has closed its last socket, so f's last flush
+// announces every row the hub acked (#355). The channel is closed when f
+// has stopped; main.go waits for it before closing the pool.
+func startFanout(h *hub, f *pgFanout) <-chan struct{} {
+	h.fan = f
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.run(h.ctx)
+	}()
+	return done
 }
 
 func (f *pgFanout) publishUpdate(docID string, seq int64, update []byte) {
@@ -317,37 +357,124 @@ func (f *pgFanout) publishLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// Shutdown: the hub has closed its sockets, so nothing more is
+			// committed here; send what was committed since the last flush
+			// (#355), on a context of its own.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fanoutStopFlush)
+			err := f.flushPending(sctx)
+			cancel()
+			if err != nil {
+				f.log.Warn("sync fanout: last notify before shutdown failed; other pods read those rows on their next check",
+					slog.String("error", migrateErrorSummary(err)))
+			}
 			return
 		case <-t.C:
 		}
-		payloads, seqs := f.take()
-		if len(payloads) == 0 {
+		err := f.flushPending(ctx)
+		if err == nil {
+			failing = false
 			continue
 		}
-		start := time.Now()
-		nctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
-		err := f.notify(nctx, payloads)
-		cancel()
-		if err != nil {
-			f.requeue(seqs)
-			f.stats.flushErrors.Add(1)
-			if !failing && ctx.Err() == nil {
-				f.log.Warn("sync fanout: notify failed, retrying", slog.String("error", migrateErrorSummary(err)))
-			}
-			failing = true
-			sleepCtx(ctx, time.Second)
-			continue
+		if !failing && ctx.Err() == nil {
+			f.log.Warn("sync fanout: notify failed, retrying", slog.String("error", migrateErrorSummary(err)))
 		}
-		failing = false
-		f.stats.notifies.Add(uint64(len(payloads)))
-		took := time.Since(start).Microseconds()
-		for {
-			old := f.stats.flushMaxMicros.Load()
-			if took <= old || f.stats.flushMaxMicros.CompareAndSwap(old, took) {
-				break
-			}
+		failing = true
+		sleepCtx(ctx, time.Second)
+	}
+}
+
+// flushPending sends what is pending; on failure it is kept as references
+// for the next flush.
+func (f *pgFanout) flushPending(ctx context.Context) error {
+	payloads, seqs := f.take()
+	if len(payloads) == 0 {
+		return nil
+	}
+	start := time.Now()
+	nctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
+	err := f.notify(nctx, payloads)
+	cancel()
+	if err != nil {
+		f.requeue(seqs)
+		f.stats.flushErrors.Add(1)
+		return err
+	}
+	f.stats.notifies.Add(uint64(len(payloads)))
+	took := time.Since(start).Microseconds()
+	for {
+		old := f.stats.flushMaxMicros.Load()
+		if took <= old || f.stats.flushMaxMicros.CompareAndSwap(old, took) {
+			return nil
 		}
 	}
+}
+
+// fanoutCheckSQL reads the last seq of live documents.
+const fanoutCheckSQL = `SELECT id::text, last_seq FROM documents WHERE id = ANY($1::uuid[]) AND trashed_at IS NULL`
+
+// checkLoop: see fanoutCheckEvery.
+func (f *pgFanout) checkLoop(ctx context.Context) {
+	t := time.NewTicker(f.checkEvery)
+	defer t.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
+		err := f.sampleQueue(cctx)
+		if err == nil {
+			err = f.checkSeqs(cctx)
+		}
+		cancel()
+		if err != nil && !failing && ctx.Err() == nil {
+			f.log.Warn("sync fanout: periodic check failed", slog.String("error", migrateErrorSummary(err)))
+		}
+		failing = err != nil
+	}
+}
+
+// checkSeqs hands every local room a reference to its document's last seq;
+// a room behind it catches up from doc_updates, one that is not ignores it.
+func (f *pgFanout) checkSeqs(ctx context.Context) error {
+	ids := f.sink.roomIDs()
+	for len(ids) > 0 {
+		batch := ids[:min(len(ids), fanoutCheckBatch)]
+		ids = ids[len(batch):]
+		rows, err := f.pool.Query(ctx, fanoutCheckSQL, batch)
+		if err != nil {
+			return err
+		}
+		var items []fanoutItem
+		var doc string
+		var seq int64
+		_, err = pgx.ForEachRow(rows, []any{&doc, &seq}, func() error {
+			items = append(items, fanoutItem{kind: fanRef, doc: doc, seq: seq})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		f.sink.deliver(items)
+	}
+	return nil
+}
+
+// sampleQueue reads pg_notification_queue_usage() into the stats and warns
+// when it crosses fanoutQueueWarn.
+func (f *pgFanout) sampleQueue(ctx context.Context) error {
+	var usage float64
+	if err := f.pool.QueryRow(ctx, "SELECT pg_notification_queue_usage()").Scan(&usage); err != nil {
+		return err
+	}
+	old := math.Float64frombits(f.stats.queueUsage.Swap(math.Float64bits(usage)))
+	if usage > fanoutQueueWarn && old <= fanoutQueueWarn {
+		f.log.Warn("sync fanout: the NOTIFY queue is filling; a listener on this PostgreSQL server (any database) is not consuming",
+			slog.Float64("queue_usage", usage))
+	}
+	return nil
 }
 
 func (f *pgFanout) listenLoop(ctx context.Context) {

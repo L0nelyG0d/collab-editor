@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"time"
 
@@ -90,6 +91,7 @@ func fanoutStatsAttrs(h *hub, f *pgFanout) []any {
 		slog.Uint64("fanout_dropped", f.stats.dropped.Swap(0)),
 		slog.Uint64("fanout_reconnects", f.stats.reconnects.Swap(0)),
 		slog.Bool("fanout_listening", f.listenPID.Load() != 0),
+		slog.Float64("fanout_queue_usage", math.Float64frombits(f.stats.queueUsage.Load())),
 		slog.Uint64("remote_rows", h.stats.remoteRows.Swap(0)),
 		slog.Uint64("catch_ups", h.stats.catchUps.Swap(0)),
 		slog.Uint64("remote_overflows", h.stats.remoteOverflows.Swap(0)),
