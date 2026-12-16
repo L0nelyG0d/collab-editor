@@ -104,7 +104,7 @@ func (s *Server) setMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
+	s.hub.closeUserUnlessRoleEverywhere(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -182,6 +182,6 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole("", deref(d.LinkRole)), "", "access removed")
+	s.hub.closeUserUnlessRoleEverywhere(d.ID, userID, effectiveRole("", deref(d.LinkRole)), "", "access removed")
 	w.WriteHeader(http.StatusNoContent)
 }

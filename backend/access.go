@@ -57,7 +57,7 @@ func (s *Server) setLinkAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "document not found")
 		return
 	}
-	s.hub.closeOnLinkChange(d.ID, deref(link))
+	s.hub.closeOnLinkChangeEverywhere(d.ID, deref(link))
 	d.LinkRole = link
 	writeJSON(w, http.StatusOK, d)
 }
@@ -207,7 +207,7 @@ func (s *Server) approveAccessRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A requester who was connected through the link gets the new role.
-	s.hub.closeUserUnlessRole(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
+	s.hub.closeUserUnlessRoleEverywhere(d.ID, userID, effectiveRole(req.Role, deref(d.LinkRole)), req.Role, "role changed")
 	writeJSON(w, http.StatusOK, m)
 }
 
@@ -297,8 +297,8 @@ func (s *Server) transferOwnership(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, err)
 		return
 	}
-	s.hub.closeUserUnlessRole(d.ID, newOwner, roleOwner, "", "role changed")
-	s.hub.closeUserUnlessRole(d.ID, me, effectiveRole(roleEditor, deref(d.LinkRole)), roleEditor, "role changed")
+	s.hub.closeUserUnlessRoleEverywhere(d.ID, newOwner, roleOwner, "", "role changed")
+	s.hub.closeUserUnlessRoleEverywhere(d.ID, me, effectiveRole(roleEditor, deref(d.LinkRole)), roleEditor, "role changed")
 	fresh, err := documentFor(r.Context(), s.DB, d.ID, me)
 	if err != nil {
 		internalError(w, r, err)
