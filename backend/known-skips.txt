@@ -184,4 +184,5 @@ TestJobQueueWaitsForBackoff
 TestJobQueueStopsGracefully
 TestEnqueuePeriodicOncePerPeriod
 TestPurgeJobRunsThroughQueue
+TestPurgeJobRetention
 TestStartJobsStops

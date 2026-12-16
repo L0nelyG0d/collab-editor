@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -542,6 +543,57 @@ func TestPurgeJobRunsThroughQueue(t *testing.T) {
 	}
 	if docLeft || jobLeft {
 		t.Fatalf("after the purge job: old trash kept=%v, old finished job kept=%v; want both deleted", docLeft, jobLeft)
+	}
+}
+
+// Retention of the jobs rows (DATA_MODEL.md 1.1, #351): done rows are kept 7
+// days and dead rows 30 days after finished_at; queued and running rows are
+// never purged, however old, even with a stray finished_at.
+//
+// Not parallel: it purges every expired document and limiter row.
+func TestPurgeJobRetention(t *testing.T) {
+	db := testDB(t)
+	kind := testJobKind(t, db)
+	rows := []struct {
+		name, state, age string
+		kept             bool
+	}{
+		{"done 7 d - 1 min", "done", "7 days - 1 minute", true},
+		{"done 7 d + 1 min", "done", "7 days 1 minute", false},
+		{"dead 8 d", "dead", "8 days", true},
+		{"dead 30 d - 1 min", "dead", "30 days - 1 minute", true},
+		{"dead 30 d + 1 min", "dead", "30 days 1 minute", false},
+		{"queued 400 d", "queued", "400 days", true},
+		{"running 400 d", "running", "400 days", true},
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = mustEnqueue(t, db, kind, nil, enqueueOptions{})
+		if _, err := db.Exec(t.Context(), `UPDATE jobs SET state = $2,
+			created_at = now() - $3::interval, run_at = now() - $3::interval,
+			locked_until = CASE WHEN $2 = 'running' THEN now() - $3::interval END,
+			finished_at = now() - $3::interval WHERE id = $1`, ids[i], r.state, r.age); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := purgeExpired(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range rows {
+		var state string
+		err := db.QueryRow(t.Context(), "SELECT state FROM jobs WHERE id = $1", ids[i]).Scan(&state)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			if r.kept {
+				t.Errorf("%s: deleted by the purge, want kept", r.name)
+			}
+		case err != nil:
+			t.Fatal(err)
+		case !r.kept:
+			t.Errorf("%s: kept (%s), want deleted by the purge", r.name, state)
+		case state != r.state:
+			t.Errorf("%s: state %s after the purge, want %s", r.name, state, r.state)
+		}
 	}
 }
 
