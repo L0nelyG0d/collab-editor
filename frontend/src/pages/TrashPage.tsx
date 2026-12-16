@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AppHeader } from '../components/AppHeader'
 import { appendPage, ShowMore, useShowMore } from '../components/ShowMore'
@@ -57,11 +57,17 @@ export function TrashPage() {
     void load()
   }, [load])
 
-  const removeDoc = (doc: DocumentInfo, message: string) => {
+  // Stable, so that restoring or deleting one row leaves the other (memoised) rows alone (#363).
+  const removeDoc = useCallback((doc: DocumentInfo, message: string) => {
     setList((s) => (s.status === 'ready' ? { ...s, docs: s.docs.filter((d) => d.id !== doc.id) } : s))
     setAnnouncement(message)
     headingRef.current?.focus()
-  }
+  }, [])
+  const restored = useCallback(
+    (doc: DocumentInfo) => removeDoc(doc, `Restored “${doc.title}”. It is back in your documents.`),
+    [removeDoc],
+  )
+  const deleted = useCallback((doc: DocumentInfo) => removeDoc(doc, `Deleted “${doc.title}” for good.`), [removeDoc])
 
   return (
     <div className="app">
@@ -114,12 +120,7 @@ export function TrashPage() {
               </thead>
               <tbody ref={tbodyRef}>
                 {list.docs.map((doc) => (
-                  <TrashRow
-                    key={doc.id}
-                    doc={doc}
-                    onRestored={() => removeDoc(doc, `Restored “${doc.title}”. It is back in your documents.`)}
-                    onDeleted={() => removeDoc(doc, `Deleted “${doc.title}” for good.`)}
-                  />
+                  <TrashRow key={doc.id} doc={doc} onRestored={restored} onDeleted={deleted} />
                 ))}
               </tbody>
             </table>
@@ -132,7 +133,19 @@ export function TrashPage() {
   )
 }
 
-function TrashRow({ doc, onRestored, onDeleted }: { doc: DocumentInfo; onRestored: () => void; onDeleted: () => void }) {
+/**
+ * Memoised: a change to the trash (a row restored, deleted or appended) draws only the rows it changes, not
+ * every row on the page again (#363).
+ */
+const TrashRow = memo(function TrashRow({
+  doc,
+  onRestored,
+  onDeleted,
+}: {
+  doc: DocumentInfo
+  onRestored: (doc: DocumentInfo) => void
+  onDeleted: (doc: DocumentInfo) => void
+}) {
   const api = useApi()
   const id = useId()
   const [confirming, setConfirming] = useState(false)
@@ -149,12 +162,12 @@ function TrashRow({ doc, onRestored, onDeleted }: { doc: DocumentInfo; onRestore
     wasConfirming.current = confirming
   }, [confirming])
 
-  async function run(action: () => Promise<unknown>, done: () => void, kind: 'restore' | 'delete') {
+  async function run(action: () => Promise<unknown>, done: (doc: DocumentInfo) => void, kind: 'restore' | 'delete') {
     setPending(true)
     setError(null)
     try {
       await action()
-      done()
+      done(doc)
     } catch (err) {
       setError(describeError(err, kind))
       setPending(false)
@@ -232,4 +245,4 @@ function TrashRow({ doc, onRestored, onDeleted }: { doc: DocumentInfo; onRestore
       </td>
     </tr>
   )
-}
+})
