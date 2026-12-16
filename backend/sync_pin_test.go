@@ -253,8 +253,10 @@ func waitUntilBlocking(t *testing.T, env *testEnv, pid int) {
 // the pin again before it reads more of the value, so a compaction that
 // comes while it streams the rest still waits for it. Here the lapse is
 // made by hand while the join waits at the gate: one slot, a 0.5 s grace,
-// a 1 MiB snapshot read at 128 KiB/s, and another user's join that holds
-// the slot.
+// a 4 MiB snapshot read at 256 KiB/s, and another user's join that holds
+// the slot. The snapshot is that large because the socket buffers take in
+// part of it: about 0.5 MiB on macOS, whatever sizes the test asks for, so
+// the server was done with a 1 MiB one before the compaction (#375).
 func TestSyncJoinRetakesPinThatLapsedAtTheGate(t *testing.T) {
 	env := newTestEnv(t)
 	l := defaultSyncLimits
@@ -265,7 +267,7 @@ func TestSyncJoinRetakesPinThatLapsedAtTheGate(t *testing.T) {
 	ts := slowServer(env)
 	slow, _ := env.registered()
 	id := slow.createDoc("Lapsed at the gate")["id"].(string)
-	big := strings.Repeat("abcdefghij", 104858) // 1 MiB and 4 bytes: five pieces
+	big := strings.Repeat("abcdefghij", 419431) // 4 MiB and 6 bytes: 17 pieces
 	execDB(t, env, `UPDATE documents SET snapshot = convert_to($2, 'UTF8'), snapshot_seq = 1, last_seq = 1
 		WHERE id = $1::uuid`, id, big)
 	held, hold := holdSlotWith(t, env, "PARK")
@@ -277,8 +279,8 @@ func TestSyncJoinRetakesPinThatLapsedAtTheGate(t *testing.T) {
 	var read atomic.Int32
 	var got bytes.Buffer
 	slowDone := make(chan error, 1)
-	go func() { slowDone <- readAtRateInto(conn, 128<<10, &read, &got) }()
-	time.Sleep(700 * time.Millisecond) // past the slow join's grace, in its first piece
+	go func() { slowDone <- readAtRateInto(conn, 256<<10, &read, &got) }()
+	time.Sleep(700 * time.Millisecond) // past the slow join's grace, in its snapshot
 	other, _ := env.registered()
 	parkID := other.createDoc("Holds the slot")["id"].(string)
 	execDB(t, env, `WITH r AS (INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, 1, 'PARK'))
@@ -307,11 +309,14 @@ func TestSyncJoinRetakesPinThatLapsedAtTheGate(t *testing.T) {
 		writer.write(uint32(seq), fmt.Sprint("u", seq))
 	}
 	writer.expectCompactRequest(4)
+	// The server's side of the slow join, not what its client has read: the
+	// rest may already be in the socket buffers (#375). The other two joins
+	// are over.
+	if n := env.srv.hub.stats.joining.Load(); n != 1 {
+		t.Fatalf("%d joins in progress right before the compaction, want the slow one; the test proves nothing", n)
+	}
 	writer.send(compactFrame(4, "S"))
 	writer.write(5, "u5") // the COMPACT is handled before this ack
-	if read.Load() > 0 {
-		t.Fatal("the slow join had read its whole snapshot before the compaction; the test proves nothing")
-	}
 	if d := loadStored(t, id); d.snapshotSeq != 1 {
 		t.Fatalf("the compaction went ahead (snapshot at %d) while a join streamed the snapshot it replaced: the join's pin lapsed at the gate and was not taken again (#357)",
 			d.snapshotSeq)
