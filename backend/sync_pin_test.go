@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 )
 
 // Values compacted while a join streams them (#247).
@@ -160,5 +163,74 @@ func TestSyncCompactionWaitsForPinBoundedly(t *testing.T) {
 	writeUpTo(15)
 	if d := compactAt(15); d.snapshotSeq != 15 {
 		t.Fatalf("an expired pin deferred the compaction: snapshot at %d, want 15", d.snapshotSeq)
+	}
+}
+
+// #256: the join's next row is larger than a piece, and it is compacted
+// into a snapshot at exactly its seq after the join read the rows but
+// before its first piece. The join must send that snapshot, not close the
+// client with 1001 resync.
+func TestSyncJoinLargeRowCompactedToItsSeq(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	c, _ := env.registered()
+	id := c.createDoc("Compacted to the row")["id"].(string)
+	ctx := context.Background()
+	big := strings.Repeat("Z", joinPiece) + "end" // one piece and 3 bytes
+	if _, err := env.srv.DB.Exec(ctx, `INSERT INTO doc_updates (doc_id, seq, data)
+		VALUES ($1::uuid, 1, 'a'), ($1::uuid, 2, convert_to($2, 'UTF8'))`, id, big); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET last_seq = 2 WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	held, hold := holdFirstState(env)
+	joiner, res, err := env.dial(c, id)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	<-held
+	// A compaction to seq 2, not yet committed: the join reads row 2 as
+	// the next row, then waits to pin it (the compaction holds the
+	// document's row) until the compaction commits.
+	tx, err := env.srv.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	var pid int
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE documents SET snapshot = 'S2', snapshot_seq = 2 WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM doc_updates WHERE doc_id = $1::uuid AND seq <= 2`, id); err != nil {
+		t.Fatal(err)
+	}
+	close(hold)
+	for deadline := time.Now().Add(wsTimeout); ; time.Sleep(10 * time.Millisecond) {
+		var waiting bool
+		if err := env.srv.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))`,
+			pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the join never waited for the compaction to commit")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	states, last, err := joiner.readSyncOrErr()
+	if err != nil {
+		t.Fatalf("the join ended with %v (code %d) instead of sending the snapshot at the large row's seq (#256)",
+			err, websocket.CloseStatus(err))
+	}
+	if want := []seqMsg{{1, "a"}, {2, "S2"}}; fmt.Sprint(states) != fmt.Sprint(want) || last != 2 {
+		t.Fatalf("the joiner got %v, SYNC_DONE %d; want %v, 2", states, last, want)
 	}
 }

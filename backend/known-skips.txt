@@ -175,3 +175,4 @@ TestAIActionErrors
 TestAIActionRateLimit
 TestSyncJoinFinishesValueCompactedWhileStreaming
 TestSyncCompactionWaitsForPinBoundedly
+TestSyncJoinLargeRowCompactedToItsSeq
