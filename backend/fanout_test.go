@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"math"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -827,6 +829,94 @@ func TestFanoutRoomQueueIsBounded(t *testing.T) {
 	rm.applyRemote()
 	if q := rm.remoteQ; q.stale || len(q.items) != 0 || h.stats.remoteQueued.Load() != 0 {
 		t.Fatalf("after taking: %d items, stale %v, %d bytes", len(q.items), q.stale, h.stats.remoteQueued.Load())
+	}
+}
+
+// Items queued for busy rooms keep only what they need, and the bytes
+// counted for them are the memory they hold (#361): 1,000 rooms busy on the
+// database, fed full notifications of other pods' cursors as the
+// dispatcher feeds them, grow the live heap by at most fanoutQueuedMax plus
+// a small overhead. Before, each item kept its whole notification alive,
+// and the same setup grew the heap by about 100 MiB.
+func TestFanoutQueuedMemoryIsBounded(t *testing.T) {
+	const rooms, docs, payloads, lines = 1000, 3000, 12000, 28
+	h := newHub(nil)
+	ids := make([]string, docs) // one in three has a room on this pod
+	for i := range ids {
+		ids[i] = fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i)
+	}
+	block := make(chan struct{})
+	open := make([]*room, rooms)
+	for i := range open {
+		open[i] = h.acquire(ids[i], true)
+		open[i].post(func() { <-block })
+	}
+	defer func() {
+		close(block)
+		for _, rm := range open {
+			h.release(rm)
+		}
+	}()
+	frames := make([]string, 64) // about 250 bytes a line
+	for i := range frames {
+		f := make([]byte, 180)
+		f[0] = msgAwareness
+		for j := 1; j < len(f); j++ {
+			f[j] = byte(i*31 + j*7)
+		}
+		frames[i] = base64.StdEncoding.EncodeToString(f)
+	}
+
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapAlloc
+	var b strings.Builder
+	for p := range payloads {
+		b.Reset()
+		for l := range lines {
+			n := p*lines + l
+			fmt.Fprintf(&b, "%c %s %s\n", fanAwareness, ids[(n*7919)%docs], frames[n%len(frames)])
+		}
+		h.deliver(decodeFanout(b.String()))
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&ms)
+	grew := int64(ms.HeapAlloc) - int64(base)
+	counted := h.stats.remoteQueued.Load()
+	t.Logf("live heap grew %.1f MiB with %.1f MiB counted as queued (cap %d MiB), %d overflows",
+		float64(grew)/(1<<20), float64(counted)/(1<<20), fanoutQueuedMax>>20, h.stats.remoteOverflows.Load())
+	if counted > fanoutQueuedMax {
+		t.Errorf("%d bytes counted as queued, over the cap of %d", counted, fanoutQueuedMax)
+	}
+	if bound := int64(fanoutQueuedMax + 1<<20); grew > bound {
+		t.Errorf("live heap grew %.1f MiB with %.1f MiB counted as queued; want at most %.1f MiB (the cap plus 1 MiB)",
+			float64(grew)/(1<<20), float64(counted)/(1<<20), float64(bound)/(1<<20))
+	}
+}
+
+// A room that closes while items are queued for it subtracts their bytes
+// (#361): otherwise the leaked bytes reach fanoutQueuedMax over time and
+// every later item overflows.
+func TestFanoutClosedRoomReleasesQueue(t *testing.T) {
+	t.Parallel()
+	const rooms = 200
+	h := newHub(nil)
+	var closed sync.WaitGroup
+	closed.Add(rooms)
+	h.onRoomClosed = func(string) { closed.Done() }
+	block := make(chan struct{})
+	for i := range rooms {
+		id := fmt.Sprintf("doc-%d", i)
+		rm := h.acquire(id, true)
+		rm.post(func() { <-block })
+		h.deliver([]fanoutItem{{kind: fanAwareness, doc: id, data: make([]byte, 1000)}})
+		h.release(rm) // the last client left while the room was busy
+	}
+	close(block)
+	closed.Wait()
+	if n := h.stats.remoteQueued.Load(); n != 0 {
+		t.Fatalf("%d bytes still counted as queued after every room closed", n)
 	}
 }
 
