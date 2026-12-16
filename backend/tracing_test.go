@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -253,6 +254,46 @@ func TestTracingSampledFlagCannotForceSampling(t *testing.T) {
 	}
 }
 
+// #352: the client also picks the trace ID of its traceparent. A sampler
+// that decides by trace ID keeps every request whose ID ends low, at any
+// ratio above 0. Such requests must be kept no more often than others.
+func TestTracingChosenTraceIDCannotForceSampling(t *testing.T) {
+	t.Parallel()
+	const n, ratio = 400, 0.05
+	env, logs, exp := tracedEnv(t, ratio, false)
+	for i := range n {
+		id := fmt.Sprintf("%016x0000000000000001", uint64(i+1)<<8)
+		rawGet(t, env, "/nowhere", "traceparent", "00-"+id+"-"+inParent+"-01")
+	}
+	logs.wait(t, "http request", unmatchedRoute, n)
+	// About 20 are expected; 60 is more than 9 standard deviations above.
+	if kept := len(serverSpans(exp, "GET")); float64(kept) > 3*n*ratio {
+		t.Errorf("ratio %.2f kept %d of %d requests with a chosen low trace ID, want about %.0f",
+			ratio, kept, n, n*ratio)
+	}
+}
+
+// #352: the client's tracestate (up to 32 members of 256 bytes, about
+// 8 KB) is not copied onto the exported span.
+func TestTracingDropsIncomingTracestate(t *testing.T) {
+	t.Parallel()
+	env, logs, exp := tracedEnv(t, 1, false)
+	members := make([]string, 32)
+	for i := range members {
+		members[i] = fmt.Sprintf("k%02d=%s", i, strings.Repeat("A", 250))
+	}
+	rawGet(t, env, "/nowhere", "traceparent", "00-"+inTrace+"-"+inParent+"-01",
+		"tracestate", strings.Join(members, ","))
+	logs.wait(t, "http request", unmatchedRoute, 1)
+	spans := serverSpans(exp, "GET")
+	if len(spans) != 1 {
+		t.Fatalf("%d server spans, want 1: %+v", len(spans), exp.GetSpans())
+	}
+	if ts := spans[0].SpanContext.TraceState(); ts.Len() != 0 {
+		t.Errorf("the server span carries the client's tracestate: %d members, %d bytes", ts.Len(), len(ts.String()))
+	}
+}
+
 // One HTTP request: a server span with database child spans, and its log
 // line carries the same trace_id and span_id. Queries outside a request
 // (background work) get no spans; query arguments are not recorded.
@@ -267,7 +308,8 @@ func TestTracingRequestHasDBChildSpans(t *testing.T) {
 	const title = "Quarterly CONTENT-FIXTURE plan"
 	c.expect("POST", "/api/documents", map[string]string{"title": title}, http.StatusCreated)
 	exp.Reset()
-	c.do("GET", "/api/documents", nil, "traceparent", "00-"+inTrace+"-"+inParent+"-01")
+	c.do("GET", "/api/documents", nil, "traceparent", "00-"+inTrace+"-"+inParent+"-01",
+		"tracestate", "vendor=CLIENT-STATE")
 
 	rec := logs.wait(t, "http request", "GET /api/documents", 1)[0]
 	spans := serverSpans(exp, "GET /api/documents")
@@ -286,6 +328,11 @@ func TestTracingRequestHasDBChildSpans(t *testing.T) {
 	}
 	checkDBChildren(t, exp.GetSpans(), srv)
 	checkNoSecretAttrs(t, exp.GetSpans(), name, password, "CONTENT-FIXTURE", c.cookie())
+	for _, s := range exp.GetSpans() {
+		if ts := s.SpanContext.TraceState(); ts.Len() != 0 {
+			t.Errorf("span %q carries the client's tracestate %q (#352)", s.Name, ts.String())
+		}
+	}
 
 	exp.Reset()
 	if _, err := env.srv.DB.Exec(context.Background(), "SELECT 1"); err != nil {
