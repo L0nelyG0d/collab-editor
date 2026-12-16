@@ -446,8 +446,8 @@ func TestSyncJoinWaveMemoryBounded(t *testing.T) {
 	})
 	// #258: the bound must catch a regression. Here every join in progress
 	// holds 1.5 MiB more until its SYNC_DONE, three times its share: about
-	// 48 MiB more at the peak with the 32 join slots, which a bound at the
-	// join budget plus 20% (76.8 MiB) let through.
+	// 48 MiB more at the peak with the 32 join slots, about 70 MiB in all,
+	// which the old bound at the join budget plus 20% (76.8 MiB) let through.
 	t.Run("bloated joins are caught", func(t *testing.T) {
 		grew := joinWave(t, 3*joinShare)
 		if grew <= bound {
@@ -457,10 +457,15 @@ func TestSyncJoinWaveMemoryBounded(t *testing.T) {
 	})
 }
 
-// syncHeapBound is how much the sync memory tests let the heap grow.
+// syncHeapBound is how much the sync memory tests let the heap grow: twice
+// the documented ceiling of the opening state with the default limits, the
+// join slots times one share each (32 x 512 KiB = 16 MiB, README "Sync
+// memory"). The other half is for what those limits leave out: the buffers
+// of up to 200 sockets and pgx's read buffers. Measured: 17-18 MiB for the
+// wave, about 11 MiB for 32 joins of 8 MiB snapshots, about 1 MiB for one
+// join of a 100 MiB log (#258).
 func syncHeapBound() int64 {
-	limit := defaultSyncLimits.MaxJoinBytes
-	return limit + limit/5
+	return 2 * int64(defaultSyncLimits.MaxJoins) * joinShare
 }
 
 // joinWave runs the reconnect wave on a new server and returns the peak

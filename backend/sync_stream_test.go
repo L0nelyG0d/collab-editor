@@ -206,7 +206,7 @@ func heapGrowth(f func()) int64 {
 // #226: the join budget bounds the memory of the opening state, also for a
 // document larger than the whole budget (a 100 MiB log) and for snapshots
 // of several MiB, where loading copies the state more than once. The heap
-// grows by at most the join limit plus 20%.
+// grows by at most syncHeapBound.
 func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 	limit := defaultSyncLimits.MaxJoinBytes
 	bound := syncHeapBound()
