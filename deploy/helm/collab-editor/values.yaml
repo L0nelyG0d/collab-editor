@@ -167,8 +167,9 @@ ingress:
   # response alone when it is smaller than minResponseBodyBytes, already has
   # a Content-Encoding (the server's precompressed .gz assets, see
   # backend/static.go) or answers without Accept-Encoding. WebSocket upgrades
-  # (/api/sync) pass through: the 101 carries no body and the connection is
-  # handed over uncompressed.
+  # (/api/documents/{id}/ws) pass through: the 101 carries no body and the
+  # connection is handed over uncompressed. minResponseBodyBytes must be 1 or
+  # more (Traefik reads 0 as its default of 1024).
   compress:
     enabled: true
     encodings: [br, gzip]

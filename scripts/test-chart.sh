@@ -325,7 +325,7 @@ done
 echo "ok 12 - every container has CPU and memory requests and limits, in prod and dev"
 
 # 13. Edge compression (#341). The app Ingress (not the obs redirect, whose
-# 302 has no body) runs HSTS, the rate limit and then compress, so a request
+# 302 carries only its status text) runs HSTS, the rate limit and then compress, so a request
 # the limiter rejects is never compressed.
 for ns in collab-dev collab-prod; do
 	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
@@ -343,13 +343,13 @@ for ns in collab-dev collab-prod; do
 	hsts_first "$ns" "$out"
 done
 obs="$(render_ns collab-prod | template obs-redirect.yaml)"
-! grep -q -- '-compress@kubernetescrd' <<<"$obs" || fail "the obs Ingress runs compress; its 302 has no body"
+! grep -q -- '-compress@kubernetescrd' <<<"$obs" || fail "the obs Ingress runs compress; its 302 carries only its status text"
 off="$(render_ns collab-prod --set ingress.compress.enabled=false)" || fail "compress.enabled=false does not render: $off"
 ! grep -q 'collab-editor-compress' <<<"$off" || fail "ingress.compress.enabled=false still renders or references the compress Middleware"
 grep -q 'router.middlewares: collab-prod-collab-editor-hsts@kubernetescrd,collab-prod-collab-editor-ratelimit@kubernetescrd$' <<<"$off" \
 	|| fail "ingress.compress.enabled=false changed the rest of the chain"
 for bad in 'ingress.compress.encodings=null' 'ingress.compress.encodings={}' 'ingress.compress.encodings={deflate}' 'ingress.compress.encodings={br,br}' \
-	'ingress.compress.minResponseBodyBytes=null' 'ingress.compress.minResponseBodyBytes=-1' 'ingress.compress.minResponseBodyBytes=10.5'; do
+	'ingress.compress.minResponseBodyBytes=null' 'ingress.compress.minResponseBodyBytes=-1' 'ingress.compress.minResponseBodyBytes=0' 'ingress.compress.minResponseBodyBytes=10.5'; do
 	if out="$(render_ns collab-prod --set "$bad")"; then fail "--set $bad rendered"; fi
 	grep -q 'ingress.compress' <<<"$out" || fail "--set $bad refused, but not by the compress check: $out"
 done
