@@ -1,6 +1,6 @@
 # Data model
 
-Version 1.0 · checked against `main` on 2026-12-14. Source of truth: [`backend/db/schema.sql`](../../backend/db/schema.sql) (schema version 1); the table list in [`_docs/plan.md`](../../_docs/plan.md) is checked against it by `TestSchemaMatchesPlan`.
+Version 1.1 · checked against branch `issue-193-job-queue` on 2026-12-16. Source of truth: [`backend/db/schema.sql`](../../backend/db/schema.sql) (schema version 3); the table list in [`_docs/plan.md`](../../_docs/plan.md) is checked against it by `TestSchemaMatchesPlan`.
 
 ## 1. Entities
 
@@ -68,7 +68,7 @@ erDiagram
   }
 ```
 
-Service tables without relations: `rate_limits` (key, count, limit, reset_at), `job_runs` (job, ran_at), `schema_version` (one row: version, hash, applied_at).
+Service tables without relations: `rate_limits` (key, count, limit, reset_at), `jobs` (the background job queue: id, kind, unique_key, payload, state, attempts, max_attempts, run_at, locked_until, last_error, created_at, finished_at), `job_runs` (job, ran_at; kept only for the rollout of #193), `schema_version` (one row: version, hash, applied_at).
 
 ## 2. Tables
 
@@ -82,10 +82,11 @@ Service tables without relations: `rate_limits` (key, count, limit, reset_at), `
 | `doc_versions` | Named versions | Opaque Yjs state; counted for the document's owner |
 | `user_usage` | Per-owner counters | `docs_count`, `stored_bytes` kept by triggers |
 | `rate_limits` | Fixed-window counters of login and register attempts | Shared by every pod; no password or token in a key |
-| `job_runs` | Last run of cluster-wide jobs | The hourly purge claims its run here |
+| `jobs` | Background job queue (#193, `backend/jobs.go`) | Workers on every pod take ready rows with `FOR UPDATE SKIP LOCKED`; a taken job is `running` and leased until `locked_until`; a failed one goes back to `queued` after a backoff and is `dead` after `max_attempts`; `last_error` holds at most 1000 bytes of valid UTF-8 (#349). While a row with a `unique_key` exists, enqueueing that key again does nothing: the hourly purge (`purge_trash`) uses one key per hour |
+| `job_runs` | Obsolete: the hourly purge's claim before #193 | Nothing new writes it; kept only so pods older than #193 keep working during a rollout. Dropped later (section 5) |
 | `schema_version` | Applied schema version and SHA-256 | Gate for applying `schema.sql` ([ADR-0007](../adr/0007-versioned-schema-gate.md)) |
 
-Indexes beyond the primary keys: `documents (owner_id)`, `documents (trashed_at)` partial, `doc_members (user_id)`, `doc_versions (doc_id, created_at DESC)`.
+Indexes beyond the primary keys: `documents (owner_id)`, `documents (trashed_at)` partial, `doc_members (user_id)`, `doc_versions (doc_id, created_at DESC)`, `jobs (unique_key)` unique, `jobs (run_at)` partial (`queued` and `running` rows, the workers' poll).
 
 ## 3. Invariants
 
@@ -103,6 +104,10 @@ Indexes beyond the primary keys: `documents (owner_id)`, `documents (trashed_at)
 | Update log rows | Compaction after more than 200 rows past the snapshot |
 | Trashed documents | 30 days after `trashed_at`, then purged with their rows (cascade) |
 | `rate_limits` rows | End of their window; deleted by the hourly purge |
+| `jobs` rows, `done` | 7 days after `finished_at` (`jobDoneRetention`); deleted by the hourly purge |
+| `jobs` rows, `dead` | 30 days after `finished_at` (`jobDeadRetention`), time to read `last_error` ([alerts runbook](../../_docs/alerts.md)); deleted by the hourly purge |
+| `jobs` rows, `queued` or `running` | Until a worker finishes them. A row of a kind no pod handles any more (after a rollback) is never deleted: delete it by hand |
+| `job_runs` | Until the table is dropped (section 5); one row, never grows |
 | Saved versions | Deleted by their author or the owner, or with the document |
 | Cursors and presence | Never stored (relayed only) |
 | Offline copy on a device | Until sign-out, session end or lost access, which clear it |
@@ -111,6 +116,9 @@ Indexes beyond the primary keys: `documents (owner_id)`, `documents (trashed_at)
 
 Edit `backend/db/schema.sql` idempotently (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), raise the `-- schema-version: N` line, update the table list in `_docs/plan.md` and this file. The server applies a newer version at start under an advisory lock with short lock timeouts; an older file is never applied, so a rollback does not undo newer DDL.
 
+**Dropping `job_runs`.** A later schema version (`DROP TABLE IF EXISTS job_runs`) removes it once no pod older than #193 can run: #193 is deployed to prod and dev and a rollback to an image before it is no longer planned. A pod older than #193 on that schema keeps serving, but its hourly purge fails and logs an error until it is replaced.
+
 ## Change log
 
 - 1.0 (#268): first version.
+- 1.1 (#193, #351): the `jobs` queue table, its retention, and `job_runs` marked obsolete with when it is dropped.
