@@ -27,6 +27,10 @@ type fanoutOpts struct {
 	onReceive func(payload string) bool // see pgFanout.onReceive
 	tune      func(h *hub)              // e.g. compactAfter
 	idlePing  time.Duration             // see pgFanout.idlePing
+	flush     time.Duration             // default 5ms
+	// asMain runs the fan-out on the hub's context, as main.go does, so
+	// that Shutdown stops it.
+	asMain bool
 }
 
 // testListenURL is the direct URL for LISTEN: TEST_DATABASE_LISTEN_URL when
@@ -60,7 +64,11 @@ func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout)
 	if o.tune != nil {
 		o.tune(srv.hub)
 	}
-	f := newPGFanout(pool, testListenURL(), 5*time.Millisecond, srv.hub)
+	flush := 5 * time.Millisecond
+	if o.flush > 0 {
+		flush = o.flush
+	}
+	f := newPGFanout(pool, testListenURL(), flush, srv.hub)
 	f.channel = channel
 	f.onReceive = o.onReceive
 	if o.idlePing > 0 {
@@ -68,6 +76,9 @@ func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout)
 	}
 	srv.hub.fan = f
 	ctx, cancel := context.WithCancel(context.Background())
+	if o.asMain {
+		ctx, cancel = srv.hub.ctx, srv.Shutdown
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -793,5 +804,28 @@ func TestFanoutRoomQueueIsBounded(t *testing.T) {
 	rm.applyRemote()
 	if q := rm.remoteQ; q.stale || len(q.items) != 0 || h.stats.remoteQueued.Load() != 0 {
 		t.Fatalf("after taking: %d items, stale %v, %d bytes", len(q.items), q.stale, h.stats.remoteQueued.Load())
+	}
+}
+
+// Updates acked just before a graceful shutdown still reach the other pods
+// (#355): pod A, wired as main.go does, is shut down right after the ACK,
+// before its next flush.
+func TestFanoutShutdownFlushesPending(t *testing.T) {
+	t.Parallel()
+	a, b, _, _ := fanoutPair(t, fanoutOpts{flush: time.Second, asMain: true}, fanoutOpts{})
+	s := a.sharedDoc()
+	owner := joinPeer(a, s.owner, s.id)
+	viewer := joinPeer(b, s.viewer, s.id)
+	owner.write(1, "last words")
+	a.srv.Shutdown()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, f, err := viewer.w.conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("the row acked before pod A shut down never reached pod B: %v", err)
+	}
+	if f[0] != msgUpdate || binary.BigEndian.Uint64(f[1:9]) != 1 || string(f[9:]) != "last words" {
+		t.Fatalf("pod B's viewer got %x", f)
 	}
 }
