@@ -14,5 +14,6 @@ Why the main architectural choices were made. One file per decision, numbered, n
 | [0008](0008-pgbouncer-transaction-mode.md) | Optional in-cluster PgBouncer in transaction mode | accepted, off by default |
 | [0009](0009-alerts-to-telegram-with-ai-responder.md) | Alerts to Telegram with a read-only AI responder | accepted |
 | [0010](0010-external-api-resilience.md) | Resilience rules for external APIs | accepted, PR #265 in review |
+| [0011](0011-telegram-access-notifications.md) | Outbound Telegram access-request notifications | accepted |
 
 Pending: the capacity plan for 100K users and cross-pod collaboration (#176).
