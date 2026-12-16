@@ -7,14 +7,22 @@ The team's register of real defects and unfinished work. Optional ideas belong i
 - Priority: **P1** data loss, security or a blocked release; **P2** a real defect with limited effect; **P3** minor
 - Status: `open`, `in progress`, `handoff` (free to continue now, see the last issue comment), `in review` (waits for QA or the reviewer), `blocked`, `solved`
 
-Register reconciled with `main` at `625f873` on 2026-12-16 (#347). Merge references below concern repository changes. Live checks are cited separately.
+Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge references below concern repository changes. Live checks are cited separately.
 
 ## Overview
 
 | ID | Priority | Problem | Issue | Status | Held by / branch |
 |---|---|---|---|---|---|
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
-| P-34 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in progress | `issue-363-trash-rerender` |
+| P-29 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
+| P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in progress | `issue-363-trash-rerender` |
+
+## Details
+
+### P-29 Chaos Game Day drills not run
+- **Where:** `docs/infra/chaos-game-day.md` (plan), `docs/infra/RUNBOOKS.md`, `docs/infra/postmortem-01.md`
+- **Done:** runbooks for 5 failure modes; postmortem-01 on the 2026-12-14 stale deploy rollback (#281), every fact from issues, PRs and the Actions API; a drill plan with exact commands for a pod loss and an AI provider failure. Nothing was run against AWS.
+- **Left:** someone with AWS access and the owner's window runs both drills, commits the evidence to `docs/infra/chaos/` and fills the results table; then QA checks the four criteria of #344.
 
 ## Solved
 
@@ -49,11 +57,11 @@ Move the row here with the merge commit; delete it after the next full check.
 | P-25 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | [`c88244c`](https://github.com/L0nelyG0d/collab-editor/commit/c88244c) |
 | P-26 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | [`e96afd5`](https://github.com/L0nelyG0d/collab-editor/commit/e96afd5) |
 | P-27 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | [`dba850e`](https://github.com/L0nelyG0d/collab-editor/commit/dba850e) |
-| P-29 | Compaction interrupted a streaming snapshot join | #247 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
-| P-30 | Presence dropped while waiting for a join slot | #255 | [`d517ac4`](https://github.com/L0nelyG0d/collab-editor/commit/d517ac4) |
-| P-31 | Compaction at the streamed row sequence forced a resync | #256 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
-| P-32 | Repeated snapshot decompression on partial reads | #257 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
-| P-33 | Heap regression threshold missed excessive join memory | #258 | [`d517ac4`](https://github.com/L0nelyG0d/collab-editor/commit/d517ac4) |
+| P-30 | Compaction interrupted a streaming snapshot join | #247 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
+| P-31 | Presence dropped while waiting for a join slot | #255 | [`d517ac4`](https://github.com/L0nelyG0d/collab-editor/commit/d517ac4) |
+| P-32 | Compaction at the streamed row sequence forced a resync | #256 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
+| P-33 | Repeated snapshot decompression on partial reads | #257 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
+| P-34 | Heap regression threshold missed excessive join memory | #258 | [`d517ac4`](https://github.com/L0nelyG0d/collab-editor/commit/d517ac4) |
 
 ## Historical investigation notes
 
