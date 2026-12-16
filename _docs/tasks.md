@@ -58,4 +58,5 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 317 | metrics-server add-on installs 2 replicas; the #188 node sizing assumes 1 | 188 | bug, infra, finops |
 | 319 | App containers have no CPU limit (#11 criterion 7) | 11 | bug, infra, devops |
 | 321 | Cluster Autoscaler never starts: ClusterRole lacks resource.k8s.io read access | 188 | bug, infra, devops |
-| 347 | Reconcile the problem register, README and course progress with main | — | documentation |
+| 344 | Document two controlled drills, a real incident and five recovery procedures | 70, 71 | feature, infra, observability |
+| 347 | Reconcile the problem register, README and course progress with main | — | documentation, infra |
