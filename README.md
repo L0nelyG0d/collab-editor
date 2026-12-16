@@ -8,6 +8,8 @@ Live: https://collabeditor.com
 - Dev: https://dev.collabeditor.com (the `collab-dev` release, its own database)
 - Observability: https://obs.collabeditor.com (redirects to the CloudWatch RED dashboard; AWS console login)
 
+The course originally requested a .kz domain. On 14 December 2026 the instructor approved .com for this project ([_docs/rules.md, section 3](_docs/rules.md)).
+
 How the hostnames are routed: `_docs/deploy.md`, "Hostnames".
 
 The stack:
@@ -140,16 +142,19 @@ Look at the queue with `SELECT kind, state, count(*) FROM jobs GROUP BY 1, 2;` a
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    B["Browser · React and TipTap"] <-->|Yjs| I[(IndexedDB)]
+    B -->|HTTPS and WSS| E["ALB and Traefik"]
+    E -->|REST| A["Go API"]
+    E <-->|WebSocket| R["Document rooms"]
+    A --> D[(PostgreSQL)]
+    R <-->|Snapshots and updates| D
+    W["Job workers"] <-->|Job queue| D
+    D -.->|Optional LISTEN/NOTIFY| R
 ```
-browser                                   Go server                         PostgreSQL
-───────                                   ─────────                         ──────────
-React pages ── REST (src/services) ──────▶ /api/... handlers ──────────────▶ users, documents,
-                                                                             doc_members, doc_versions
-TipTap ⇄ Y.Doc ⇄ CollabProvider ══ WS ═══▶ /api/documents/{id}/ws
-              ⇅                            one room per document:          doc_updates (log),
-          IndexedDB                        joins and updates in one order   documents.snapshot
-          (offline copy)
-```
+
+REST handlers and rooms share the Go process. Cross-pod fan-out defaults to off. See [Cross-pod sync](#cross-pod-sync) for its limits.
 
 The **sync protocol** uses binary WebSocket frames whose first byte is the type; integers are big-endian, and the server never decodes Yjs data.
 
