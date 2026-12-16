@@ -16,7 +16,7 @@ Go: `pgx/v5`, `golang.org/x/crypto`, `golang-jwt/jwt/v5`, `coder/websocket`. npm
 ## Tables (`backend/db/schema.sql`, idempotent, applied by the migrate Job before a rollout, checked at startup, #295)
 | table | columns |
 |---|---|
-| users | id bigserial pk, username text unique, password_hash text, created_at |
+| users | id bigserial pk, username text unique, password_hash text, telegram_chat_id text null, created_at |
 | documents | id uuid pk, owner_id fk users, title text, snapshot bytea null, snapshot_seq bigint default 0, last_seq bigint default 0, log_bytes bigint default 0, version_bytes bigint default 0, link_role text null in ('viewer','editor'), trashed_at null, created_at, updated_at |
 | doc_updates | doc_id fk documents on delete cascade, seq bigint, data bytea, pk (doc_id, seq) |
 | doc_members | doc_id fk cascade, user_id fk cascade, role text in ('editor','viewer'), added_by fk users null (on delete set null), added_at, pk (doc_id, user_id) |
@@ -50,6 +50,7 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_ve
 - Storage limits (temporary, configurable): 100 documents per owner, 50 saved versions per document, 200 MB per owner (snapshots, update log and versions). Membership limit (temporary, configurable, #207): a user is a member of at most 1,000 documents they do not own; sharing with them, approving their request or a transfer that keeps them as an editor past it answers 422, a role change of an existing member passes, and leaving a document makes room. Concurrent additions can pass it by the requests that race; users already past it keep their memberships. The trash counts until a document is deleted for good. Creating, copying, saving a version or transferring over a limit answers 422 with a message for the user; a transfer is judged by the new owner's limits. Deleting a version frees its count and bytes at once. Usage is read from per-owner counters (`user_usage`, with `documents.log_bytes` and `version_bytes`) that database triggers keep equal to a recount of the rows. A live write re-checks the writer's editing role and is refused with 4403 when it is gone. A version saved while a transfer runs waits for it and is judged by the owner who then stores it.
 - Editors are trusted (#46). The server relays awareness and Yjs updates without interpreting them, so any member with the editor role can change the cursor name or colour shown to others, change comment authors, or store a malformed update or compaction that breaks the document. Viewers cannot write. Grant editing rights only to trusted people and use version history and restore to recover document content.
 - AI actions (#264) call the Gemini API (`GEMINI_API_KEY`, optional `GEMINI_MODEL`, default `gemini-2.5-flash`) with only the text the caller sends; nothing is stored. Each try has a 10 s timeout; 429, 5xx, network errors and timeouts are retried twice with exponential backoff and jitter. After 5 failures in a row a circuit breaker refuses calls for 30 s, then lets one trial through. The endpoint returns 503 when there is no key, a provider call fails, or the breaker is open. An open breaker returns `{"error":"ai_unavailable"}`. A refused or empty answer returns 422. The answer is plain text. Tests use a local fake server, never the real API.
+- Access-request notifications (#339) call the Telegram Bot API `sendMessage` (`TELEGRAM_BOT_TOKEN`, optional `TELEGRAM_API_BASE_URL`, default `https://api.telegram.org`) asynchronously after `POST /api/documents/{id}/access-requests` inserts a new row (`RowsAffected == 1`) and the owner has a linked `telegram_chat_id` (`PUT /api/me/telegram`, `^-?[0-9]{1,32}$`, empty or `null` unlinks). Each try has a 10 s timeout; 429, 5xx, network errors and timeouts are retried twice with exponential backoff and jitter; 5 consecutive failures open a 30 s circuit breaker. Without `TELEGRAM_BOT_TOKEN` notifications are a no-op; `requestAccess` always answers 202. Tests use a local fake server, never the real API.
 - Errors are `{"error":"<message>"}`.
 - Secrets come from environment variables (`DATABASE_URL`, `JWT_SECRET` of 32+ bytes); none is committed.
 
@@ -60,7 +61,8 @@ The owner is `documents.owner_id`; `doc_members` holds everyone else. `schema_ve
 | POST /api/register `{username,password}` | 201 `{id,username}` + cookie | 400, 409, 429, 503 |
 | POST /api/login `{username,password}` | 200 `{id,username}` + cookie | 400, 401, 429, 503 |
 | POST /api/logout | 204 | 403 |
-| GET /api/me | 200 `{id,username}` | 401 |
+| GET /api/me | 200 `{id,username,telegramChatId?}` | 401 |
+| PUT /api/me/telegram `{chatId}` (digits `^-?[0-9]{1,32}$`, empty or `null` unlinks) | 200 `{id,username,telegramChatId?}` | 400, 401 |
 | GET /api/documents `?q=` (title search, at most 100 characters, valid UTF-8 without NUL) `?trashed=1` (own trash) `?limit=` (1 to 100, default 50) `?cursor=` | 200 `{documents:[Document],next_cursor?}` one page, newest `updatedAt` first (trash: most recently trashed first); `next_cursor` is absent on the last page | 400, 401 |
 | POST /api/documents `{title}` | 201 Document | 400, 401, 422 |
 | GET /api/documents/{id} | 200 Document | 401, 404 |
