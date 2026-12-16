@@ -127,6 +127,10 @@ For a different instance identifier, substitute it in the log group path. If the
 
 Slow-query logging is a separate follow-up that needs a parameter-group and cost review.
 
+**Background job failing or dead (#193)**
+
+There is no separate alarm: a job that fails logs `job failed; retrying` at warn level, and one that used up its attempts logs `job dead` at error level with its kind, id and last error, so it counts in the responder's app error logs (below). Grafana Explore → Loki: `{namespace="collab-prod", container="app"} |= "job "`. In the database: `SELECT id, kind, attempts, last_error, finished_at FROM jobs WHERE state = 'dead' ORDER BY id DESC LIMIT 20;`. Fix the cause, then queue it again: `UPDATE jobs SET state = 'queued', attempts = 0, run_at = now(), finished_at = NULL WHERE id = ...;`. A purge job that is dead is harmless for an hour: the next hour enqueues its own (README, "Background jobs").
+
 **Alert did not arrive**
 Lambda logs (command above). `cannot read secret …` means step 4 was not done; `does not look like a bot token` means a typo or a space in the pasted token; `Telegram HTTP 400: chat not found` means a wrong chat id or the bot is not in the group; `Telegram HTTP 401` means a wrong token.
 

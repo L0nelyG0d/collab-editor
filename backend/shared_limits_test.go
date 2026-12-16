@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,9 +285,10 @@ func TestRunStopsOnInvalidRateLimitVariable(t *testing.T) {
 	}
 }
 
-// Two servers (two pools, as two pods) purge at the same tick: the purge runs
-// once, and once again only when the next hour comes. It also deletes the
-// expired rate-limit rows and keeps the live ones.
+// Two servers (two pools, as two pods) schedule and work the purge job at the
+// same tick (#183, through the job queue since #193): the purge runs once,
+// and once again only when the next hour comes. It also deletes the expired
+// rate-limit rows and keeps the live ones.
 //
 // Not parallel: it purges every expired document and limiter row.
 func TestPurgeRunsOncePerClusterHour(t *testing.T) {
@@ -304,8 +306,20 @@ func TestPurgeRunsOncePerClusterHour(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec("DELETE FROM job_runs WHERE job = $1", purgeJob)
-	t.Cleanup(func() { _, _ = podA.Exec(context.Background(), "DELETE FROM job_runs WHERE job = $1", purgeJob) })
+	cleanupPurgeJobs(t, podA)
+
+	var runs atomic.Int32
+	queue := func(pod *pgxpool.Pool) *jobQueue {
+		h := purgeJobHandler(pod)
+		run := h.Run
+		h.Run = func(ctx context.Context, j job) error {
+			runs.Add(1)
+			return run(ctx, j)
+		}
+		return newJobQueue(pod, map[string]jobHandler{purgeJob: h})
+	}
+	pods := []*pgxpool.Pool{podA, podB}
+	queues := []*jobQueue{queue(podA), queue(podB)}
 
 	c, _ := env.registered()
 	prefix := env.srv.limiter.prefix
@@ -322,30 +336,27 @@ func TestPurgeRunsOncePerClusterHour(t *testing.T) {
 		}
 		return ok
 	}
-	tick := func() int {
+	// tick: both pods enqueue the hour's purge, then both workers look for
+	// a job at once. It returns how many purges ran.
+	tick := func() int32 {
 		t.Helper()
+		runs.Store(0)
 		var wg sync.WaitGroup
-		ran := make([]bool, 2)
 		start := make(chan struct{})
-		for i, pod := range []*pgxpool.Pool{podA, podB} {
+		for i := range pods {
 			wg.Go(func() {
 				<-start
-				r, _, err := purgeOnce(ctx, pod)
-				if err != nil {
+				if _, err := enqueuePeriodic(ctx, pods[i], purgeJob, purgeInterval); err != nil {
+					t.Errorf("pod %d enqueue: %v", i, err)
+				}
+				if _, err := queues[i].runOnce(ctx); err != nil {
 					t.Errorf("pod %d: %v", i, err)
 				}
-				ran[i] = r
 			})
 		}
 		close(start)
 		wg.Wait()
-		n := 0
-		for _, r := range ran {
-			if r {
-				n++
-			}
-		}
-		return n
+		return runs.Load()
 	}
 
 	for hour := range 3 {
@@ -364,13 +375,26 @@ func TestPurgeRunsOncePerClusterHour(t *testing.T) {
 		if !exists("SELECT 1 FROM rate_limits WHERE key = $1", prefix+fmt.Sprintf("live-%d", hour)) {
 			t.Fatalf("hour %d: live rate-limit row deleted", hour)
 		}
+		if exists("SELECT 1 FROM jobs WHERE kind = $1 AND state <> 'done'", purgeJob) {
+			t.Fatalf("hour %d: a purge job is not done", hour)
+		}
 		// Another tick within the same hour: nobody purges.
 		if n := tick(); n != 0 {
 			t.Fatalf("hour %d: the purge ran again %d times within the hour", hour, n)
 		}
-		// The next hour.
-		exec("UPDATE job_runs SET ran_at = ran_at - interval '1 hour' WHERE job = $1", purgeJob)
+		// The next hour: the hour's key no longer names the current hour.
+		exec("UPDATE jobs SET unique_key = unique_key || '-before-' || id WHERE kind = $1", purgeJob)
 	}
+}
+
+// cleanupPurgeJobs deletes the purge jobs now and when the test ends, so the
+// current hour has none.
+func cleanupPurgeJobs(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	if _, err := db.Exec(t.Context(), "DELETE FROM jobs WHERE kind = $1", purgeJob); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(context.Background(), "DELETE FROM jobs WHERE kind = $1", purgeJob) })
 }
 
 // The purge never waits on a rate-limit row that a login or register attempt
@@ -385,10 +409,6 @@ func TestPurgeSkipsLockedRateLimitRows(t *testing.T) {
 	env := newTestEnv(t)
 	db := env.srv.DB
 	ctx := t.Context()
-	if _, err := db.Exec(ctx, "DELETE FROM job_runs WHERE job = $1", purgeJob); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = db.Exec(context.Background(), "DELETE FROM job_runs WHERE job = $1", purgeJob) })
 
 	prefix := env.srv.limiter.prefix
 	held, free := prefix+"expired-held", prefix+"expired-free"
@@ -409,9 +429,8 @@ func TestPurgeSkipsLockedRateLimitRows(t *testing.T) {
 
 	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	ran, _, err := purgeOnce(pctx, db)
-	if err != nil || !ran {
-		t.Fatalf("purge with a held rate-limit row: ran=%v err=%v, want it to skip the row and commit", ran, err)
+	if _, err := purgeExpired(pctx, db); err != nil {
+		t.Fatalf("purge with a held rate-limit row: %v, want it to skip the row and commit", err)
 	}
 	if err := attempt.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -451,16 +470,12 @@ func TestLimiterUsesDatabaseClockForPurge(t *testing.T) {
 	env.clock.Advance(-2 * limitWindow)
 	ctx := t.Context()
 	db := env.srv.DB
-	if _, err := db.Exec(ctx, "DELETE FROM job_runs WHERE job = $1", purgeJob); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = db.Exec(context.Background(), "DELETE FROM job_runs WHERE job = $1", purgeJob) })
 	key := "skew-purge"
 	if wait := takeAttempt(t, env.srv.limiter, []string{key}, []int{1}); wait != 0 {
 		t.Fatalf("first attempt refused for %v", wait)
 	}
-	if ran, _, err := purgeOnce(ctx, db); err != nil || !ran {
-		t.Fatalf("purge: ran=%v, err=%v", ran, err)
+	if _, err := purgeExpired(ctx, db); err != nil {
+		t.Fatalf("purge: %v", err)
 	}
 	if wait := takeAttempt(t, env.srv.limiter, []string{key}, []int{1}); wait <= 0 || wait > limitWindow {
 		t.Errorf("attempt after purge on a slow pod returned wait %v, want a live database window", wait)

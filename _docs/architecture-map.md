@@ -8,7 +8,8 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 
 | File | Responsibility | Depends on |
 |---|---|---|
-| `main.go` | Environment config, start, hourly purge (`purgeOnce` in `documents.go`: one pod per hour via `pg_try_advisory_xact_lock` and `job_runs`), graceful shutdown, `healthcheck` and `migrate` subcommands; `migrate_error.go`: the migrate failure log without host, user, database or server message (#299) | `server.go`, `store.go` |
+| `main.go` | Environment config, start, background jobs (`startJobs` in `jobs.go`), graceful shutdown (HTTP, sockets, then running jobs), `healthcheck` and `migrate` subcommands; `migrate_error.go`: the migrate failure log without host, user, database or server message (#299) | `server.go`, `store.go` |
+| `jobs.go` | Background job queue in PostgreSQL (#193, table `jobs`): `enqueueJob` (also inside a request's transaction), `enqueuePeriodic` (one job per period of the database clock), workers per pod taking jobs with `FOR UPDATE SKIP LOCKED`, lease and retake after a dead pod, retries with backoff, `dead` after `max_attempts`, graceful stop. The hourly purge (`purgeJobHandler` / `purgeExpired` in `documents.go`) is its first job | `documents.go`, `main.go` |
 | `server.go` | `Server`, **all routes** (`Handler`), CSRF guard (`guardWrites`, `sameOrigin`), JSON helpers, `/healthz` | every handler file |
 | `auth.go` | Register, log in, log out, JWT cookie (`__Host-session` when `COOKIE_SECURE`, else `session`, #294), `requireAuth` | `ratelimit.go`, `store.go` |
 | `ratelimit.go` | Login and register limits in the `rate_limits` table (database-clock windows, bounded key buckets, atomic admission and 503 when the database is down), limit variables, `clientIP`, known-device cookie | `db/schema.sql` |
