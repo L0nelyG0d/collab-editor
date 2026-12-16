@@ -35,6 +35,7 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-23 | P2 | #190 owner steps: `apply_immediately` would apply other pending RDS changes; the fallback would log parameter values | #350 | in review | PR #329, `issue-193-job-queue` |
 | P-24 | P3 | `DATA_MODEL.md`, ADR 0004 and a comment still describe the `job_runs` purge; no `jobs` retention | #351 | in review | PR #329, `issue-193-job-queue` |
 | P-25 | P3 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | open | |
+| P-26 | P3 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | in review | PR #329, `issue-193-job-queue` |
 
 ## Details
 
