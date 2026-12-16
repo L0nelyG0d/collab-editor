@@ -1,8 +1,15 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { fullTime } from '../lib/time'
 import { FakeApi } from '../test/fakeApi'
 import { renderApp } from '../test/renderApp'
 import { sortNewestFirst } from './DashboardPage'
+
+// Each document row formats its last edit with fullTime once per render: counting the calls counts row renders.
+vi.mock('../lib/time', async (importOriginal) => {
+  const time = await importOriginal<typeof import('../lib/time')>()
+  return { ...time, fullTime: vi.fn(time.fullTime) }
+})
 
 function signedIn() {
   const api = new FakeApi()
@@ -427,6 +434,23 @@ describe('dashboard paging (#179)', () => {
       await screen.findByText(`Moved “${title}” to the trash.`)
     }
   }
+
+  it('moves one document to the trash without drawing the other rows again (#359)', async () => {
+    const api = withDocs(50)
+    const { user } = renderApp(api.services())
+    await screen.findByRole('link', { name: 'Doc 1' })
+    const row = rowFor('Doc 1')
+
+    vi.mocked(fullTime).mockClear()
+    await user.click(within(row).getByRole('button', { name: 'Move “Doc 1” to the trash' }))
+    await user.click(within(row).getByRole('button', { name: 'Move to trash' }))
+    await screen.findByText('Moved “Doc 1” to the trash.')
+
+    expect(rows()).toHaveLength(49)
+    // Only the row being trashed is drawn again (its question, then "Moving…"); the other 49 are left as they are.
+    // Drawing every row on each removal made emptying a page cost seconds of CPU (#359).
+    expect(vi.mocked(fullTime).mock.calls.length).toBeLessThanOrEqual(2)
+  })
 
   it('never says the list is empty while more documents remain (#209)', async () => {
     const api = withDocs(51)
