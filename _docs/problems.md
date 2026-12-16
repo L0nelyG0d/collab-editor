@@ -36,10 +36,16 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-24 | P3 | `DATA_MODEL.md`, ADR 0004 and a comment still describe the `job_runs` purge; no `jobs` retention | #351 | in review | PR #329, `issue-193-job-queue` |
 | P-25 | P3 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | open | |
 | P-26 | P3 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | in review | PR #329, `issue-193-job-queue` |
+| P-27 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
 | P-27 | P2 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | in review | `issue-117-otel-traces`, PR #348 |
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 
 ## Details
+
+### P-27 Chaos Game Day drills not run
+- **Where:** `docs/infra/chaos-game-day.md` (plan), `docs/infra/RUNBOOKS.md`, `docs/infra/postmortem-01.md`
+- **Done:** runbooks for 5 failure modes; postmortem-01 on the 2026-12-14 stale deploy rollback (#281), every fact from issues, PRs and the Actions API; a drill plan with exact commands for a pod loss and an AI provider failure. Nothing was run against AWS.
+- **Left:** someone with AWS access and the owner's window runs both drills, commits the evidence to `docs/infra/chaos/` and fills the results table; then QA checks the four criteria of #344.
 
 ### P-21 A failed Secret apply prints the Secret
 - **Where:** the three `kubectl apply -f -` of the runtime Secret in `scripts/deploy-eks.sh`
