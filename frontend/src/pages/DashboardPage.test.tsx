@@ -6,10 +6,8 @@ import { renderApp } from '../test/renderApp'
 import { sortNewestFirst } from './DashboardPage'
 
 // Each document row formats its last edit with fullTime once per render: counting the calls counts row renders.
-vi.mock('../lib/time', async (importOriginal) => {
-  const time = await importOriginal<typeof import('../lib/time')>()
-  return { ...time, fullTime: vi.fn(time.fullTime) }
-})
+// `spy` keeps the real implementations.
+vi.mock('../lib/time', { spy: true })
 
 function signedIn() {
   const api = new FakeApi()
