@@ -263,7 +263,7 @@ func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
 // me handles GET /api/me.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
-	writeJSON(w, http.StatusOK, userJSON{ID: u.ID, Username: u.Username, TelegramChatID: u.TelegramChatID})
+	writeJSON(w, http.StatusOK, userJSON(u))
 }
 
 type telegramLinkRequest struct {

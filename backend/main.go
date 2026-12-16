@@ -107,10 +107,10 @@ type config struct {
 
 func configFromEnv(getenv func(string) string) (config, error) {
 	c := config{
-		Port:        getenv("PORT"),
-		DatabaseURL: getenv("DATABASE_URL"),
-		JWTSecret:   getenv("JWT_SECRET"),
-		StaticDir:   getenv("STATIC_DIR"),
+		Port:               getenv("PORT"),
+		DatabaseURL:        getenv("DATABASE_URL"),
+		JWTSecret:          getenv("JWT_SECRET"),
+		StaticDir:          getenv("STATIC_DIR"),
 		GeminiKey:          getenv("GEMINI_API_KEY"),
 		GeminiModel:        getenv("GEMINI_MODEL"),
 		TelegramBotToken:   getenv("TELEGRAM_BOT_TOKEN"),
