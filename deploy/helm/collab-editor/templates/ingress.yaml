@@ -40,6 +40,44 @@ spec:
     # otherwise not send the header.
     forceSTSHeader: true
 {{- end }}
+{{- with .Values.ingress.compress }}
+{{- if .enabled }}
+{{- if not (kindIs "slice" .encodings) }}
+{{- fail "ingress.compress.encodings must be a list of zstd, br and gzip (#341)" }}
+{{- end }}
+{{- if not .encodings }}
+{{- fail "ingress.compress.encodings must list at least one of zstd, br and gzip (#341)" }}
+{{- end }}
+{{- range .encodings }}
+{{- if not (has (toString .) (list "zstd" "br" "gzip")) }}
+{{- fail (printf "ingress.compress.encodings: %q is not zstd, br or gzip (#341)" (toString .)) }}
+{{- end }}
+{{- end }}
+{{- if ne (len .encodings) (len (uniq .encodings)) }}
+{{- fail "ingress.compress.encodings lists an encoding twice (#341)" }}
+{{- end }}
+{{- if not (or (kindIs "float64" .minResponseBodyBytes) (kindIs "int64" .minResponseBodyBytes) (kindIs "int" .minResponseBodyBytes)) }}
+{{- fail "ingress.compress.minResponseBodyBytes must be a number (#341)" }}
+{{- end }}
+{{- if or (lt (float64 .minResponseBodyBytes) 0.0) (ne (float64 .minResponseBodyBytes) (float64 (int64 .minResponseBodyBytes))) }}
+{{- fail (printf "ingress.compress.minResponseBodyBytes must be a whole number of 0 or more, got %v (#341)" .minResponseBodyBytes) }}
+{{- end }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "collab.name" $ }}-compress
+  labels: {{- include "collab.labels" $ | nindent 4 }}
+spec:
+  compress:
+    # In order of preference (#341).
+    encodings:
+      {{- range .encodings }}
+      - {{ toString . }}
+      {{- end }}
+    minResponseBodyBytes: {{ int64 .minResponseBodyBytes }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -49,8 +87,9 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
     # HSTS first (#284): Traefik runs the chain in order, and the rate limit
-    # answers 429 itself without calling the next middleware.
-    traefik.ingress.kubernetes.io/router.middlewares: {{ if .Values.ingress.hsts.enabled }}{{ .Release.Namespace }}-{{ include "collab.name" . }}-hsts@kubernetescrd,{{ end }}{{ .Release.Namespace }}-{{ include "collab.name" . }}-ratelimit@kubernetescrd
+    # answers 429 itself without calling the next middleware. Compress last
+    # (#341), so a request the limiter rejects is never compressed.
+    traefik.ingress.kubernetes.io/router.middlewares: {{ if .Values.ingress.hsts.enabled }}{{ .Release.Namespace }}-{{ include "collab.name" . }}-hsts@kubernetescrd,{{ end }}{{ .Release.Namespace }}-{{ include "collab.name" . }}-ratelimit@kubernetescrd{{ if .Values.ingress.compress.enabled }},{{ .Release.Namespace }}-{{ include "collab.name" . }}-compress@kubernetescrd{{ end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   rules:

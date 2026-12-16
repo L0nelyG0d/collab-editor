@@ -94,6 +94,16 @@ The certificate and the HTTPS listener were created in the console and imported 
 
 HSTS (#277): Traefik sends `Strict-Transport-Security: max-age=31536000; includeSubDomains` through a `headers` Middleware in the chart (`ingress.hsts` in `values.yaml`; `forceSTSHeader`, because TLS ends at the ALB). It is the first middleware of every Ingress (#284): Traefik runs the chain in order and the rate limit answers its 429 itself, so a middleware after it never sees that response. `includeSubDomains` is on since #289 (every subdomain is HTTPS only); `preload` stays off. A new subdomain must serve HTTPS from its first day. Check after a deploy with `curl -sI https://collabeditor.com | grep -i strict`. `make test-chart` renders the chart and checks it. SSL Labs (2026-12-15): A+ on both ALB addresses, see `docs/infra/tls-proof.png`. To roll HSTS back, serve `max-age=0` over HTTPS (set `ingress.hsts.maxAge: 0`) rather than removing the header, so browsers forget the pin.
 
+Compression (#341, §3.3): Traefik compresses responses through a `compress` Middleware on the app Ingress (`ingress.compress` in `values.yaml`): Brotli first, then gzip, for bodies of 1024 bytes or more. The chain is HSTS, the rate limit, then compress, so a rejected request is never compressed; the `obs.` redirect has no body and no compress. Traefik leaves a response alone when it already has a `Content-Encoding`: the server sends its precompressed `.gz` assets itself (`backend/static.go`) to a client that accepts gzip, so `Accept-Encoding: gzip` alone does not show whether Traefik compresses. Check after a deploy with Brotli, which only Traefik speaks:
+
+```sh
+asset="$(curl -s https://collabeditor.com/ | grep -o '/assets/[^"]*\.js' | head -1)"
+curl -s -o /dev/null -D - -H 'Accept-Encoding: br' "https://collabeditor.com$asset" | grep -i '^content-encoding'   # br
+curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' "https://collabeditor.com$asset" | grep -i '^content-encoding' # gzip
+```
+
+WebSocket sync (`wss://…/api/sync`) passes through uncompressed: the upgrade answer has no body and Traefik hands the connection over as it is. After a deploy, open one document in two browsers and check that edits appear in both. To turn compression off, set `ingress.compress.enabled: false`. `make test-chart` (check 13) renders and checks it.
+
 ### Hostnames (#289, #250)
 
 All four names are Route 53 alias A records to the one ALB, which ends TLS with one certificate for `collabeditor.com` and `*.collabeditor.com`; Traefik routes by Host.
