@@ -82,9 +82,43 @@ variable "vpc_cni_prefix_delegation" {
   default = true
 }
 
+# #190, option A (owner decision 2026-12-16): the load tiers run on
+# db.t4g.micro and the report shows where it breaks; no larger class.
 variable "db_instance_class" {
   type    = string
   default = "db.t4g.micro"
+}
+
+# Statements slower than this many milliseconds are logged (#190).
+variable "db_log_min_duration_ms" {
+  type    = number
+  default = 250
+
+  validation {
+    condition     = var.db_log_min_duration_ms >= 100 && floor(var.db_log_min_duration_ms) == var.db_log_min_duration_ms
+    error_message = "db_log_min_duration_ms must be a whole number of at least 100 (lower floods the log group and its cost)."
+  }
+}
+
+# false is the fallback if RDS refuses log_parameter_max_length (#350): the
+# slow-statement log is switched off (log_min_duration_statement = -1) rather
+# than logging statements with their bound values; pg_stat_statements
+# (normalized statements, no values) still answers the load-test questions.
+variable "db_slow_query_log" {
+  type    = bool
+  default = true
+}
+
+# false is the revert of #190 (#360): the instance goes back to the RDS default
+# group, default.postgres16, set explicitly. parameter_group_name is
+# optional+computed in hashicorp/aws 6.75.0, so removing the argument would
+# keep the custom group in state and plan no change. The custom group stays
+# defined (unattached, no cost) so that this apply never destroys a group the
+# instance still uses; a later change removes aws_db_parameter_group.main once
+# the instance shows default.postgres16 (_docs/deploy.md "Database parameters").
+variable "db_custom_parameter_group" {
+  type    = bool
+  default = true
 }
 
 # GitHub OIDC subject prefix. The repo uses immutable subjects

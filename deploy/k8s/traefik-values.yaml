@@ -96,6 +96,55 @@ ports:
 log:
   format: json
 
+# OpenTelemetry tracing to Grafana Cloud Tempo (#117, _docs/alerts.md
+# "Traces"). Off, and it stays off until #358 is fixed: Traefik v3 has no
+# supported way to ignore a client's trace context (its entry point reads
+# traceparent/tracestate before any middleware, forwardedHeaders covers only
+# X-Forwarded-*), so with tracing on a client's sampled traceparent makes
+# Traefik export a span, with the client's tracestate, for every one of its
+# requests, whatever sampleRate says. The recommended setting is this flag
+# off and the app at tracing.sampleRatio 0.05 (1 in 20 requests traced).
+# tracing.otlp.enabled is the flag; while it is false the chart renders no
+# --tracing argument. For the owner's check only (_docs/alerts.md owner
+# steps 4-5): create the Secret otel-traces in namespace traefik first (keys
+# "endpoint" and "authorization", the same as the app's), then, in this file
+# through a pull request (scripts/deploy-eks.sh upgrades Traefik with this
+# file on every deploy, so a --set would not last), set enabled: true and add
+#   sampleRate: 1
+# under tracing, with the app at sampleRatio "1"; after the check set it back
+# to false and remove sampleRate the same day. Once #358 is fixed, whole
+# traces are sampleRate x the app's sampleRatio of requests, and Traefik also
+# exports a span of its own for sampleRate of all requests (#352).
+# sampleRate stays out while tracing is off: any --tracing argument
+# switches Traefik's tracing on.
+# The endpoint and the token reach Traefik only as environment variables
+# from the Secret; Kubernetes expands $(VAR) in the arguments, so neither is
+# in this file or in the pod spec. optional: true keeps Traefik starting
+# while the Secret does not exist (tracing off). Traefik sends a W3C
+# traceparent to the app, which continues the trace.
+tracing:
+  otlp:
+    enabled: false
+    http:
+      enabled: true
+      endpoint: "$(OTLP_TRACES_ENDPOINT)/v1/traces"
+      headers:
+        Authorization: "$(OTLP_TRACES_AUTHORIZATION)"
+
+env:
+  - name: OTLP_TRACES_ENDPOINT
+    valueFrom:
+      secretKeyRef:
+        name: otel-traces
+        key: endpoint
+        optional: true
+  - name: OTLP_TRACES_AUTHORIZATION
+    valueFrom:
+      secretKeyRef:
+        name: otel-traces
+        key: authorization
+        optional: true
+
 resources:
   requests:
     cpu: 100m

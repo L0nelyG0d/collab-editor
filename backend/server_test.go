@@ -120,6 +120,9 @@ func TestConfigFromEnv(t *testing.T) {
 			if want.RateLimits == (rateLimits{}) {
 				want.RateLimits = defaultRateLimits // unset variables keep the defaults
 			}
+			if want.Tracing.SampleRatio == 0 {
+				want.Tracing = tracingConfig{SampleRatio: defaultTraceSampleRatio} // tracing off (#117)
+			}
 			if want.Fanout == (fanoutSettings{}) {
 				// Fan-out off, listening on DATABASE_URL (#184).
 				want.Fanout = fanoutSettings{Flush: defaultFanoutFlush, ListenURL: want.DatabaseURL}

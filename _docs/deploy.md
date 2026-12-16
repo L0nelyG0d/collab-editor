@@ -343,7 +343,7 @@ How it works:
 
 - One release named `pgbouncer` per app namespace, image `edoburu/pgbouncer` (Docker Hub) pinned by digest in `values.yaml`, scanned with Trivy by the PgBouncer workflow (accepted findings with reasons and an expiry of 2027-03-01, never a CRITICAL: `.github/quality/pgbouncer-trivy.rego`).
 - **Transaction pooling.** The app's pool (`DATABASE_URL`) goes through the Service `pgbouncer.<namespace>.svc.cluster.local:6432` in plain TCP (the pod network stays in the VPC's private subnets) with `default_query_exec_mode=cache_describe`. PgBouncer connects to RDS with TLS (`sslmode=require`, like the app did).
-- **Session connections stay direct.** `DATABASE_LISTEN_URL` is always the direct RDS URL. Whatever needs one server session (the `LISTEN` connection of #184, a session-level advisory lock, a plain `SET`, a temporary table) must use it, never `DATABASE_URL`; the Semgrep rule `go-session-state-through-pool` fails a pull request that sends such state through the pool (#231). Today's locks are transaction-scoped (`pg_advisory_xact_lock` for the schema, `pg_try_advisory_xact_lock` for the trash purge) and work through PgBouncer. Count one direct connection per app pod on top of the pools.
+- **Session connections stay direct.** `DATABASE_LISTEN_URL` is always the direct RDS URL. Whatever needs one server session (the `LISTEN` connection of #184, a session-level advisory lock, a plain `SET`, a temporary table) must use it, never `DATABASE_URL`; the Semgrep rule `go-session-state-through-pool` fails a pull request that sends such state through the pool (#231). Today's locks are transaction-scoped (`pg_advisory_xact_lock` for the schema; the job queue of #193, which runs the trash purge, takes jobs with one `FOR UPDATE SKIP LOCKED` statement) and work through PgBouncer. Count one direct connection per app pod on top of the pools.
 - **Password.** PgBouncer reads user, password, host and database from `DATABASE_LISTEN_URL` in the namespace's runtime Secret at pod start and writes its userlist into memory (`files/start.sh`). No password is in git, values, the ConfigMap or the logs. After a password change, re-run the deploy, then `kubectl -n <namespace> rollout restart deployment/pgbouncer`.
 - **A PgBouncer pod that stops** (a rollout, a node drain, an eviction with a grace period) fails no app query (#234). Its preStop hook waits 5 s for the Service to drop the pod, then sends SIGTERM: PgBouncer (>= 1.23) stops taking new clients but keeps serving the ones it has, and exits once they have all disconnected. On the PgBouncer route the app chart sets `DB_MAX_CONN_LIFETIME` to `pgbouncer.maxConnLifetime` (30s, plus a tenth as jitter) instead of `db.maxConnLifetime`, so the pool closes each connection to the stopping pod within about 35 s and dials the other replica. Clients still connected after `drainSeconds` (45) get SIGINT, a fast exit that closes them; the next query on such a connection fails unless pgx finds it closed first, and a transaction still running at that moment is cut off and fails: pgx can hand out a connection until its lifetime ends, at most about 33 s after SIGTERM, so only a transaction longer than about 12 s (`drainSeconds` minus 33 s) can be cut (sync writes allow 10 s and the limiter 5 s; the hourly trash purge, with a 1-minute limit, can fail once and runs again the next hour). `terminationGracePeriodSeconds` (60) must be at least `drainSeconds` + 15 (the chart refuses less), and the lifetime must end within the drain (`scripts/pgbouncer-test.sh chart` checks it). `scripts/pgbouncer-test.sh stop` runs the app's pool against two replicas and runs the preStop hook in one of them mid-traffic. Not covered: a pod killed without its grace period (SIGKILL, OOM kill, a lost node); each pooled connection to it fails its next query once (`unexpected EOF`), then the pool dials the other replica. A rollout replaces one pod at a time and waits for each pod's drain: the Deployment's `minReadySeconds` (`rollout.minReadySeconds`, by default `drainSeconds` + 5 = 50 s; the chart refuses less) keeps a new pod from counting as available until the old pod it replaced has drained, so the next old pod is stopped only then. Each pod therefore takes about `drainSeconds` + 5 s longer to roll than before: about 2 minutes for prod's 2 replicas and 1 minute for dev, within the 5-minute `helm --wait` and `rollout status` of `deploy-eks.sh`.
 - **Budget.** RDS `max_connections` on `db.t4g.micro` is about 80-110 (check: `SHOW max_connections`); prod and dev share it. Steady state: 40 + 10 + one `LISTEN` per app pod (up to 10 + 2) + admin = 62 + admin. A draining PgBouncer pod keeps its server connections until it exits (up to about 50 s) while its replacement already holds its own, so:
@@ -394,6 +394,87 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 ### Local test
 
 `make test-pgbouncer` (or `scripts/pgbouncer-test.sh`) runs the backend suite through the pinned image in transaction mode in front of a local PostgreSQL, checks the chart, the runtime Secret builder, the Trivy policy and `deploy-eks.sh`'s fallback to direct RDS after a failed app rollout (stubbed tools), and checks that `LISTEN` on the direct URL receives a `NOTIFY` sent through PgBouncer. The PgBouncer workflow runs the same in CI with a SCRAM password.
+
+## Database parameters (#190)
+
+The owner chose option A of #190: the load tiers run on `db.t4g.micro` ($0 extra) and `docs/load-testing/REPORT.md` reports the tier where it breaks and why. No larger class and no resize window. To show why, the instance gets its own parameter group (`aws_db_parameter_group.main` in `infra/environments/prod/main.tf`):
+
+- `log_min_duration_statement = 250` (variable `db_log_min_duration_ms`, at least 100): statements slower than 250 ms go to the PostgreSQL log, exported to `/aws/rds/instance/collab-editor-prod/postgresql` (7 days).
+- `log_parameter_max_length = 0`: those lines carry the SQL text but no parameter values (document updates, password hashes). The slow log is never on without it: `db_slow_query_log = false` (the fallback below) turns the slow log off (`-1`) and drops this parameter together (#350).
+- `shared_preload_libraries = pg_stat_statements` (already the RDS default for postgres16; static, so pending-reboot).
+- `max_connections` stays the class default (about 80-110; PgBouncer 40 + 10, one `LISTEN` per pod, admin headroom fit, see PgBouncer below).
+- Performance Insights is not switched on: whether the Free Plan allows it on this class was not checked; the parameters above give the same answers for the report.
+
+Cost: the group is free. CloudWatch Logs ingestion is free up to 5 GB a month, then about $0.50/GB (ap-southeast-2 list price, check the console); at 250 ms only slow statements are logged, so a normal day adds almost nothing; a load test that saturates the database can log many lines; raise `db_log_min_duration_ms` for that window if the log group grows fast.
+
+### Apply (owner step)
+
+When it takes effect (RDS `ModifyDBInstance`, `DBParameterGroupName`): the apply attaches the new group to the instance at once, whatever `apply_immediately` says; its parameters (dynamic and static) take effect only at a manual reboot, and the maintenance window never applies them. So the apply keeps `apply_immediately = false` (there is no variable for it any more): `true` would add nothing here and would also apply **every other pending modification** of the instance, which the plan cannot show (#350). The reboot restarts the instance prod and dev share: about 1-3 minutes in which both apps answer 503 on `/healthz` and their sockets reconnect. Do it outside a load test and tell the team.
+
+1. Check that the instance has no pending modification. The output must be `{}` (or empty). Otherwise stop and post it on #190: that change belongs to another issue and is decided on its own, not mixed into this apply and reboot:
+
+   ```sh
+   aws rds describe-db-instances --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2 \
+     --query 'DBInstances[0].PendingModifiedValues'
+   ```
+
+2. Plan:
+
+   ```sh
+   cd infra/environments/prod
+   terraform plan -out rds-190.plan
+   ```
+
+   Expected plan: `aws_db_parameter_group.main` is created (3 parameters); `aws_db_instance.main` is updated in place, only `parameter_group_name` from `default.postgres16` to the new group (no `apply_immediately` change); nothing is destroyed. Anything else in the plan belongs to other issues not applied yet: stop and compare with them. Post the plan summary on #190.
+
+3. Apply, check, reboot:
+
+   ```sh
+   terraform apply rds-190.plan
+   aws rds describe-db-instances --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2 \
+     --query 'DBInstances[0].[DBParameterGroups,PendingModifiedValues]'   # the new group, pending-reboot; PendingModifiedValues still {}
+   aws rds reboot-db-instance --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2
+   aws rds wait db-instance-available --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2
+   ```
+
+   `DBParameterGroups` then shows `in-sync`.
+
+4. If the apply fails because RDS refuses `log_parameter_max_length` (the group is created before the instance is touched, so nothing changed on the instance): never remove that parameter alone, since the slow log would then carry every bound value. Plan and apply again with the slow log off instead, and reboot as above:
+
+   ```sh
+   terraform plan -var db_slow_query_log=false -out rds-190.plan
+   ```
+
+   Expected plan as in step 2, except that the group has 2 parameters and the group left tainted by the failed apply is replaced (it was never attached). Check step 1 again before this apply. The group then has `log_min_duration_statement = -1` and no `log_parameter_max_length`; `pg_stat_statements` (normalized statements, no values) still gives the slowest statements for the report. Record on #190 that the fallback was used, and keep `-var db_slow_query_log=false` in later plans until the group is changed again.
+
+Then, as the master user `collab` in the `collab` database (for example from a pod: `kubectl -n collab-prod exec deploy/collab-editor -- ...` with `psql`, or any host in the VPC):
+
+```sql
+SHOW log_min_duration_statement;        -- 250ms (-1 with the fallback)
+SHOW log_parameter_max_length;          -- 0 (not checked with the fallback)
+SHOW shared_preload_libraries;          -- contains pg_stat_statements
+SHOW max_connections;                   -- the class default; record it on #190
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+SELECT calls, round(mean_exec_time::numeric, 2) AS mean_ms, left(query, 80) FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
+```
+
+`/healthz` of prod and dev must be 200 again without any manual step (the pools reconnect). The next `terraform plan` (with `-var db_slow_query_log=false` after the fallback) shows no change.
+
+### Revert (owner step, #360)
+
+Removing `parameter_group_name` from `aws_db_instance.main` is **no revert**: in `hashicorp/aws` 6.75.0 that argument is optional and computed, so Terraform keeps the custom group in state, the plan shows no change and the reboot would restart the shared instance for nothing. The revert sets the default group explicitly with `db_custom_parameter_group = false` (`parameter_group_name = "default.postgres16"`) and keeps `aws_db_parameter_group.main` defined (unattached, free), so the apply never destroys a group the instance still uses. `rds_parameters.tftest.hcl` (run `revert_sets_the_default_parameter_group`) checks that plan offline.
+
+1. Pending check as in step 1 above: `PendingModifiedValues` must be `{}`, otherwise stop and post it on #190.
+2. Plan:
+
+   ```sh
+   cd infra/environments/prod
+   terraform plan -var db_custom_parameter_group=false -out rds-190-revert.plan
+   ```
+
+   Expected plan: `aws_db_instance.main` is updated in place, only `parameter_group_name` from the custom group (`collab-editor-prod-pg16-...`) to `default.postgres16`; nothing is created or destroyed. If `parameter_group_name` does not change, stop: the revert did not take. Add `-var db_slow_query_log=false` too if the fallback was used, so the custom group is not changed in the same apply.
+3. Apply, check, reboot as in step 3 above (`terraform apply rds-190-revert.plan`). `DBParameterGroups` must show `default.postgres16`, `pending-reboot` before the reboot and `in-sync` after it; `/healthz` of prod and dev is 200 again.
+4. Keep it reverted: until a PR on #190 sets the default of `db_custom_parameter_group` to `false` on `main`, pass `-var db_custom_parameter_group=false` to every plan, or the next apply attaches the custom group again. Only after step 3 shows `default.postgres16` `in-sync` may a later change delete `aws_db_parameter_group.main` (with the variable, and `parameter_group_name = "default.postgres16"` as a literal); its plan is 1 to destroy and nothing else. Never delete the group in the same apply as the switch.
 
 ## Troubleshooting
 

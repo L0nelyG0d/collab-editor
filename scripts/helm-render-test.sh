@@ -28,6 +28,10 @@
 #      Needs the traefik chart: TRAEFIK_CHART (a .tgz or a directory), or it
 #      is pulled from https://traefik.github.io/charts. Skipped if neither
 #      works, unless REQUIRE_TRAEFIK_CHART=1 (CI).
+#   7. Traefik tracing (#117) is off by default (no --tracing argument);
+#      with tracing.otlp.enabled=true and a sampleRate it sends OTLP/HTTP to
+#      the endpoint and with the Authorization header of the Secret
+#      otel-traces, both only as $(VAR) references (same chart as 6)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -378,3 +382,21 @@ for want in '^  replicas: 2$' '^      maxSurge: 0$' '^      maxUnavailable: 1$' 
 done
 grep -q '^  maxUnavailable: 1$' <<<"$pdb" || fail "traefik PodDisruptionBudget missing or not maxUnavailable 1: $pdb"
 echo "ok 6 - traefik $traefik_version renders 2 replicas, the PDB, the resources and graceful shutdown"
+
+# 7. Traefik tracing (#117)
+! grep -q -- '--tracing' <<<"$dep" || fail "traefik renders tracing arguments while tracing.otlp.enabled is false: $(grep -- '--tracing' <<<"$dep")"
+for var in OTLP_TRACES_ENDPOINT OTLP_TRACES_AUTHORIZATION; do
+	grep -A5 -- "- name: $var\$" <<<"$dep" | grep -q 'name: otel-traces' || fail "traefik does not read $var from the Secret otel-traces"
+	grep -A5 -- "- name: $var\$" <<<"$dep" | grep -q 'optional: true' || fail "traefik's $var is not optional: Traefik would not start without the Secret"
+done
+helm template traefik "$traefik_chart" -n traefik -f deploy/k8s/traefik-values.yaml \
+	--set tracing.otlp.enabled=true --set-json tracing.sampleRate=0.05 >"$base/traefik-tracing.yaml"
+dep="$(doc Deployment <"$base/traefik-tracing.yaml")"
+for want in '--tracing.otlp=true' '--tracing.otlp.http=true' \
+	'--tracing.otlp.http.endpoint=$(OTLP_TRACES_ENDPOINT)/v1/traces' \
+	'--tracing.otlp.http.headers.Authorization=$(OTLP_TRACES_AUTHORIZATION)' \
+	'--tracing.sampleRate=0.05'; do
+	grep -qF -- "$want" <<<"$dep" || fail "traefik with tracing on lacks $want: $(grep -- '--tracing' <<<"$dep")"
+done
+! grep -qiE 'grafana\.net|Basic ' "$base/traefik-tracing.yaml" || fail "traefik renders an endpoint or token as a literal"
+echo "ok 7 - traefik tracing is off by default; on, it sends OTLP with the Secret's endpoint and token"

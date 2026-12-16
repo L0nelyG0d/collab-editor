@@ -256,6 +256,51 @@ resource "aws_cloudwatch_log_group" "rds_postgresql" {
   retention_in_days = 7
 }
 
+# Database parameters for the load tiers (#190). The owner chose option A:
+# the class stays db.t4g.micro, and REPORT.md shows the tier where it breaks
+# and why. For that the database logs every statement slower than
+# db_log_min_duration_ms (to the CloudWatch log group above) without its
+# parameter values, which can hold document content or password hashes, and
+# loads pg_stat_statements (run CREATE EXTENSION once, _docs/deploy.md).
+# The slow-statement log exists only together with log_parameter_max_length =
+# 0: db_slow_query_log = false (the fallback if RDS refuses that parameter)
+# turns the log off (-1) instead of logging bound values (#350).
+# max_connections keeps the class default (about 80-110 on 1 GiB), which
+# covers PgBouncer's 40 + 10 server connections, one LISTEN connection per
+# pod and admin headroom (#176, #186). The family follows engine_version.
+resource "aws_db_parameter_group" "main" {
+  name_prefix = "${local.name}-pg16-"
+  family      = "postgres16"
+  description = "collab-editor ${var.environment}: slow-query log, pg_stat_statements (#190)"
+
+  parameter {
+    name         = "log_min_duration_statement"
+    value        = var.db_slow_query_log ? tostring(var.db_log_min_duration_ms) : "-1"
+    apply_method = "immediate"
+  }
+
+  dynamic "parameter" {
+    for_each = var.db_slow_query_log ? [1] : []
+    content {
+      name         = "log_parameter_max_length"
+      value        = "0"
+      apply_method = "immediate"
+    }
+  }
+
+  # Static: takes effect after a reboot. pg_stat_statements is the RDS
+  # default for this family; it is set here so that the group says so.
+  parameter {
+    name         = "shared_preload_libraries"
+    value        = "pg_stat_statements"
+    apply_method = "pending-reboot"
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 resource "aws_db_instance" "main" {
   identifier = local.name
 
@@ -274,6 +319,15 @@ resource "aws_db_instance" "main" {
   multi_az               = false
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.database.id]
+  # RDS attaches a new group at once, whatever apply_immediately says; its
+  # parameters take effect only at a manual reboot (never in the maintenance
+  # window). So apply_immediately stays false: true would also apply every
+  # other pending modification of the instance prod and dev share (#350,
+  # _docs/deploy.md "Database parameters").
+  # Revert (#360): db_custom_parameter_group = false sets the RDS default group
+  # explicitly. Removing this argument is no revert: it is optional+computed,
+  # so the custom group would stay attached and the plan would show no change.
+  parameter_group_name = var.db_custom_parameter_group ? aws_db_parameter_group.main.name : "default.postgres16"
 
   enabled_cloudwatch_logs_exports = ["postgresql"]
 

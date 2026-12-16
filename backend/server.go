@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // maxJSONBody caps request bodies of the JSON endpoints.
@@ -52,6 +53,8 @@ type Server struct {
 
 	// Log receives the service logs (logging.go); nil means slog.Default().
 	Log *slog.Logger
+	// Tracer makes the request spans (tracing.go); nil: tracing is off.
+	Tracer trace.Tracer
 
 	limiter *limiter
 	hub     *hub

@@ -101,7 +101,7 @@ func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout)
 			<-done
 		})
 	}
-	waitFor(t, "listener connected", func() bool { return f.listenPID.Load() != 0 })
+	waitForFanout(t, "listener connected", func() bool { return f.listenPID.Load() != 0 })
 	return env, f
 }
 
@@ -114,7 +114,7 @@ func fanoutPair(t *testing.T, a, b fanoutOpts) (*testEnv, *testEnv, *pgFanout, *
 	return ea, eb, fa, fb
 }
 
-func waitFor(t *testing.T, what string, ok func() bool) {
+func waitForFanout(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(wsTimeout)
 	for !ok() {
@@ -278,7 +278,7 @@ func TestFanoutLostNotificationHealsBySeq(t *testing.T) {
 			owner := joinPeer(a, s.owner, s.id)
 			editor := joinPeer(b, s.editor, s.id)
 			owner.write(1, "one")
-			waitFor(t, "the first notification dropped", func() bool { return dropped.Load() == 1 })
+			waitForFanout(t, "the first notification dropped", func() bool { return dropped.Load() == 1 })
 			if tc == "next notification" {
 				owner.write(2, "two")
 				editor.upTo(2)
@@ -308,13 +308,13 @@ func TestFanoutListenerReconnectHeals(t *testing.T) {
 	if _, err := testDB(t).Exec(context.Background(), "SELECT pg_terminate_backend($1)", old); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the listener to notice", func() bool { return fb.listenPID.Load() != old })
+	waitForFanout(t, "the listener to notice", func() bool { return fb.listenPID.Load() != old })
 	const n = 40
 	for i := 2; i <= n; i++ { // written while the listener is down or reconnecting
 		owner.write(uint32(i), fmt.Sprintf("<%d>", i))
 	}
 	editor.upTo(n)
-	waitFor(t, "the listener back", func() bool { return fb.listenPID.Load() != 0 })
+	waitForFanout(t, "the listener back", func() bool { return fb.listenPID.Load() != 0 })
 	if fb.stats.reconnects.Load() == 0 {
 		t.Fatal("no reconnect counted")
 	}
@@ -774,7 +774,7 @@ func TestFanoutBlockedRoomDoesNotStallOthers(t *testing.T) {
 
 	// B's room of X waits on the lock with B's write ...
 	xb.send(1, "x from b")
-	waitFor(t, "B's write to X waiting on the lock", func() bool {
+	waitForFanout(t, "B's write to X waiting on the lock", func() bool {
 		var n int
 		err := testDB(t).QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", lockPID).Scan(&n)
 		return err == nil && n > 0
@@ -782,7 +782,7 @@ func TestFanoutBlockedRoomDoesNotStallOthers(t *testing.T) {
 	// ... and A sends B an item for X.
 	received := fb.stats.received.Load()
 	xa.w.send([]byte{msgAwareness, 'x'})
-	waitFor(t, "B to receive A's cursor in X", func() bool { return fb.stats.received.Load() > received })
+	waitForFanout(t, "B to receive A's cursor in X", func() bool { return fb.stats.received.Load() > received })
 
 	var worst time.Duration
 	for i := range 20 {
@@ -1052,7 +1052,7 @@ func TestFanoutForgedNotificationIsIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitFor(t, "both pods to hear the forgeries", func() bool {
+	waitForFanout(t, "both pods to hear the forgeries", func() bool {
 		return heardA.Load() == int32(len(forgeries)) && heardB.Load() == int32(len(forgeries))
 	})
 	time.Sleep(100 * time.Millisecond) // for the rooms to apply what they heard

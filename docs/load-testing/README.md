@@ -530,6 +530,15 @@ units and in-region data transfer stay under $0.10 an hour at 100K.
 | 75k | 5 × $0.90 | 8 × m7i.xlarge, db.r7g.2xlarge: ≈ $3.30 | ≈ $7.80 |
 | 100k | 7 × $0.90 | 10 × m7i.xlarge, db.r7g.2xlarge: ≈ $3.80 | ≈ $10.10 |
 
+Database class, owner decision on #190 (2026-12-16, option A, $0 extra):
+every tier runs on `db.t4g.micro`; the RDS part of the scale-up column above
+is not bought. REPORT.md records the tier where the database breaks and why:
+RDS CPU, CPU credit balance and connections per tier (CloudWatch), the
+slowest statements from `pg_stat_statements` and the slow-statement log
+(250 ms, `_docs/deploy.md`, "Database parameters"). The run that saturates
+the database is stopped there; note that T4g instances run in unlimited
+credit mode, so a long run at high CPU can add surplus-credit charges.
+
 All seven tiers once: about $30, plus a rerun of each tier whose fixes are
 measured before/after. `rules.md` keeps the project on the AWS Free Plan with
 approval before cloud changes, so none of these runs starts without the

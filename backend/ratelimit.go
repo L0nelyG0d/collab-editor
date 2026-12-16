@@ -114,7 +114,7 @@ func rateLimitsFromEnv(getenv func(string) string) (rateLimits, error) {
 // limiter keeps fixed-window counters in the rate_limits table, one row per
 // key: count, the limit it was last checked against, and the end of its
 // window. Rows whose window is over are reused by the next attempt and
-// deleted by the hourly purge (purgeOnce).
+// deleted by the hourly purge (purgeExpired, run by the purge_trash job).
 type limiter struct {
 	db     *pgxpool.Pool
 	window func() time.Duration

@@ -90,6 +90,7 @@ var postgresTypes = map[string]string{
 	"bigserial": "bigint", "bigint": "bigint", "uuid": "uuid", "text": "text",
 	"bytea": "bytea", "timestamptz": "timestamp with time zone",
 	"timestamp with time zone": "timestamp with time zone", "boolean": "boolean", "integer": "integer",
+	"jsonb": "jsonb",
 }
 
 func planSchema(t *testing.T) schemaContract {
