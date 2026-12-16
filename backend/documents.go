@@ -422,10 +422,10 @@ const (
 	purgeLockID = 7_243_002
 )
 
-// purgeOnce purges the trash and the expired rate_limits rows, unless another
-// process is purging right now (pg_try_advisory_xact_lock) or one already did
-// within the last purgeInterval - purgeSlack (job_runs). ran reports whether
-// this call did the purge; deleted counts the documents.
+// purgeOnce purges the trash and the expired rate_limits and join_pins rows,
+// unless another process is purging right now (pg_try_advisory_xact_lock) or
+// one already did within the last purgeInterval - purgeSlack (job_runs). ran
+// reports whether this call did the purge; deleted counts the documents.
 func purgeOnce(ctx context.Context, db *pgxpool.Pool) (ran bool, deleted int64, err error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -450,6 +450,12 @@ func purgeOnce(ctx context.Context, db *pgxpool.Pool) (ran bool, deleted int64, 
 	// an attempt holds is left for the next hour.
 	if _, err := tx.Exec(ctx, `DELETE FROM rate_limits WHERE key IN (
 		SELECT key FROM rate_limits WHERE reset_at <= statement_timestamp() FOR UPDATE SKIP LOCKED)`); err != nil {
+		return false, 0, err
+	}
+	// Pins left by joins of a pod that is gone (#247); SKIP LOCKED for the
+	// same reason.
+	if _, err := tx.Exec(ctx, `DELETE FROM join_pins WHERE id IN (
+		SELECT id FROM join_pins WHERE until < statement_timestamp() FOR UPDATE SKIP LOCKED)`); err != nil {
 		return false, 0, err
 	}
 	return true, deleted, tx.Commit(ctx)

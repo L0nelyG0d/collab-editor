@@ -1,15 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -194,6 +192,201 @@ func TestSyncJoinWaitsForAFreeSlot(t *testing.T) {
 	}
 }
 
+// #255: an AWARENESS sent while the join waits at the gate is not lost.
+// Its latest state reaches the room once the join is admitted, so the
+// others see the newcomer at once and introduce themselves to it, instead
+// of after the awareness renewal (about 15 s). Only one small frame is kept
+// per waiting socket: a larger one is not, nor the older state it replaces.
+func TestSyncAwarenessWhileWaitingAtGate(t *testing.T) {
+	t.Parallel()
+	large := append([]byte{msgAwareness}, strings.Repeat("a", maxHeldAwareness)...)
+	for _, tt := range []struct {
+		name string
+		sent [][]byte
+		want []byte // what the room gets when the join is admitted; nil: nothing
+	}{
+		{"latest state", [][]byte{{msgAwareness, 1, 1}, {msgAwareness, 2, 2, 2}}, []byte{msgAwareness, 2, 2, 2}},
+		{"too large to keep", [][]byte{{msgAwareness, 1, 1}, large}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			h := env.srv.hub
+			owner, editor := awarenessAtGate(t, env, tt.sent)
+			ownerFrames := readFrames(owner)
+			if tt.want == nil {
+				// The editor's next state, sent after its join, is the first
+				// the owner gets.
+				tt.want = []byte{msgAwareness, 4}
+				editor.send(tt.want)
+			}
+			select {
+			case f := <-ownerFrames.frames:
+				if !bytes.Equal(f, tt.want) {
+					t.Fatalf("the owner got %d bytes %.16x, want the editor's awareness %x", len(f), f, tt.want)
+				}
+			case err := <-ownerFrames.err:
+				t.Fatalf("the owner's socket ended: %v", err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("the awareness the editor sent while its join waited at the gate never reached the owner")
+			}
+			// The owner introduces itself to the newcomer, as clients do.
+			reply := []byte{msgAwareness, 3}
+			owner.send(reply)
+			if f := editor.read(); !bytes.Equal(f, reply) {
+				t.Fatalf("the editor got %x, want the owner's awareness %x", f, reply)
+			}
+			waitGauges(t, h, syncStatsGauges{open: 3, joined: 3}, "everyone joined")
+		})
+	}
+}
+
+// awarenessAtGate joins the owner of a shared document, holds the only join
+// slot with another join, has the editor send frames while its join waits
+// at the gate, then frees the slot and reads the editor's opening state.
+func awarenessAtGate(t *testing.T, env *testEnv, frames [][]byte) (owner, editor *wsClient) {
+	t.Helper()
+	l := defaultSyncLimits
+	l.MaxJoins = 1
+	env.srv.hub.setLimits(l)
+	s := env.sharedDoc()
+	owner, _, _ = env.join(s.owner, s.id)
+	editor, blocker, release := editorAtGate(t, env, s, 1, frames)
+	release()
+	if !readFrames(blocker).untilSyncDone(t, wsTimeout) {
+		t.Fatal("the blocking join got no SYNC_DONE")
+	}
+	if _, last := editor.readSync(); last != 0 {
+		t.Fatalf("the editor's SYNC_DONE at seq %d, want 0", last)
+	}
+	return owner, editor
+}
+
+// editorAtGate holds the only join slot (MaxJoins must be 1) with another
+// join of s's owner, the blocker, and dials s's editor, whose join then waits
+// at the gate. joined is the number of sockets already joined. The editor
+// sends frames, and the room has handled them, before editorAtGate returns;
+// release frees the slot.
+func editorAtGate(t *testing.T, env *testEnv, s sharedDoc, joined int64, frames [][]byte) (editor, blocker *wsClient, release func()) {
+	t.Helper()
+	h := env.srv.hub
+	held, hold := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	release = func() { releaseOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release) // runs before the server shuts down
+	h.onWrite = func(f []byte) {
+		if f[0] == msgSyncDone {
+			holdOnce.Do(func() { close(held); <-hold })
+		}
+	}
+	other := s.owner.createDoc("Other")["id"].(string)
+	blocker, res, err := env.dial(s.owner, other)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	select {
+	case <-held:
+	case <-time.After(wsTimeout):
+		t.Fatal("the blocking join never reached SYNC_DONE")
+	}
+
+	editor, res, err = env.dial(s.editor, s.id)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	atGate := syncStatsGauges{open: joined + 2, joining: 1, joined: joined + 1}
+	waitGauges(t, h, atGate, "the editor's join at the gate")
+	for _, f := range frames {
+		editor.send(f)
+	}
+	// Every frame is read, and the room has handled them, before the join
+	// is admitted.
+	deadline := time.Now().Add(wsTimeout)
+	for h.stats.framesIn.Load() < uint64(len(frames)) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the server read %d frames, want %d", h.stats.framesIn.Load(), len(frames))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the read loop posts the frame it just read
+	rm := h.acquire(s.id, false)
+	done := make(chan struct{})
+	rm.post(func() { close(done) })
+	<-done
+	h.release(rm)
+	waitGauges(t, h, atGate, "the editor still at the gate")
+	return editor, blocker, release
+}
+
+// #353: the AWARENESS a socket sent while its join waited at the gate goes
+// to the room only when the join is admitted. A join refused while it
+// waited drops it: the room never sees the cursor and name of a user whose
+// access was removed, or of a socket to a document trashed meanwhile, and
+// nothing of it is kept or stored.
+func TestSyncAwarenessAtGateDroppedWhenJoinRefused(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		refuse func(t *testing.T, s sharedDoc)
+		code   websocket.StatusCode
+	}{
+		{"membership removed", func(t *testing.T, s sharedDoc) {
+			eu := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+			if r := s.owner.do("DELETE", "/api/documents/"+s.id+"/members/"+eu, nil); r.Code != http.StatusNoContent {
+				t.Fatalf("remove the editor = %d %s, want 204", r.Code, r.Raw)
+			}
+		}, closeForbidden},
+		// Trashed through another server, so this one's room stays open and
+		// only the join's own check finds it.
+		{"document trashed elsewhere", func(t *testing.T, s sharedDoc) {
+			if _, err := testDB(t).Exec(context.Background(),
+				"UPDATE documents SET trashed_at = now() WHERE id = $1::uuid", s.id); err != nil {
+				t.Fatal(err)
+			}
+		}, closeNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			h := env.srv.hub
+			l := defaultSyncLimits
+			l.MaxJoins = 1
+			h.setLimits(l)
+			s := env.sharedDoc()
+			owner, _, _ := env.join(s.owner, s.id)
+			viewer, _, _ := env.join(s.viewer, s.id)
+			editor, blocker, release := editorAtGate(t, env, s, 2, [][]byte{{msgAwareness, 1, 1}})
+			ownerFrames := readFrames(owner)
+
+			tt.refuse(t, s)
+			release()
+			if !readFrames(blocker).untilSyncDone(t, wsTimeout) {
+				t.Fatal("the blocking join got no SYNC_DONE")
+			}
+			editor.expectClose(tt.code)
+			waitGauges(t, h, syncStatsGauges{open: 3, joined: 3}, "the refused join gone")
+
+			// The room handles frames in order, so a broadcast of the held
+			// state would reach the owner before the viewer's next state.
+			mark := []byte{msgAwareness, 9}
+			viewer.send(mark)
+			select {
+			case f := <-ownerFrames.frames:
+				if !bytes.Equal(f, mark) {
+					t.Fatalf("the owner got %x before the viewer's awareness %x: the awareness held for the refused join was broadcast", f, mark)
+				}
+			case err := <-ownerFrames.err:
+				t.Fatalf("the owner's socket ended: %v", err)
+			case <-time.After(wsTimeout):
+				t.Fatal("the viewer's awareness never reached the owner")
+			}
+			if n, last := storedUpdates(t, s.id); n != 0 || last != 0 {
+				t.Fatalf("stored %d rows, last seq %d, want none", n, last)
+			}
+		})
+	}
+}
+
 // A client that stops reading is dropped once its live queue passes the cap
 // (8 MiB by default); the others in the room keep receiving every update.
 func TestSyncSlowReaderDroppedAtQueueCap(t *testing.T) {
@@ -312,14 +505,51 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // A reconnect wave: 200 sockets open at once to documents with a 1 MiB
-// state. The heap stays under the join byte limit plus 20% above where it
-// started, and every socket reaches SYNC_DONE. The clients are slow, as on
-// real networks: nothing is read for the first second, and both ends have
-// small socket buffers, so the state waits in the server's heap, where the
-// limit applies, instead of in loopback buffers of megabytes. Not parallel: it measures the heap of the whole test process.
-// The GC runs at 10% growth so the samples show live memory, as GOMEMLIMIT
-// makes it in the pod, not garbage waiting for a lazy collection.
+// state. The heap stays within syncHeapBound above where it started, and
+// every socket reaches SYNC_DONE. The clients are slow, as on real
+// networks: nothing is read for the first second, and both ends have small
+// socket buffers, so the state waits in the server's heap, where the limit
+// applies, instead of in loopback buffers of megabytes. Not parallel: it
+// measures the heap of the whole test process. The GC runs at 10% growth so
+// the samples show live memory, as GOMEMLIMIT makes it in the pod, not
+// garbage waiting for a lazy collection.
 func TestSyncJoinWaveMemoryBounded(t *testing.T) {
+	bound := syncHeapBound()
+	t.Run("wave", func(t *testing.T) {
+		grew := joinWave(t, 0)
+		if grew > bound {
+			t.Errorf("heap grew %d MiB, want at most %d MiB", grew>>20, bound>>20)
+		}
+	})
+	// #258: the bound must catch a regression. Here every join in progress
+	// holds 1.5 MiB more until its SYNC_DONE, three times its share: about
+	// 48 MiB more at the peak with the 32 join slots, about 70 MiB in all,
+	// which the old bound at the join budget plus 20% (76.8 MiB) let through.
+	t.Run("bloated joins are caught", func(t *testing.T) {
+		grew := joinWave(t, 3*joinShare)
+		if grew <= bound {
+			t.Errorf("joins holding 1.5 MiB more each grew the heap by %d MiB, within the bound of %d MiB: "+
+				"the bound misses this regression", grew>>20, bound>>20)
+		}
+	})
+}
+
+// syncHeapBound is how much the sync memory tests let the heap grow: twice
+// the documented ceiling of the opening state with the default limits, the
+// join slots times one share each (32 x 512 KiB = 16 MiB, README "Sync
+// memory"). The other half is for what those limits leave out: the buffers
+// of up to 200 sockets and pgx's read buffers. Measured: 17-18 MiB for the
+// wave, about 11 MiB for 32 joins of 8 MiB snapshots, about 1 MiB for one
+// join of a 100 MiB log (#258).
+func syncHeapBound() int64 {
+	return 2 * int64(defaultSyncLimits.MaxJoins) * joinShare
+}
+
+// joinWave runs the reconnect wave on a new server and returns the peak
+// heap growth. With bloat, every join holds that many bytes more from its
+// opening state until its SYNC_DONE (a regression to test the bound with).
+func joinWave(t *testing.T, bloat int) int64 {
+	t.Helper()
 	env := newTestEnv(t)
 	limit := defaultSyncLimits.MaxJoinBytes
 	c, _ := env.registered()
@@ -338,75 +568,59 @@ func TestSyncJoinWaveMemoryBounded(t *testing.T) {
 		WHERE id = ANY($1::uuid[])`, ids, size); err != nil {
 		t.Fatal(err)
 	}
-
-	// The same server behind a listener with small send buffers.
-	ts := httptest.NewUnstartedServer(env.srv.Handler())
-	ts.Config.ConnState = func(conn net.Conn, state http.ConnState) {
-		if state == http.StateNew {
-			conn.(*net.TCPConn).SetWriteBuffer(16 << 10) //nolint:errcheck // best effort
+	if bloat > 0 {
+		// Each document's state is one STATE message: one per join.
+		var mu sync.Mutex
+		var held [][]byte
+		env.srv.hub.onWrite = func(f []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch f[0] {
+			case msgState:
+				held = append(held, make([]byte, bloat))
+			case msgSyncDone:
+				if n := len(held); n > 0 {
+					held[n-1] = nil
+					held = held[:n-1]
+				}
+			}
 		}
 	}
-	ts.Start()
-	t.Cleanup(ts.Close)
-	t.Cleanup(env.srv.Shutdown) // runs first: closes the WebSocket connections
 
-	defer debug.SetGCPercent(debug.SetGCPercent(10))
-	runtime.GC()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	base := ms.HeapAlloc
-	var peak atomic.Uint64
-	stop := make(chan struct{})
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		var ms runtime.MemStats
-		for {
-			runtime.ReadMemStats(&ms)
-			if ms.HeapAlloc > peak.Load() {
-				peak.Store(ms.HeapAlloc)
-			}
-			select {
-			case <-stop:
-				return
-			case <-time.After(2 * time.Millisecond):
-			}
-		}
-	}()
+	// The same server behind a listener with small send buffers.
+	ts := slowServer(env)
 
 	var done atomic.Int32
 	errs := make(chan error, sockets)
-	var wg sync.WaitGroup
-	for i := range sockets {
-		wg.Go(func() {
-			conn, err := dialSlow(env, ts.URL, readers[i%users], ids[i%docs])
-			if err != nil {
-				errs <- err
-				return
-			}
-			time.Sleep(time.Second)
-			if err := discardUntilSyncDone(conn); err != nil {
-				errs <- err
-				return
-			}
-			done.Add(1)
-		})
-	}
-	wg.Wait()
-	close(stop)
-	<-sampled
+	grew := heapGrowth(func() {
+		var wg sync.WaitGroup
+		for i := range sockets {
+			wg.Go(func() {
+				conn, err := dialSlow(env, ts.URL, readers[i%users], ids[i%docs])
+				if err != nil {
+					errs <- err
+					return
+				}
+				time.Sleep(time.Second)
+				if err := discardUntilSyncDone(conn); err != nil {
+					errs <- err
+					return
+				}
+				done.Add(1)
+			})
+		}
+		wg.Wait()
+	})
 	close(errs)
 	for err := range errs {
 		t.Error(err)
 	}
-	grew := int64(peak.Load()) - int64(base)
-	t.Logf("heap grew %d MiB over %d MiB at the start; join limit %d MiB", grew>>20, base>>20, limit>>20)
+	t.Logf("heap grew %d MiB; join limit %d MiB, %d MiB with the default join slots", grew>>20, limit>>20,
+		int64(defaultSyncLimits.MaxJoins)*joinShare>>20)
 	if n := done.Load(); n != sockets {
 		t.Errorf("%d of %d sockets reached SYNC_DONE", n, sockets)
 	}
-	if bound := limit + limit/5; grew > bound {
-		t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
-	}
+	return grew
 }
 
 // dialSlow opens the sync socket of docID on the server at base as c, with

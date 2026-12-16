@@ -166,6 +166,20 @@ ingress:
     maxAge: 31536000
     includeSubDomains: true
     preload: false
+  # Response compression at the edge (#341, final-project-requirements.md
+  # §3.3): a Traefik compress Middleware on the app Ingress, after HSTS and
+  # the rate limit. Traefik picks the first encoding in this list that the
+  # client accepts (Brotli, then gzip; zstd is also valid) and leaves a
+  # response alone when it is smaller than minResponseBodyBytes, already has
+  # a Content-Encoding (the server's precompressed .gz assets, see
+  # backend/static.go) or answers without Accept-Encoding. WebSocket upgrades
+  # (/api/documents/{id}/ws) pass through: the 101 carries no body and the
+  # connection is handed over uncompressed. minResponseBodyBytes must be 1 or
+  # more (Traefik reads 0 as its default of 1024).
+  compress:
+    enabled: true
+    encodings: [br, gzip]
+    minResponseBodyBytes: 1024
 
 # obs.<domain> (#289): a 302 to the observability dashboard, whose own login
 # protects it (today the CloudWatch RED dashboard: AWS console login). Not
