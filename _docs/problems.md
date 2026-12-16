@@ -7,38 +7,15 @@ The team's register of real defects and unfinished work. Optional ideas belong i
 - Priority: **P1** data loss, security or a blocked release; **P2** a real defect with limited effect; **P3** minor
 - Status: `open`, `in progress`, `handoff` (free to continue now, see the last issue comment), `in review` (waits for QA or the reviewer), `blocked`, `solved`
 
-Last full check: 2026-12-10, `main` at `f95e0d8`.
+Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge references below concern repository changes. Live checks are cited separately.
 
 ## Overview
 
 | ID | Priority | Problem | Issue | Status | Held by / branch |
 |---|---|---|---|---|---|
-| P-01 | P1 | Login limits are shared by all users in production | #30 | in review, then a live check | `issue-30-trusted-proxies` (replaces PR #36) |
-| P-02 | P1 | Compaction can delete updates while two pods overlap | #31 | in review | PR #37, `issue-31-compaction-overlap` |
-| P-03 | P1 | HTTPS on collabeditor.com: live, HSTS live, SSL Labs A+; subdomains in review | #11 | in review, then the owner's import, plan approval and apply | #289, `issue-289-subdomains` |
-| P-04 | P1 | No browser tests on `main` | #9 | in review | PR #38, `issue-9-e2e` |
-| P-06 | P2 | Log out deletes unsynced edits of closed documents | #32 | in review | `issue-32-logout-unsynced`, PR #83 (replaces PR #39); review fixes for #87 (mark kept until the local copy loaded), #95 (never cleared while read-only) and #96 (cleared without the local copy when this session set it) |
-| P-07 | P2 | No storage limits per user | #33 | in review | PR #41, `issue-33-storage-limits` |
-| P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
-| P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
-| P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | in review | `issue-214-invalid-text` |
-| P-13 | P1 | One slow sync join holds the join gate, so no document opens on the pod | #225 | in review | `issue-182-sync-memory`, PR #219 |
-| P-14 | P2 | The sync join budget does not bound memory for large logs or snapshots | #226 | in review | `issue-182-sync-memory`, PR #219 |
-| P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
-| P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
-| P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
-| P-18 | P1 | `production` environment has no branch policy, allows self-review and admin bypass | #296 | in review (then owner settings + apply) | `issue-296-prod-env-guard` |
-| P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
-| P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
-| P-21 | P2 | A failed `kubectl apply` of the runtime Secret prints its values into the public Actions log | #315 | in review | `issue-315-secret-apply-stderr` |
-| P-22 | P3 | A failed job's error cut mid-UTF-8 or holding NUL is not recorded on a UTF8 database; the job waits for its lease | #349 | in review | PR #329, `issue-193-job-queue` |
-| P-23 | P2 | #190 owner steps: `apply_immediately` would apply other pending RDS changes; the fallback would log parameter values | #350 | in review | PR #329, `issue-193-job-queue` |
-| P-24 | P3 | `DATA_MODEL.md`, ADR 0004 and a comment still describe the `job_runs` purge; no `jobs` retention | #351 | in review | PR #329, `issue-193-job-queue` |
-| P-25 | P3 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | open | |
-| P-26 | P3 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | in review | PR #329, `issue-193-job-queue` |
-| P-27 | P2 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | in review | `issue-117-otel-traces`, PR #348 |
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 | P-29 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
+| P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in progress | `issue-363-trash-rerender` |
 
 ## Details
 
@@ -46,6 +23,49 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Where:** `docs/infra/chaos-game-day.md` (plan), `docs/infra/RUNBOOKS.md`, `docs/infra/postmortem-01.md`
 - **Done:** runbooks for 5 failure modes; postmortem-01 on the 2026-12-14 stale deploy rollback (#281), every fact from issues, PRs and the Actions API; a drill plan with exact commands for a pod loss and an AI provider failure. Nothing was run against AWS.
 - **Left:** someone with AWS access and the owner's window runs both drills, commits the evidence to `docs/infra/chaos/` and fills the results table; then QA checks the four criteria of #344.
+
+## Solved
+
+Move the row here with the merge commit; delete it after the next full check.
+
+| ID | Problem | Issue | Solved in |
+|---|---|---|---|
+| P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
+| P-08 | Members can forge cursor and comment names, or store broken Yjs data | #46 | #46, decision 2026-12-11 |
+| P-10 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | PR #103, `967df52`: owner deletes any version, an editor their own; follow-up flakiness in #111 |
+| P-01 | Login limits are shared by all users in production | #30 | [`958b873`](https://github.com/L0nelyG0d/collab-editor/commit/958b873) |
+| P-02 | Compaction can delete updates while two pods overlap | #31 | [`7698738`](https://github.com/L0nelyG0d/collab-editor/commit/7698738) |
+| P-03 | HTTPS and subdomain rollout (#289, #326) | #11 | [`5b1695d`](https://github.com/L0nelyG0d/collab-editor/commit/5b1695d) |
+| P-04 | No browser tests on `main` | #9 | [`d0834ca`](https://github.com/L0nelyG0d/collab-editor/commit/d0834ca) |
+| P-06 | Log out deletes unsynced edits of closed documents | #32 | [`16bf911`](https://github.com/L0nelyG0d/collab-editor/commit/16bf911) |
+| P-07 | No storage limits per user | #33 | [`20b52a8`](https://github.com/L0nelyG0d/collab-editor/commit/20b52a8) |
+| P-09 | README hostnames and deployment guide (#42, #326). Submission refresh tracked in #347 | #16, #11 | [`f5d210d`](https://github.com/L0nelyG0d/collab-editor/commit/f5d210d) |
+| P-11 | RDS PostgreSQL log export. Live QA recorded in #297 | #141 | [`ead46e8`](https://github.com/L0nelyG0d/collab-editor/commit/ead46e8) |
+| P-12 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | [`afc4751`](https://github.com/L0nelyG0d/collab-editor/commit/afc4751) |
+| P-13 | One slow sync join holds the join gate, so no document opens on the pod | #225 | [`da47288`](https://github.com/L0nelyG0d/collab-editor/commit/da47288) |
+| P-14 | The sync join budget does not bound memory for large logs or snapshots | #226 | [`da47288`](https://github.com/L0nelyG0d/collab-editor/commit/da47288) |
+| P-15 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | [`e25d6c2`](https://github.com/L0nelyG0d/collab-editor/commit/e25d6c2) |
+| P-16 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | [`83c4808`](https://github.com/L0nelyG0d/collab-editor/commit/83c4808) |
+| P-17 | No pre-deploy migration Job: pods apply the schema at start | #295 | [`e692e5c`](https://github.com/L0nelyG0d/collab-editor/commit/e692e5c) |
+| P-18 | Restrict production role trust to the main deployment workflow. Environment settings remain an owner control | #296 | [`34c2614`](https://github.com/L0nelyG0d/collab-editor/commit/34c2614) |
+| P-19 | RDS log export and on-call drift. Infrastructure code linked here, live apply and QA in [#297](https://github.com/L0nelyG0d/collab-editor/issues/297) | #297 | [`ead46e8`](https://github.com/L0nelyG0d/collab-editor/commit/ead46e8) |
+| P-20 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | [`c8494d9`](https://github.com/L0nelyG0d/collab-editor/commit/c8494d9) |
+| P-21 | A failed `kubectl apply` of the runtime Secret prints its values into the public Actions log | #315 | [`1598053`](https://github.com/L0nelyG0d/collab-editor/commit/1598053) |
+| P-22 | A failed job's error cut mid-UTF-8 or holding NUL is not recorded on a UTF8 database; the job waits for its lease | #349 | [`e96afd5`](https://github.com/L0nelyG0d/collab-editor/commit/e96afd5) |
+| P-23 | #190 owner steps: `apply_immediately` would apply other pending RDS changes; the fallback would log parameter values | #350 | [`e96afd5`](https://github.com/L0nelyG0d/collab-editor/commit/e96afd5) |
+| P-24 | `DATA_MODEL.md`, ADR 0004 and a comment still describe the `job_runs` purge; no `jobs` retention | #351 | [`e96afd5`](https://github.com/L0nelyG0d/collab-editor/commit/e96afd5) |
+| P-25 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | [`c88244c`](https://github.com/L0nelyG0d/collab-editor/commit/c88244c) |
+| P-26 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | [`e96afd5`](https://github.com/L0nelyG0d/collab-editor/commit/e96afd5) |
+| P-27 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | [`dba850e`](https://github.com/L0nelyG0d/collab-editor/commit/dba850e) |
+| P-30 | Compaction interrupted a streaming snapshot join | #247 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
+| P-31 | Presence dropped while waiting for a join slot | #255 | [`d517ac4`](https://github.com/L0nelyG0d/collab-editor/commit/d517ac4) |
+| P-32 | Compaction at the streamed row sequence forced a resync | #256 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
+| P-33 | Repeated snapshot decompression on partial reads | #257 | [`9d83408`](https://github.com/L0nelyG0d/collab-editor/commit/9d83408) |
+| P-34 | Heap regression threshold missed excessive join memory | #258 | [`d517ac4`](https://github.com/L0nelyG0d/collab-editor/commit/d517ac4) |
+
+## Historical investigation notes
+
+These notes describe the original failures and the actions pending at the time. Use the tables above for current status. See [deployment instructions](deploy.md) for operational procedures.
 
 ### P-21 A failed Secret apply prints the Secret
 - **Where:** the three `kubectl apply -f -` of the runtime Secret in `scripts/deploy-eks.sh`
@@ -153,13 +173,3 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Cause:** every start ran all of `schema.sql`; its `ALTER TABLE`, `DROP/CREATE TRIGGER` and `CREATE INDEX IF NOT EXISTS` lock the tables before checking whether anything changes, so a start waits for open writes and every later write queues behind it. With the HPA on (#176) this would happen at each scale-out, at peak traffic.
 - **Done:** `schema_version` holds the version (`-- schema-version: N` in the file) and hash of the last applied `schema.sql`; a start reads it without a lock and skips the file when it records the same version and hash or a newer version, otherwise takes the advisory lock, re-checks, applies and records both. An older file is never applied, so the old pods of a rollout or a rollback neither lock the tables again nor replace newer function bodies (#204). An apply first takes ACCESS EXCLUSIVE on every existing table, so the file's statements wait for nothing (#215). It asks for its first table (the one the last attempt failed on, else the first by name) while it holds none of the app's and waits up to 2 s for it: that wait cannot make anyone a deadlock victim, so it outwaits transactions up to 2 s on the busiest table and cancels a blocking autovacuum after `deadlock_timeout` (#240), as long as `deadlock_timeout` is under 2 s (the PostgreSQL and RDS default is 1 s); with 2 s or more an autovacuum blocks every attempt until it ends (#248). Every later table waits only until less than half of `deadlock_timeout` (499 ms by default; at most 2 s) has passed since that first request, then `NOWAIT`, so a request that waits for the apply finds it holding everything or nothing by the time its deadlock check runs and is not the victim (#220). A failed attempt rolls back, holding nothing, so reads and writes of a table never queue behind one attempt for more than 2 s (#205). It retries after half to all of `deadlock_timeout` when a later table was busy (that pause is kept between 50 ms and 8 s, so above a `deadlock_timeout` of 8 s it is less than half; #248), beginning with that table, and with a 1 s backoff doubling to 8 s when the first table stayed busy for 2 s, until the start (30 s) or `server migrate` (5 min) gives up and exits non-zero. Limits: a request can still be the deadlock victim (a) when it had already waited more than half of `deadlock_timeout` for another transaction when the attempt began and that transaction then waits for a table the apply holds (#241; the app's request paths do not hold a lock that long, so it needs a stalled client or a new path), and (b) in the last 10 s before the start or `migrate` gives up, where later tables wait up to 2 s as before #220, because traffic that always holds `users` and `documents` in both orders leaves no other way through (#240). `server migrate` applies the schema and exits.
 - **Left:** QA and review. Running `migrate` as a job before the rollout is #11. A rollback to an image from before #178 runs its file without recording a version; its file equals version 1, so nothing is downgraded today.
-
-## Solved
-
-Move the row here with the merge commit; delete it after the next full check.
-
-| ID | Problem | Issue | Solved in |
-|---|---|---|---|
-| P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
-| P-08 | Members can forge cursor and comment names, or store broken Yjs data | #46 | #46, decision 2026-12-11 |
-| P-10 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | PR #103, `967df52`: owner deletes any version, an editor their own; follow-up flakiness in #111 |

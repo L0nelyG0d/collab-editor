@@ -59,3 +59,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 319 | App containers have no CPU limit (#11 criterion 7) | 11 | bug, infra, devops |
 | 321 | Cluster Autoscaler never starts: ClusterRole lacks resource.k8s.io read access | 188 | bug, infra, devops |
 | 344 | Chaos Game Day: 2 failure drills, postmortem-01 and RUNBOOKS for the top 5 failures (course §3.6) | 70, 71 | feature, infra, observability |
+| 347 | Reconcile the problem register, README and course progress with main | — | documentation, infra |

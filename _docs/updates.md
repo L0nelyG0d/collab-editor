@@ -2,23 +2,21 @@
 
 Proposals only. **Do not start anything here without the user's approval and its own labeled issue.** Defects belong in `problems.md`. When an item is approved, create the issue, add it to `tasks.md` and remove it from this file.
 
-Checked on 2026-12-10, `main` at `f95e0d8`.
+Section A checked against `625f873` on 2026-12-16. Section B contains earlier proposals.
 
-## A. Required by the course, not done yet
+## A. Course requirements and remaining work
 
-Not defects, but `final-project-requirements.md` asks for them by 17 December 2026, 23:59. Each needs an issue and an owner. Already tracked: domain and TLS in #11, separate deploy roles and database users in #44, browser tests in #9.
-
-| Item | State in the repository | Needs a decision |
+| Area | Evidence on main | Remaining work |
 |---|---|---|
-| Observability (§3.5): traces, metrics, JSON logs, dashboards, phone alerts | Structured logs and `sync_stats` (#191); traces still open (#117) | Decided (ADR 0001): Grafana Cloud Free; traces in #117 |
-| Load tests from 1K to 100K users (§2.6) | Suite built (#175) | Decided (ADR 0001): free load testing only; RDS stays `db.t4g.micro` and the report names the tier where it breaks (#190 option A) |
-| Several replicas, HPA and PDB (§3.4) | The chart has them switched off. Decided (ADR 0001, #176): PostgreSQL `LISTEN/NOTIFY` between pods; cross-pod sync is built behind `SYNC_FANOUT=postgres` (#184), the login and register limits are shared in PostgreSQL (#183); access changes across pods (#185) and the replicas themselves (#189) remain | None left: #185, then #189 |
-| Redis or an async queue (`rules.md` §5) | Done (#193): a PostgreSQL job queue (`backend/jobs.go`, `FOR UPDATE SKIP LOCKED`), the hourly purge runs on it | Decided: option A, $0 |
-| Three external APIs (§2.5) | None | Which ones |
-| Migrations as a pre-deploy job (`rules.md` §5, #11) | `schema.sql` runs at server start under a lock | How to run it before the rollout: a Helm `pre-upgrade` hook with a `migrate` subcommand, or a Kubernetes Job started by `scripts/deploy-eks.sh` |
-| Terraform plan previews on pull requests (§3.6, `rules.md` §5) | `ci.yml` has no Terraform job | A read-only AWS role for pull requests, and how to keep secret values out of the output |
-| Backup restore drill, runbooks, postmortem, cost report (§3.6) | None; RDS keeps backups for 1 day (Free Plan) | Who runs the drill |
-| `docs/product`, `docs/specs`, `docs/agents`, `docs/load-testing`, `docs/infra`, `presentation/` | These folders do not exist; specs are in `_docs/` | Move or link `_docs/` |
+| Observability §3.5 | [Metrics, logs, alarms and tracing](alerts.md). #348 added opt-in Go tracing. | Keep proxy tracing off pending #358. Live OTLP setup and verification require the owner. |
+| Load tests §2.6 | [Suite and local results](../docs/load-testing/REPORT.md) distinguish measured and extrapolated tiers. | #346 needs seven real AWS tiers. ADR 0001 limits testing to free runs. Record the RDS limit (#190). |
+| Replicas §3.4 | #335 added optional PostgreSQL fan-out for updates and cursors. [ADR 0001](decisions/0001-capacity-100k.md) records alternatives. | Keep one replica until access revocation across pods (#185) and rollout checks (#189) are complete. |
+| Background jobs | #329 added a [PostgreSQL queue](../backend/jobs.go) and periodic purge. | RDS parameter rollout and verification are separate (#190). |
+| Integrations §2.5 | Gemini powers editor AI actions (#264). | Choose and test two additional providers (#339, #340). |
+| Migrations | [Helm migration Job](../deploy/helm/collab-editor/templates/migrate-job.yaml) enabled by default (#295). It connects directly to RDS. | Check the Job before each rollout. |
+| Infrastructure §3.6 | Offline Terraform checks in [Oncall](../.github/workflows/oncall.yml), [TLS evidence](../docs/infra/). | Read-only plan previews #342, restore drill #343 and WAF decision and cost report #345. |
+| Delivery and agents | [Skills inventory](../docs/agents/SKILLS_INVENTORY.md) and [deployment workflow](../.github/workflows/deploy.yml). | Orchestrator #337 and phone-to-dev #338. |
+| Product and submission | [Specifications](../docs/specs/) and [load suite](../docs/load-testing/) exist. | Validation, interviews, demand evidence, economics and usage #330–#334. Presentation and information sheets #336. |
 
 ## B. Optional improvements
 
