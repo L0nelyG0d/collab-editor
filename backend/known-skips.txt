@@ -173,3 +173,4 @@ TestAIActionDisabledWithoutKey
 TestAIAction
 TestAIActionErrors
 TestAIActionRateLimit
+TestSyncJoinFinishesValueCompactedWhileStreaming
