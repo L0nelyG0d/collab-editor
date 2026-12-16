@@ -479,14 +479,29 @@ func userForLogin(ctx context.Context, db *pgxpool.Pool, username string) (int64
 	return id, hash, err
 }
 
-// usernameByID returns the username of user id, or errNotFound.
-func usernameByID(ctx context.Context, db *pgxpool.Pool, id int64) (string, error) {
-	var name string
-	err := db.QueryRow(ctx, "SELECT username FROM users WHERE id = $1", id).Scan(&name)
+// userByID returns the User for id, or errNotFound.
+func userByID(ctx context.Context, db *pgxpool.Pool, id int64) (User, error) {
+	u := User{ID: id}
+	err := db.QueryRow(ctx, "SELECT username, telegram_chat_id FROM users WHERE id = $1", id).Scan(&u.Username, &u.TelegramChatID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errNotFound
+		return User{}, errNotFound
 	}
-	return name, err
+	if err != nil {
+		return User{}, err
+	}
+	return u, nil
+}
+
+// setTelegramChatID sets or clears (when chatID is nil) the user's Telegram chat ID.
+func setTelegramChatID(ctx context.Context, db *pgxpool.Pool, userID int64, chatID *string) error {
+	tag, err := db.Exec(ctx, "UPDATE users SET telegram_chat_id = $2 WHERE id = $1", userID, chatID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errNotFound
+	}
+	return nil
 }
 
 // userIDByName returns the id of username, or errNotFound.

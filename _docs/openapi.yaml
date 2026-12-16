@@ -166,6 +166,40 @@
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/Error"
+  "/api/me/telegram":
+    "put":
+      "operationId": "setTelegram"
+      "summary": "Link or unlink a Telegram chat ID for access-request notifications"
+      "requestBody":
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "type": "object"
+              "properties":
+                "chatId":
+                  "type": "string"
+                  "nullable": true
+                  "description": "Telegram chat ID (^-?[0-9]{1,32}$ after trimming), or empty/null to unlink"
+      "responses":
+        "200":
+          "description": "Updated user"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/User"
+        "400":
+          "description": "Invalid chat ID format"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
+        "401":
+          "description": "Not logged in"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/Error"
   "/api/documents":
     "get":
       "operationId": "listDocuments"
@@ -1197,6 +1231,9 @@
           "type": "integer"
         "username":
           "type": "string"
+        "telegramChatId":
+          "type": "string"
+          "nullable": true
     "Document":
       "type": "object"
       "required":

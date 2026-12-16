@@ -2,7 +2,7 @@
 -- "server migrate" when the database records an older version, or this version
 -- with another hash (#178, #204). A server with an older file never applies it.
 -- Raise the number below by one with every change to this file.
--- schema-version: 5
+-- schema-version: 6
 
 CREATE TABLE IF NOT EXISTS users (
     id            bigserial   PRIMARY KEY,
@@ -323,3 +323,6 @@ CREATE INDEX IF NOT EXISTS join_pins_doc_id_idx ON join_pins (doc_id, seq);
 -- next compaction.
 ALTER TABLE documents ALTER COLUMN snapshot SET STORAGE EXTERNAL;
 ALTER TABLE doc_updates ALTER COLUMN data SET STORAGE EXTERNAL;
+
+-- Telegram chat ID for access-request notifications (#339).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_chat_id text;

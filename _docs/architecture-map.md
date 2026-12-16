@@ -17,6 +17,7 @@ One Go process serves the REST API, the sync WebSocket and the built React app, 
 | `documents.go` | Document CRUD, trash, duplicate; **role rules**: `roleSQL`, `effectiveRole`, `loadDocument` | `sync.go` (closes sockets) |
 | `doclist.go` | `GET /api/documents`: paged list (keyset, signed `cursor`, `limit`), `UNION ALL` of owned documents and memberships so both indexes are used; memberships are looked up by primary key so the plan never scans `documents` (#179, #207) | `documents.go` (`docColumns`, `roleSQL`, `likeEscaper`); `limits.go` bounds memberships per user |
 | `ai.go` | Document AI actions through Gemini with timeouts, retry policy, and a circuit breaker (#264) | `documents.go`, `ratelimit.go` |
+| `telegram.go` | Outbound Telegram Bot API (`sendMessage`) notifications for new access requests with timeouts, retries, circuit breaker, and token redaction (#339) | `ai.go` (`breaker`, `sleepContext`), `access.go` |
 | `members.go`, `access.go` | Members; link access, access requests, ownership transfer | `documents.go`, `sync.go` |
 | `versions.go` | Named versions (opaque Yjs states): list, save, preview, delete | `documents.go` |
 | `input.go` | Request text checks before SQL (#214): `validText` (UTF-8, no NUL), `validTitle` (titles, version names: 400), `validUsername` (`usernameRE`; other names answer as unknown users) | `auth.go` (`usernameRE`) |

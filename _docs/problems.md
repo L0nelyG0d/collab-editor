@@ -14,10 +14,8 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 | ID | Priority | Problem | Issue | Status | Held by / branch |
 |---|---|---|---|---|---|
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
-| P-29 | P2 | Chaos Game Day drills (§3.6) run on 2026-12-16 in an owner-approved window; evidence and results in review, findings #369 and #370 | #344 | in review (evidence) | `issue-344-chaos-evidence` |
-| P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in progress | `issue-363-trash-rerender` |
-| P-36 | P1 | Telegram alerts take 3m46s (down) and 5m27s (5xx), missing the <2 min target: ALB 1-minute metrics are evaluated minutes late | #369 | open (decision) | - |
-| P-37 | P2 | On-call diagnosis has no app log evidence: `Logs unavailable: not configured`; Loki URL/user/token not set in prod | #370 | open (owner config) | - |
+| P-29 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
+| P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in review | PR #372, `issue-363-trash-rerender` |
 
 ## Details
 

@@ -1,7 +1,12 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { fullTime } from '../lib/time'
 import { FakeApi } from '../test/fakeApi'
 import { renderApp } from '../test/renderApp'
+
+// Each trash row formats its trash time with fullTime once per render: counting the calls counts row renders.
+// `spy` keeps the real implementations.
+vi.mock('../lib/time', { spy: true })
 
 function signedIn() {
   const api = new FakeApi()
@@ -112,14 +117,34 @@ describe('trash paging (#179)', () => {
     return api
   }
 
-  /** Restores each shown document through the page. */
+  /**
+   * Restores each shown document through the page. The button is looked up in its own row: a role query over
+   * the whole page computes the role and name of every row's controls, 50 times over (#363, as #359).
+   */
   async function restoreAllShown(user: ReturnType<typeof renderApp>['user']) {
-    const shown = (await screen.findAllByRole('row')).slice(1).map((r) => within(r).getAllByRole('cell')[0].textContent!)
-    for (const title of shown) {
-      await user.click(screen.getByRole('button', { name: `Restore “${title}”` }))
+    for (const row of (await screen.findAllByRole('row')).slice(1)) {
+      const title = within(row).getAllByRole('cell')[0].textContent!
+      await user.click(within(row).getByRole('button', { name: `Restore “${title}”` }))
       await screen.findByText(`Restored “${title}”. It is back in your documents.`)
     }
   }
+
+  it('restores one document without drawing the other rows again (#363)', async () => {
+    const api = signedIn()
+    for (let i = 1; i <= 50; i++) api.addTrashed(`Draft ${i}`, 'amara', `2026-11-01T10:${String(59 - i).padStart(2, '0')}:00Z`)
+    const { user } = renderApp(api.services(), '/trash')
+    await screen.findByRole('button', { name: 'Restore “Draft 1”' })
+    const row = (await screen.findAllByRole('row')).find((r) => within(r).queryByText('Draft 1', { exact: true }))!
+
+    vi.mocked(fullTime).mockClear()
+    await user.click(within(row).getByRole('button', { name: 'Restore “Draft 1”' }))
+    await screen.findByText('Restored “Draft 1”. It is back in your documents.')
+
+    expect((await screen.findAllByRole('row')).slice(1)).toHaveLength(49)
+    // Only the row being restored is drawn again ("Restore" disabled while it waits); the other 49 are left as they are.
+    // Drawing every row on each restore made emptying the trash cost seconds of CPU (#363, same as #359).
+    expect(vi.mocked(fullTime).mock.calls.length).toBeLessThanOrEqual(2)
+  })
 
   it('never says the trash is empty while more documents remain (#209)', async () => {
     const api = withTrashed()

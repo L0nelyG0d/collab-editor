@@ -95,6 +95,10 @@ type config struct {
 	// them off.
 	GeminiKey   string
 	GeminiModel string
+	// TelegramBotToken and TelegramAPIBaseURL: access-request notifications,
+	// see telegram.go. No token turns them off.
+	TelegramBotToken   string
+	TelegramAPIBaseURL string
 	// Tracing: the OTLP trace export, see tracing.go. Off by default.
 	Tracing tracingConfig
 	// Fanout: cross-pod sync, see fanout.go.
@@ -103,12 +107,14 @@ type config struct {
 
 func configFromEnv(getenv func(string) string) (config, error) {
 	c := config{
-		Port:        getenv("PORT"),
-		DatabaseURL: getenv("DATABASE_URL"),
-		JWTSecret:   getenv("JWT_SECRET"),
-		StaticDir:   getenv("STATIC_DIR"),
-		GeminiKey:   getenv("GEMINI_API_KEY"),
-		GeminiModel: getenv("GEMINI_MODEL"),
+		Port:               getenv("PORT"),
+		DatabaseURL:        getenv("DATABASE_URL"),
+		JWTSecret:          getenv("JWT_SECRET"),
+		StaticDir:          getenv("STATIC_DIR"),
+		GeminiKey:          getenv("GEMINI_API_KEY"),
+		GeminiModel:        getenv("GEMINI_MODEL"),
+		TelegramBotToken:   getenv("TELEGRAM_BOT_TOKEN"),
+		TelegramAPIBaseURL: getenv("TELEGRAM_API_BASE_URL"),
 	}
 	var err error
 	if c.CookieSecure, err = cookieSecureFromEnv(getenv); err != nil {
@@ -308,6 +314,9 @@ func run() error {
 	srv.Tracer = tracer
 	if cfg.GeminiKey != "" {
 		srv.AI = newGeminiClient(cfg.GeminiKey, cfg.GeminiModel, time.Now)
+	}
+	if cfg.TelegramBotToken != "" {
+		srv.Telegram = newTelegramClient(cfg.TelegramBotToken, cfg.TelegramAPIBaseURL, time.Now)
 	}
 	httpSrv := &http.Server{
 		Addr:              net.JoinHostPort("", cfg.Port),
