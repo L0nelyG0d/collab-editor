@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -239,5 +241,116 @@ func waitUntilBlocking(t *testing.T, env *testEnv, pid int) {
 		if time.Now().After(deadline) {
 			t.Fatal("the join never waited for the compaction to commit")
 		}
+	}
+}
+
+// #357: a join that streams a pinned value yields its slot in the middle of
+// the value and waits at the gate longer than its pin's lease. Its pin
+// lapses and is deleted meanwhile (by another pin statement on the
+// document, or the purge). When the join gets its slot back, it must take
+// the pin again before it reads more of the value, so a compaction that
+// comes while it streams the rest still waits for it. Here the lapse is
+// made by hand while the join waits at the gate: one slot, a 0.5 s grace,
+// a 1 MiB snapshot read at 128 KiB/s, and another user's join that holds
+// the slot.
+func TestSyncJoinRetakesPinThatLapsedAtTheGate(t *testing.T) {
+	env := newTestEnv(t)
+	l := defaultSyncLimits
+	l.MaxJoins = 1
+	env.srv.hub.setLimits(l)
+	env.srv.hub.joinGrace = 500 * time.Millisecond
+	env.srv.hub.compactAfter = 2
+	ts := slowServer(env)
+	ctx := context.Background()
+	slow, _ := env.registered()
+	id := slow.createDoc("Lapsed at the gate")["id"].(string)
+	big := strings.Repeat("abcdefghij", 104858) // 1 MiB and 4 bytes: five pieces
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE documents SET snapshot = convert_to($2, 'UTF8'), snapshot_seq = 1, last_seq = 1
+		WHERE id = $1::uuid`, id, big); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := env.registered()
+	parkID := other.createDoc("Holds the slot")["id"].(string)
+	if _, err := env.srv.DB.Exec(ctx, `WITH r AS (INSERT INTO doc_updates (doc_id, seq, data) VALUES ($1::uuid, 1, 'PARK'))
+		UPDATE documents SET last_seq = 1 WHERE id = $1::uuid`, parkID); err != nil {
+		t.Fatal(err)
+	}
+	// The other user's join holds the only slot while it writes its row.
+	held, hold := make(chan struct{}), make(chan struct{})
+	env.srv.hub.onWrite = func(f []byte) {
+		if f[0] == msgState && string(f[9:]) == "PARK" {
+			close(held)
+			<-hold
+		}
+	}
+	pins := func() int {
+		t.Helper()
+		var n int
+		if err := env.srv.DB.QueryRow(ctx, `SELECT count(*) FROM join_pins WHERE doc_id = $1::uuid`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	conn, err := dialSlow(env, ts.URL, slow, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read atomic.Int32
+	var got bytes.Buffer
+	slowDone := make(chan error, 1)
+	go func() { slowDone <- readAtRateInto(conn, 128<<10, &read, &got) }()
+	time.Sleep(700 * time.Millisecond) // past the slow join's grace, in its first piece
+	if _, res, err := env.dial(other, parkID); err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	select {
+	case <-held:
+	case <-time.After(wsTimeout):
+		t.Fatal("the slow join never gave its slot to the waiting join")
+	}
+	// The slow join waits at the gate in the middle of its snapshot.
+	if n := pins(); n != 1 {
+		t.Fatalf("%d pins on the document while its join waits at the gate mid-value, want 1; the test proves nothing", n)
+	}
+	// Its pin lapses there and is deleted.
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE join_pins SET until = now() - interval '1 second' WHERE doc_id = $1::uuid;`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.srv.DB.Exec(ctx, `DELETE FROM join_pins WHERE doc_id = $1::uuid AND until < now()`, id); err != nil {
+		t.Fatal(err)
+	}
+	close(hold) // the slow join gets its slot back and goes on
+
+	// A writer joins, edits, and answers the compaction request while the
+	// slow join streams the rest of the snapshot.
+	writer, _, _ := env.join(slow, id)
+	for seq := uint64(2); seq <= 4; seq++ {
+		writer.write(uint32(seq), fmt.Sprint("u", seq))
+	}
+	writer.expectCompactRequest(4)
+	writer.send(compactFrame(4, "S"))
+	writer.write(5, "u5") // the COMPACT is handled before this ack
+	if read.Load() > 0 {
+		t.Fatal("the slow join had read its whole snapshot before the compaction; the test proves nothing")
+	}
+	if d := loadStored(t, id); d.snapshotSeq != 1 {
+		t.Fatalf("the compaction went ahead (snapshot at %d) while a join streamed the snapshot it replaced: the join's pin lapsed at the gate and was not taken again (#357)",
+			d.snapshotSeq)
+	}
+	select {
+	case err := <-slowDone:
+		if err != nil {
+			t.Fatalf("the slow join was dropped after %d bytes of the %d: %v", got.Len(), 9+len(big), err)
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("the slow join did not finish, read %d messages", read.Load())
+	}
+	b := got.Bytes()
+	if len(b) != 9+len(big)+9 || b[0] != msgState || string(b[9:9+len(big)]) != big || b[9+len(big)] != msgSyncDone {
+		t.Fatalf("the slow join read %d bytes, want the snapshot and SYNC_DONE, %d bytes", len(b), 9+len(big)+9)
+	}
+	if n := pins(); n != 0 {
+		t.Fatalf("%d pins left after the join, want 0", n)
 	}
 }
