@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -585,6 +586,27 @@ func waitFor(t *testing.T, limit time.Duration, cond func() bool) {
 			t.Fatalf("condition not met within %v", limit)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestJobErrorText(t *testing.T) {
+	long := strings.Repeat("a", jobErrorMax-1)
+	for _, c := range []struct{ in, want string }{
+		{"short", "short"},
+		{strings.Repeat("a", jobErrorMax+5), strings.Repeat("a", jobErrorMax)},
+		{long + "Ж", long},         // a 2-byte rune across the cut
+		{long[1:] + "😀", long[1:]}, // a 4-byte rune across the cut
+		{strings.Repeat("Ж", jobErrorMax), strings.Repeat("Ж", jobErrorMax/2)}, // ends on a boundary
+		{"a\x00b\xffc", "a\uFFFDb\uFFFDc"},
+		{long + "\xff", long}, // replaced, and the replacement does not fit
+	} {
+		got := jobErrorText(errors.New(c.in))
+		if !utf8.ValidString(got) || strings.ContainsRune(got, 0) || len(got) > jobErrorMax {
+			t.Errorf("jobErrorText(%.20q...) = %d bytes, valid %v; want valid UTF-8 without NUL, at most %d bytes", c.in, len(got), utf8.ValidString(got), jobErrorMax)
+		}
+		if got != c.want {
+			t.Errorf("jobErrorText(%.20q...) = %d bytes, want %d", c.in, len(got), len(c.want))
+		}
 	}
 }
 

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,7 +46,7 @@ const (
 	jobMaxAttempts  = 5                // default for enqueueOptions.MaxAttempts
 	jobBackoffBase  = 10 * time.Second
 	jobBackoffMax   = 30 * time.Minute
-	jobErrorMax     = 1000 // bytes of the last error kept in jobs.last_error
+	jobErrorMax     = 1000 // bytes of the last error kept in jobs.last_error (see jobErrorText)
 	// Finished rows are deleted by the hourly purge after these.
 	jobDoneRetention = 7 * 24 * time.Hour
 	jobDeadRetention = 30 * 24 * time.Hour
@@ -348,10 +350,7 @@ func (q *jobQueue) release(ctx context.Context, j job) error {
 // fail records a failed attempt: queued again after the backoff, or dead
 // after the last attempt.
 func (q *jobQueue) fail(ctx context.Context, j job, cause error) error {
-	msg := cause.Error()
-	if len(msg) > jobErrorMax {
-		msg = msg[:jobErrorMax]
-	}
+	msg := jobErrorText(cause)
 	var state string
 	err := q.db.QueryRow(ctx, `UPDATE jobs SET
 			state = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END,
@@ -373,6 +372,22 @@ func (q *jobQueue) fail(ctx context.Context, j job, cause error) error {
 		slog.Warn("job failed; retrying", attrs...)
 	}
 	return nil
+}
+
+// jobErrorText is err's text as jobs.last_error stores it: at most
+// jobErrorMax bytes, cut on a character boundary, with NUL and invalid UTF-8
+// replaced by U+FFFD. A UTF8 database (RDS) refuses either, and the refused
+// UPDATE would leave the attempt unrecorded until its lease ran out (#349).
+func jobErrorText(err error) string {
+	msg := strings.ReplaceAll(strings.ToValidUTF8(err.Error(), "\uFFFD"), "\x00", "\uFFFD")
+	if len(msg) > jobErrorMax {
+		cut := jobErrorMax
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
+	}
+	return msg
 }
 
 // startJobs starts this pod's job queue and the hourly purge schedule. The
