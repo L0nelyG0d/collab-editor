@@ -117,11 +117,14 @@ type hub struct {
 //     pods overflowed and catch up instead (#354), since the last record;
 //     remoteQueued: memory those items hold now (their data and the
 //     queues' slots, #361).
+//   - roleChecks: rooms that re-read the roles of their sockets because an
+//     access change may have been missed (#185), since the last record.
 type syncCounters struct {
 	open, joined, joining, queued         atomic.Int64
 	framesIn, framesOut                   atomic.Uint64
 	remoteRows, catchUps, remoteOverflows atomic.Uint64
 	remoteQueued                          atomic.Int64
+	roleChecks                            atomic.Uint64
 }
 
 // joinPhase is where a connection stands in syncCounters.joining and
@@ -228,11 +231,42 @@ func (rm *room) run() {
 // caller must hold a reference.
 func (rm *room) post(f func()) { rm.inbox <- f }
 
+// The REST handlers call the *Everywhere functions once an access change
+// has committed: they close the affected connections of this pod and, with
+// fan-out, announce the change, so every other pod closes its own with the
+// same match (fanout.go, #185). The plain functions act on this pod only.
+
+// closeDocEverywhere: closeDoc on every pod.
+func (h *hub) closeDocEverywhere(docID string, code websocket.StatusCode, reason string) {
+	h.closeDoc(docID, code, reason)
+	h.publishAccess(fanoutItem{kind: fanCloseDoc, doc: docID, acc: &accessEvent{code: code}})
+}
+
+// closeUserUnlessRoleEverywhere: closeUserUnlessRole on every pod.
+func (h *hub) closeUserUnlessRoleEverywhere(docID string, userID int64, keep, memberRole, reason string) {
+	h.closeUserUnlessRole(docID, userID, keep, memberRole, reason)
+	h.publishAccess(fanoutItem{kind: fanCloseUser, doc: docID, acc: &accessEvent{user: userID, keep: keep, memberRole: memberRole, reason: reason}})
+}
+
+// closeOnLinkChangeEverywhere: closeOnLinkChange on every pod.
+func (h *hub) closeOnLinkChangeEverywhere(docID, linkRole string) {
+	h.closeOnLinkChange(docID, linkRole)
+	h.publishAccess(fanoutItem{kind: fanLink, doc: docID, acc: &accessEvent{link: linkRole}})
+}
+
+func (h *hub) publishAccess(it fanoutItem) {
+	if h.fan != nil {
+		h.fan.publishAccess(it)
+	}
+}
+
 // closeDoc closes every connection to docID with code (for example when the
 // document is deleted).
 func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
-	h.closeConns(docID, func(*syncConn) bool { return true }, code, reason)
+	h.closeConns(docID, matchAll, code, reason)
 }
+
+func matchAll(*syncConn) bool { return true }
 
 // closeUserUnlessRole closes userID's connections to docID whose role is
 // not keep, with 4403, after a role change, removal or ownership transfer;
@@ -240,7 +274,12 @@ func (h *hub) closeDoc(docID string, code websocket.StatusCode, reason string) {
 // leaves. Connections that keep their role stay open and take memberRole as
 // their new membership role, so a later link change judges them by it.
 func (h *hub) closeUserUnlessRole(docID string, userID int64, keep, memberRole, reason string) {
-	h.closeConns(docID, func(c *syncConn) bool {
+	h.closeConns(docID, matchUserUnlessRole(userID, keep, memberRole), closeForbidden, reason)
+}
+
+// matchUserUnlessRole is closeUserUnlessRole's match.
+func matchUserUnlessRole(userID int64, keep, memberRole string) func(*syncConn) bool {
+	return func(c *syncConn) bool {
 		if c.userID != userID {
 			return false
 		}
@@ -249,16 +288,21 @@ func (h *hub) closeUserUnlessRole(docID string, userID int64, keep, memberRole, 
 		}
 		c.memberRole = memberRole
 		return false
-	}, closeForbidden, reason)
+	}
 }
 
 // closeOnLinkChange closes, with 4403, every connection whose effective role
 // changes when the document's link role becomes linkRole ("" = restricted).
 // The owner and members whose own role is higher stay connected.
 func (h *hub) closeOnLinkChange(docID, linkRole string) {
-	h.closeConns(docID, func(c *syncConn) bool {
+	h.closeConns(docID, matchLinkChange(linkRole), closeForbidden, "access changed")
+}
+
+// matchLinkChange is closeOnLinkChange's match.
+func matchLinkChange(linkRole string) func(*syncConn) bool {
+	return func(c *syncConn) bool {
 		return c.role != roleOwner && effectiveRole(c.memberRole, linkRole) != c.role
-	}, closeForbidden, "access changed")
+	}
 }
 
 // closeConns closes the joined connections to docID that match; match runs
@@ -270,18 +314,22 @@ func (h *hub) closeConns(docID string, match func(*syncConn) bool, code websocke
 	if rm == nil {
 		return
 	}
-	rm.post(func() {
-		if code == closeNotFound {
-			rm.gone = true
-		}
-		for c := range rm.conns {
-			if match(c) {
-				c.closeWith(code, reason)
-				rm.drop(c)
-			}
-		}
-	})
+	rm.post(func() { rm.closeMatching(match, code, reason) })
 	h.release(rm)
+}
+
+// closeMatching closes the joined connections that match with code; 4404
+// marks the document gone. Room goroutine only.
+func (rm *room) closeMatching(match func(*syncConn) bool, code websocket.StatusCode, reason string) {
+	if code == closeNotFound {
+		rm.gone = true
+	}
+	for c := range rm.conns {
+		if match(c) {
+			c.closeWith(code, reason)
+			rm.drop(c)
+		}
+	}
 }
 
 // shutdown closes every connection with 1001 and then stops database work.

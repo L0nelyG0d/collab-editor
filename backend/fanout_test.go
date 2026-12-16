@@ -583,7 +583,7 @@ func TestFanoutPayloads(t *testing.T) {
 	pub.publishAwareness(doc, c1, []byte{msgAwareness, 1})
 	pub.publishAwareness(doc, c1, []byte{msgAwareness, 2})
 	pub.publishAwareness(doc, c2, []byte{msgAwareness, 3})
-	payloads, seqs := pub.take()
+	payloads, seqs, _ := pub.take()
 	if len(payloads) < 2 || seqs[doc] != 101 {
 		t.Fatalf("%d payloads, seqs %v", len(payloads), seqs)
 	}
@@ -605,7 +605,7 @@ func TestFanoutPayloads(t *testing.T) {
 	if updates != 100 || refs != 1 || aware != 2 {
 		t.Fatalf("%d updates, %d references, %d awareness", updates, refs, aware)
 	}
-	if p, _ := pub.take(); p != nil {
+	if p, _, _ := pub.take(); p != nil {
 		t.Fatalf("take twice: %d payloads", len(p))
 	}
 }
@@ -641,7 +641,7 @@ func TestFanoutReceiveOverflow(t *testing.T) {
 	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	sub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	pub.publishUpdate("00000000-0000-0000-0000-000000000001", 1, []byte("x"))
-	payloads, _ := pub.take()
+	payloads, _, _ := pub.take()
 	pub.receive(payloads[0])
 	if len(pub.inbox) != 0 {
 		t.Fatal("own payload received")
@@ -677,8 +677,8 @@ func TestFanoutPendingIsBounded(t *testing.T) {
 	if len(f.lines) != inline || f.refs["d"] != seq {
 		t.Fatalf("%d lines (was %d), reference %d of %d", len(f.lines), inline, f.refs["d"], seq)
 	}
-	_, seqs := f.take()
-	f.requeue(seqs)
+	_, seqs, _ := f.take()
+	f.requeue(seqs, nil)
 	if len(f.lines) != 0 || f.refs["d"] != seq {
 		t.Fatalf("after requeue: %d lines, reference %d", len(f.lines), f.refs["d"])
 	}
@@ -1084,7 +1084,7 @@ func TestFanoutPayloadSignature(t *testing.T) {
 	stranger := newPGFanout(nil, "", time.Millisecond, nil, []byte("another secret of at least 32 bytes"))
 	doc := "00000000-0000-0000-0000-000000000001"
 	pub.publishUpdate(doc, 1, []byte("x"))
-	payloads, _ := pub.take()
+	payloads, _, _ := pub.take()
 	good := payloads[0]
 	if body, own, ok := sub.open(good); !ok || own || !strings.HasPrefix(body, "u "+doc+" 1 ") {
 		t.Fatalf("a signed payload was refused: %q, %v, %v", body, own, ok)
@@ -1097,7 +1097,7 @@ func TestFanoutPayloadSignature(t *testing.T) {
 	}
 	now := time.Now().UnixMilli()
 	bad := map[string]string{
-		"another key":    func() string { stranger.publishUpdate(doc, 1, []byte("x")); p, _ := stranger.take(); return p[0] }(),
+		"another key":    func() string { stranger.publishUpdate(doc, 1, []byte("x")); p, _, _ := stranger.take(); return p[0] }(),
 		"changed body":   header + "\n" + strings.Replace(body, " 1 ", " 2 ", 1),
 		"changed origin": strings.Replace(good, fields[1], "attacker", 1),
 		"too old":        resign(now-2*fanoutMaxAge.Milliseconds(), body),

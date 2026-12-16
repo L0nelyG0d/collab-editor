@@ -97,5 +97,6 @@ func fanoutStatsAttrs(h *hub, f *pgFanout) []any {
 		slog.Uint64("catch_ups", h.stats.catchUps.Swap(0)),
 		slog.Uint64("remote_overflows", h.stats.remoteOverflows.Swap(0)),
 		slog.Int64("remote_queued_bytes", h.stats.remoteQueued.Load()),
+		slog.Uint64("role_checks", h.stats.roleChecks.Swap(0)),
 	}
 }

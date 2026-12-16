@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,6 +53,18 @@ import (
 // more than a minute away is ignored and counted (#356). A signed update is
 // the bytes its pod stored at that seq, so rooms may broadcast it without
 // reading it back.
+//
+// Access changes (#185): after a REST handler commits a change of who may
+// open a document (member removed or role changed, link access, ownership
+// transfer, deletion), it closes the affected sockets of its own pod and
+// hands the change to the publisher; every other pod applies it to its room
+// with the same matching function. These events are hints too: the
+// database stays the authority, as every write re-reads its writer's role
+// in its own statement (storeUpdateSQL, #180) and every join re-reads the
+// role. An event that may have been missed (listener reconnect, inbox or
+// room queue overflow, failed flush) makes the room re-read the role of
+// each open socket in one query (recheckRoles) and close those that
+// changed.
 
 const (
 	fanoutChannel = "collab_sync"
@@ -122,7 +135,127 @@ const (
 	fanUpdate    fanoutKind = 'u' // doc, seq, update
 	fanRef       fanoutKind = 'r' // doc, seq: read rows up to seq from doc_updates
 	fanAwareness fanoutKind = 'a' // doc, awareness frame
+
+	// Access changes (#185), applied by closeMatching on the room.
+	fanCloseDoc  fanoutKind = 'd' // doc, close code: close every socket
+	fanCloseUser fanoutKind = 'm' // doc, user, keep, member role, reason: closeUserUnlessRole
+	fanLink      fanoutKind = 'l' // doc, link role ("-" restricted): closeOnLinkChange
+	fanRecheck   fanoutKind = 'k' // doc: re-read the role of every socket (recheckRoles)
 )
+
+// fanoutAccessMax bounds the access lines waiting for a flush; past it a
+// change is sent as a recheck of its document (one per document).
+const fanoutAccessMax = 4096
+
+// accessEvent is the content of an access item (#185).
+type accessEvent struct {
+	code             websocket.StatusCode // fanCloseDoc
+	user             int64                // fanCloseUser
+	keep, memberRole string               // fanCloseUser
+	reason           string               // fanCloseUser: "role changed" or "access removed"
+	link             string               // fanLink: "" for restricted
+}
+
+// accessEventSize is what one accessEvent holds, counted for a queued item.
+var accessEventSize = int(reflect.TypeFor[accessEvent]().Size())
+
+// accessReasons maps a close reason of closeUserUnlessRole to its token in
+// a payload; a token outside it is not accepted.
+var accessReasons = map[string]string{"role changed": "changed", "access removed": "removed"}
+
+// roleToken writes a role ("" as "-") for a payload; parseRoleToken reads it
+// back and refuses anything that is not a role.
+func roleToken(role string) string {
+	if role == "" {
+		return "-"
+	}
+	return role
+}
+
+func parseRoleToken(s string) (string, bool) {
+	switch s {
+	case "-":
+		return "", true
+	case roleOwner, roleEditor, roleViewer:
+		return s, true
+	}
+	return "", false
+}
+
+// accessLine is the payload line of an access item.
+func accessLine(it fanoutItem) string {
+	a := it.acc
+	switch it.kind {
+	case fanCloseDoc:
+		return fmt.Sprintf("%c %s %d\n", it.kind, it.doc, a.code)
+	case fanCloseUser:
+		return fmt.Sprintf("%c %s %d %s %s %s\n", it.kind, it.doc, a.user, roleToken(a.keep), roleToken(a.memberRole), accessReasons[a.reason])
+	case fanLink:
+		return fmt.Sprintf("%c %s %s\n", it.kind, it.doc, roleToken(a.link))
+	}
+	return fmt.Sprintf("%c %s\n", fanRecheck, it.doc)
+}
+
+// errAccessLine: an access line that no pod of this version writes.
+var errAccessLine = errors.New("malformed access line")
+
+// accessDecoders parse the fields of an access line after its kind and
+// doc, by kind, with the number of fields each takes.
+var accessDecoders = map[fanoutKind]struct {
+	fields int
+	decode func(fields []string) (*accessEvent, error)
+}{
+	fanCloseDoc:  {1, decodeCloseDoc},
+	fanCloseUser: {4, decodeCloseUser},
+	fanLink:      {1, decodeLink},
+	fanRecheck:   {0, func([]string) (*accessEvent, error) { return nil, nil }},
+}
+
+// decodeAccess parses the fields of an access line after its kind and doc.
+func decodeAccess(kind fanoutKind, fields []string) (*accessEvent, error) {
+	d, ok := accessDecoders[kind]
+	if !ok || len(fields) != d.fields {
+		return nil, errAccessLine
+	}
+	return d.decode(fields)
+}
+
+func decodeCloseDoc(fields []string) (*accessEvent, error) {
+	code, err := strconv.Atoi(fields[0])
+	if err != nil || code < 4000 || code > 4999 {
+		return nil, errAccessLine
+	}
+	return &accessEvent{code: websocket.StatusCode(code)}, nil
+}
+
+func decodeCloseUser(fields []string) (*accessEvent, error) {
+	user, err := strconv.ParseInt(fields[0], 10, 64)
+	keep, ok1 := parseRoleToken(fields[1])
+	member, ok2 := parseRoleToken(fields[2])
+	reason := accessReason(fields[3])
+	if err != nil || !ok1 || !ok2 || reason == "" {
+		return nil, errAccessLine
+	}
+	return &accessEvent{user: user, keep: keep, memberRole: member, reason: reason}, nil
+}
+
+// accessReason is the close reason of token, or "" for an unknown one.
+func accessReason(token string) string {
+	for r, tok := range accessReasons {
+		if tok == token {
+			return r
+		}
+	}
+	return ""
+}
+
+func decodeLink(fields []string) (*accessEvent, error) {
+	link, ok := parseRoleToken(fields[0])
+	if !ok || link == roleOwner {
+		return nil, errAccessLine
+	}
+	return &accessEvent{link: link}, nil
+}
 
 // fanoutItem is one line of a notification.
 type fanoutItem struct {
@@ -130,6 +263,7 @@ type fanoutItem struct {
 	doc  string
 	seq  int64
 	data []byte // update or whole awareness frame
+	acc  *accessEvent
 }
 
 // fanout carries hints between the pods. Both methods never block and are
@@ -140,6 +274,9 @@ type fanout interface {
 	// publishAwareness announces an awareness frame of client from; per
 	// client only the last frame before a flush is sent.
 	publishAwareness(docID string, from *syncConn, frame []byte)
+	// publishAccess announces a committed access change (#185): it is of
+	// kind fanCloseDoc, fanCloseUser or fanLink.
+	publishAccess(it fanoutItem)
 }
 
 // fanoutSink receives the items of other pods (the hub implements it).
@@ -219,6 +356,11 @@ type pgFanout struct {
 	lineBytes int              // bytes of lines
 	refs      map[string]int64 // document -> highest seq sent as a reference
 	awareness map[awarenessKey]string
+	// access: access lines in commit order (#185); rechecks: documents whose
+	// rooms re-read every socket's role, for access lines that did not fit
+	// or whose flush failed.
+	access   []string
+	rechecks map[string]struct{}
 
 	// idlePing, checkEvery: see fanoutIdlePing and fanoutCheckEvery (tests
 	// shorten them).
@@ -251,7 +393,7 @@ func newPGFanout(pool *pgxpool.Pool, listenURL string, flush time.Duration, sink
 	}
 	return &pgFanout{pool: pool, listenURL: listenURL, channel: fanoutChannel, origin: hex.EncodeToString(b), key: fanoutKey(secret),
 		flush: flush, sink: sink, log: slog.Default(), idlePing: fanoutIdlePing, checkEvery: fanoutCheckEvery, refs: map[string]int64{}, awareness: map[awarenessKey]string{},
-		inbox: make(chan string, fanoutInboxLen), poke: make(chan struct{}, 1)}
+		rechecks: map[string]struct{}{}, inbox: make(chan string, fanoutInboxLen), poke: make(chan struct{}, 1)}
 }
 
 // run publishes, listens, dispatches and checks until ctx ends; then it
@@ -322,48 +464,99 @@ func (f *pgFanout) publishAwareness(docID string, from *syncConn, frame []byte) 
 	f.awareness[awarenessKey{docID, from}] = line
 }
 
-// take empties the pending items into payloads of at most fanoutPayloadMax
-// bytes, and returns the highest seq per document in them, for requeue.
-func (f *pgFanout) take() (payloads []string, seqs map[string]int64) {
+func (f *pgFanout) publishAccess(it fanoutItem) {
+	f.stats.published.Add(1)
 	f.mu.Lock()
-	lines, refs, aware := f.lines, f.refs, f.awareness
-	if len(lines) == 0 && len(refs) == 0 && len(aware) == 0 {
+	defer f.mu.Unlock()
+	if len(f.access) >= fanoutAccessMax {
+		f.rechecks[it.doc] = struct{}{}
+		return
+	}
+	f.access = append(f.access, accessLine(it))
+}
+
+// take empties the pending items into payloads of at most fanoutPayloadMax
+// bytes, and returns, for requeue, the highest seq per document in them and
+// the documents of their access items.
+func (f *pgFanout) take() (payloads []string, seqs map[string]int64, accessDocs []string) {
+	f.mu.Lock()
+	lines, refs, aware, access, rechecks := f.lines, f.refs, f.awareness, f.access, f.rechecks
+	if len(lines) == 0 && len(refs) == 0 && len(aware) == 0 && len(access) == 0 && len(rechecks) == 0 {
 		f.mu.Unlock()
-		return nil, nil
+		return nil, nil, nil
 	}
 	f.lines, f.lineBytes, f.refs, f.awareness = nil, 0, map[string]int64{}, map[awarenessKey]string{}
+	f.access, f.rechecks = nil, map[string]struct{}{}
 	f.mu.Unlock()
 
-	seqs = map[string]int64{}
-	var b strings.Builder
-	add := func(line string) {
-		if b.Len() > 0 && b.Len()+len(line) > fanoutPayloadMax-fanoutHeaderMax {
-			payloads = append(payloads, f.seal(b.String()))
-			b.Reset()
-		}
-		b.WriteString(line)
+	p := &payloadBuilder{f: f}
+	// Access changes first: they close sockets, so they should not wait
+	// behind updates.
+	accessDocs = p.addAccess(access, rechecks)
+	seqs = p.addUpdates(lines, refs)
+	for _, line := range aware {
+		p.add(line)
 	}
+	return p.done(), seqs, accessDocs
+}
+
+// payloadBuilder packs lines into sealed payloads of at most
+// fanoutPayloadMax bytes.
+type payloadBuilder struct {
+	f        *pgFanout
+	b        strings.Builder
+	payloads []string
+}
+
+func (p *payloadBuilder) add(line string) {
+	if p.b.Len() > 0 && p.b.Len()+len(line) > fanoutPayloadMax-fanoutHeaderMax {
+		p.payloads = append(p.payloads, p.f.seal(p.b.String()))
+		p.b.Reset()
+	}
+	p.b.WriteString(line)
+}
+
+func (p *payloadBuilder) done() []string {
+	if p.b.Len() > 0 {
+		p.payloads = append(p.payloads, p.f.seal(p.b.String()))
+	}
+	return p.payloads
+}
+
+// addAccess adds the access lines and the rechecks, and returns their
+// documents.
+func (p *payloadBuilder) addAccess(access []string, rechecks map[string]struct{}) (docs []string) {
+	for _, line := range access {
+		doc, _, _ := strings.Cut(line[2:], " ")
+		docs = append(docs, strings.TrimSuffix(doc, "\n"))
+		p.add(line)
+	}
+	for doc := range rechecks {
+		docs = append(docs, doc)
+		p.add(accessLine(fanoutItem{kind: fanRecheck, doc: doc}))
+	}
+	return docs
+}
+
+// addUpdates adds the inline updates and the references, and returns the
+// highest seq per document in them.
+func (p *payloadBuilder) addUpdates(lines []string, refs map[string]int64) map[string]int64 {
+	seqs := map[string]int64{}
 	for _, line := range lines {
 		doc, rest, _ := strings.Cut(line[2:], " ")
 		seqText, _, _ := strings.Cut(rest, " ")
 		if seq, err := strconv.ParseInt(seqText, 10, 64); err == nil && seq > seqs[doc] {
 			seqs[doc] = seq
 		}
-		add(line)
+		p.add(line)
 	}
 	for doc, seq := range refs {
 		if seq > seqs[doc] {
 			seqs[doc] = seq
 		}
-		add(fmt.Sprintf("%c %s %d\n", fanRef, doc, seq))
+		p.add(fmt.Sprintf("%c %s %d\n", fanRef, doc, seq))
 	}
-	for _, line := range aware {
-		add(line)
-	}
-	if b.Len() > 0 {
-		payloads = append(payloads, f.seal(b.String()))
-	}
-	return payloads, seqs
+	return seqs
 }
 
 // fanoutKey derives the key that signs the payloads from the pods' shared
@@ -416,14 +609,18 @@ func (f *pgFanout) open(payload string) (body string, own, ok bool) {
 	return body, false, true
 }
 
-// requeue keeps what a failed flush did not send, as references.
-func (f *pgFanout) requeue(seqs map[string]int64) {
+// requeue keeps what a failed flush did not send: updates as references,
+// access changes as rechecks of their documents.
+func (f *pgFanout) requeue(seqs map[string]int64, accessDocs []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for doc, seq := range seqs {
 		if seq > f.refs[doc] {
 			f.refs[doc] = seq
 		}
+	}
+	for _, doc := range accessDocs {
+		f.rechecks[doc] = struct{}{}
 	}
 }
 
@@ -484,7 +681,7 @@ func (f *pgFanout) publishLoop(ctx context.Context) {
 // flushPending sends what is pending; on failure it is kept as references
 // for the next flush.
 func (f *pgFanout) flushPending(ctx context.Context) error {
-	payloads, seqs := f.take()
+	payloads, seqs, accessDocs := f.take()
 	if len(payloads) == 0 {
 		return nil
 	}
@@ -493,7 +690,7 @@ func (f *pgFanout) flushPending(ctx context.Context) error {
 	err := f.notify(nctx, payloads)
 	cancel()
 	if err != nil {
-		f.requeue(seqs)
+		f.requeue(seqs, accessDocs)
 		f.stats.flushErrors.Add(1)
 		return err
 	}
@@ -674,34 +871,42 @@ func decodeFanout(body string) []fanoutItem {
 	var items []fanoutItem
 	for line := range strings.SplitSeq(body, "\n") {
 		fields := strings.Split(line, " ")
-		if len(fields) < 3 || len(fields[0]) != 1 {
+		if len(fields) < 2 || len(fields[0]) != 1 {
 			continue
 		}
-		// A copy of the id: a substring would keep the whole notification
-		// alive while the items wait in the inbox (#361).
-		it := fanoutItem{kind: fanoutKind(fields[0][0]), doc: strings.Clone(fields[1])}
-		var err error
-		switch {
-		case it.kind == fanUpdate && len(fields) == 4:
-			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
-			if err == nil {
-				it.data, err = decodeData(fields[3])
-			}
-		case it.kind == fanRef && len(fields) == 3:
-			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
-		case it.kind == fanAwareness && len(fields) == 3:
-			it.data, err = decodeData(fields[2])
-			if err == nil && (len(it.data) < 2 || it.data[0] != msgAwareness) {
-				err = errors.New("not an awareness frame")
-			}
-		default:
-			continue
-		}
-		if err == nil {
+		if it, ok := decodeLine(fields); ok {
 			items = append(items, it)
 		}
 	}
 	return items
+}
+
+// decodeLine parses the fields of one line of at least two fields; ok is
+// false for a malformed line or an unknown kind.
+func decodeLine(fields []string) (it fanoutItem, ok bool) {
+	// A copy of the id: a substring would keep the whole notification
+	// alive while the items wait in the inbox (#361).
+	it = fanoutItem{kind: fanoutKind(fields[0][0]), doc: strings.Clone(fields[1])}
+	var err error
+	switch {
+	case it.kind == fanUpdate && len(fields) == 4:
+		it.seq, err = strconv.ParseInt(fields[2], 10, 64)
+		if err == nil {
+			it.data, err = decodeData(fields[3])
+		}
+	case it.kind == fanRef && len(fields) == 3:
+		it.seq, err = strconv.ParseInt(fields[2], 10, 64)
+	case it.kind == fanAwareness && len(fields) == 3:
+		it.data, err = decodeData(fields[2])
+		if err == nil && (len(it.data) < 2 || it.data[0] != msgAwareness) {
+			err = errors.New("not an awareness frame")
+		}
+	case it.kind == fanCloseDoc, it.kind == fanCloseUser, it.kind == fanLink, it.kind == fanRecheck:
+		it.acc, err = decodeAccess(it.kind, fields[2:])
+	default:
+		return it, false
+	}
+	return it, err == nil
 }
 
 // decodeData decodes base64 into a slice of its own, whose capacity is the
@@ -772,6 +977,7 @@ type queuedItem struct {
 	kind fanoutKind
 	seq  int64
 	data []byte
+	acc  *accessEvent
 }
 
 // queuedItemSize is the size of one slot of remoteQueue.items.
@@ -813,13 +1019,16 @@ func (h *hub) push(rm *room, it fanoutItem) {
 		items = slices.Grow(items, 1) // the old array is garbage once replaced
 	}
 	cost := cap(it.data) + (cap(items)-cap(q.items))*queuedItemSize
+	if it.acc != nil {
+		cost += accessEventSize
+	}
 	if len(q.items) >= fanoutRoomQueueMax || h.stats.remoteQueued.Load()+int64(cost) > fanoutQueuedMax {
 		q.take(h.stats)
 		h.stats.remoteOverflows.Add(1)
 		q.stale = true
 		return
 	}
-	q.items = append(items, queuedItem{kind: it.kind, seq: it.seq, data: it.data})
+	q.items = append(items, queuedItem{kind: it.kind, seq: it.seq, data: it.data, acc: it.acc})
 	q.bytes += cost
 	h.stats.remoteQueued.Add(int64(cost))
 }
@@ -835,14 +1044,18 @@ func (h *hub) markStale(rm *room) {
 	q.signal()
 }
 
-// applyRemote takes the room's queue: a catch-up first when it is stale,
-// then the items in order. Room goroutine only.
+// applyRemote takes the room's queue: when it is stale, a role recheck
+// (an access change may have been missed, #185) and a catch-up first; then
+// the items in order. Room goroutine only.
 func (rm *room) applyRemote() {
 	q := rm.remoteQ
 	q.mu.Lock()
 	items, stale := q.take(rm.hub.stats), q.stale
 	q.stale = false
 	q.mu.Unlock()
+	if stale && len(rm.conns) > 0 && !rm.gone {
+		rm.recheckRoles()
+	}
 	if stale && len(rm.conns) > 0 && !rm.gone {
 		rm.catchUpOrResync(0)
 	}
@@ -910,7 +1123,89 @@ func (rm *room) remote(it queuedItem) {
 		if it.seq > rm.seq {
 			rm.catchUpOrResync(0)
 		}
+	case fanCloseDoc:
+		rm.closeMatching(matchAll, it.acc.code, closeDocReason(it.acc.code))
+	case fanCloseUser:
+		rm.closeMatching(matchUserUnlessRole(it.acc.user, it.acc.keep, it.acc.memberRole), closeForbidden, it.acc.reason)
+	case fanLink:
+		rm.closeMatching(matchLinkChange(it.acc.link), closeForbidden, "access changed")
+	case fanRecheck:
+		rm.recheckRoles()
 	}
+}
+
+// closeDocReason is the close reason of closeDoc for code.
+func closeDocReason(code websocket.StatusCode) string {
+	if code == closeNotFound {
+		return "document deleted"
+	}
+	return "access changed"
+}
+
+// recheckRolesSQL reads, in one query, the effective and membership role on
+// live document $1 of each user in $2; no row at all when the document is
+// gone or trashed.
+var recheckRolesSQL = `SELECT u.id, ` + roleSQL("u.id") + `, COALESCE(m.role, '')
+	FROM documents d CROSS JOIN unnest($2::bigint[]) AS u(id)
+	LEFT JOIN doc_members m ON m.doc_id = d.id AND m.user_id = u.id
+	WHERE d.id = $1::uuid AND d.trashed_at IS NULL`
+
+// recheckRoles re-reads the role of every open socket's user in one query
+// and closes, with 4403, each socket whose effective role changed; the
+// others take their current membership role, so a later link change judges
+// them by it. A document that is gone closes every socket with 4404; a
+// failed read resyncs the room (every client rejoins, and a join re-reads
+// its role). Used when an access change may have been missed (#185). Room
+// goroutine only.
+func (rm *room) recheckRoles() {
+	if len(rm.conns) == 0 || rm.gone {
+		return
+	}
+	rm.hub.stats.roleChecks.Add(1)
+	users := make([]int64, 0, len(rm.conns))
+	seen := map[int64]bool{}
+	for c := range rm.conns {
+		if !seen[c.userID] {
+			seen[c.userID] = true
+			users = append(users, c.userID)
+		}
+	}
+	type roles struct{ role, member string }
+	got := map[int64]roles{}
+	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
+	defer cancel()
+	rows, err := rm.hub.db.Query(ctx, recheckRolesSQL, rm.id, users)
+	if err == nil {
+		var user int64
+		var role *string
+		var member string
+		_, err = pgx.ForEachRow(rows, []any{&user, &role, &member}, func() error {
+			r := roles{member: member}
+			if role != nil {
+				r.role = *role
+			}
+			got[user] = r
+			return nil
+		})
+	}
+	switch {
+	case err != nil:
+		rm.hub.log().Info("sync: role recheck failed, resyncing", slog.String("doc_id", rm.id), slog.String("reason", err.Error()))
+		rm.resync()
+		return
+	case len(got) == 0:
+		rm.gone = true
+		rm.closeAll(closeNotFound, "document deleted")
+		return
+	}
+	rm.closeMatching(func(c *syncConn) bool {
+		r := got[c.userID]
+		if r.role != c.role {
+			return true
+		}
+		c.memberRole = r.member
+		return false
+	}, closeForbidden, "access changed")
 }
 
 // catchUpOrResync catches up (see catchUp) or, when that fails, resyncs.
