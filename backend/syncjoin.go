@@ -131,10 +131,12 @@ const (
 // join_pins row for its seq, which a compaction that would remove the value
 // waits for (compactionDeferred).
 const (
-	// joinPinLease is how long a pin holds without being renewed. A join
-	// renews it before a piece once a quarter of it has passed, so it
-	// lapses only when one piece and the wait at the gate before it take
-	// longer, or the pod is gone.
+	// joinPinLease is how long a pin holds without being renewed. Before
+	// each piece a join checks its pin and takes it again once a quarter
+	// of the lease has passed (joinPin.renew). A pin lapses while its join
+	// waits at the gate or for the budget longer than the rest of the
+	// lease (#357), or when the pod is gone; so a join that makes no
+	// progress defers compactions for at most a lease.
 	joinPinLease = 2 * time.Minute
 	// joinPinRows bounds how long pins defer a compaction, in rows: once
 	// more than joinPinRows x compactAfter rows (1000) follow the snapshot,
@@ -149,8 +151,10 @@ const (
 // $2 ($4 true) or log row $2, which exists while the snapshot is older. The
 // document row is locked FOR SHARE, so a compaction in progress commits
 // first (the value is then gone), or sees the pin (it locks the row before
-// it reads the pins). It also deletes the document's expired pins.
-const pinSQL = `WITH expired AS (DELETE FROM join_pins WHERE doc_id = $1::uuid AND until < now())
+// it reads the pins). It also deletes the document's expired pins and the
+// pin $5 that this one replaces (0 for none), whether or not the value is
+// still there.
+const pinSQL = `WITH expired AS (DELETE FROM join_pins WHERE doc_id = $1::uuid AND (until < now() OR id = $5))
 	INSERT INTO join_pins (doc_id, seq, until)
 	SELECT d.id, $2, now() + make_interval(secs => $3) FROM documents d
 	WHERE d.id = $1::uuid AND CASE WHEN $4 THEN d.snapshot_seq = $2 AND d.snapshot IS NOT NULL ELSE d.snapshot_seq < $2 END
@@ -192,40 +196,59 @@ var (
 	rowValue      = largeValue{false, rowPieceSQL}
 )
 
-// joinPin is a join's pin on the value it streams.
+// joinPin is a join's pin on the value v at seq that it streams.
 type joinPin struct {
-	js      *joinStream
-	id      int64
-	renewed time.Time
+	js  *joinStream
+	v   largeValue
+	seq int64
+	id  int64
 }
 
 // pinValue pins the value v at seq for js; errMoved when it is gone.
 func (js *joinStream) pinValue(v largeValue, seq int64) (*joinPin, error) {
-	ctx, cancel := context.WithTimeout(js.hub.ctx, syncDBTimeout)
-	defer cancel()
-	p := &joinPin{js: js, renewed: time.Now()}
-	err := js.hub.db.QueryRow(ctx, pinSQL, js.docID, seq, joinPinLease.Seconds(), v.snapshot).Scan(&p.id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errMoved
-	}
-	if err != nil {
+	p := &joinPin{js: js, v: v, seq: seq}
+	if err := p.take(); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-// renew extends the pin once a quarter of its lease has passed. A nil pin
-// (a value of one piece) has nothing to renew.
+// take pins the value, in place of the pin p held so far, if any;
+// errMoved when the value is gone (the old pin is then deleted too).
+func (p *joinPin) take() error {
+	ctx, cancel := context.WithTimeout(p.js.hub.ctx, syncDBTimeout)
+	defer cancel()
+	err := p.js.hub.db.QueryRow(ctx, pinSQL, p.js.docID, p.seq, joinPinLease.Seconds(), p.v.snapshot, p.id).Scan(&p.id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errMoved
+	}
+	return err
+}
+
+// pinFreshSQL: pin $1 still holds for more than $2 seconds. Database
+// time, so it also sees a pin that lapsed or was deleted, whatever the
+// pod's clock says.
+const pinFreshSQL = `SELECT EXISTS (SELECT 1 FROM join_pins WHERE id = $1 AND until > now() + make_interval(secs => $2))`
+
+// renew runs right before a piece is read: the pin must hold it. A pin
+// with more than three quarters of its lease left is kept as it is.
+// Otherwise it is taken again (take): renewed after a quarter of the
+// lease, and also taken anew when it lapsed while the join waited at the
+// gate or for the budget, and was deleted or let a compaction through
+// (#357). errMoved when the value is gone meanwhile; mid-value the join
+// is then dropped, as before #247. A nil pin (a value of one piece) has
+// nothing to renew.
 func (p *joinPin) renew() error {
-	if p == nil || time.Since(p.renewed) < joinPinLease/4 {
+	if p == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(p.js.hub.ctx, syncDBTimeout)
 	defer cancel()
-	p.renewed = time.Now()
-	_, err := p.js.hub.db.Exec(ctx, `UPDATE join_pins SET until = now() + make_interval(secs => $2) WHERE id = $1`,
-		p.id, joinPinLease.Seconds())
-	return err
+	var fresh bool
+	if err := p.js.hub.db.QueryRow(ctx, pinFreshSQL, p.id, (joinPinLease * 3 / 4).Seconds()).Scan(&fresh); err != nil || fresh {
+		return err
+	}
+	return p.take()
 }
 
 // release deletes the pin, also while the hub shuts down; if that fails,
@@ -495,8 +518,9 @@ func (c *syncConn) sendLarge(js *joinStream, v largeValue, seq, length int64) er
 
 // nextPiece prepares the piece at off of a large value: the connection is
 // not closing, the join yields its slot if it must (not before the first
-// piece, whose header opens the message), renews its pin, if any, and
-// takes a share of the budget.
+// piece, whose header opens the message), takes a share of the budget,
+// and then, after any wait, makes sure its pin, if any, still holds
+// (#357).
 func (c *syncConn) nextPiece(js *joinStream, pin *joinPin, off int64) error {
 	if c.stopping() {
 		return errJoinStopped
@@ -506,10 +530,14 @@ func (c *syncConn) nextPiece(js *joinStream, pin *joinPin, off int64) error {
 			return err
 		}
 	}
-	if err := pin.renew(); err != nil {
+	if err := js.reserve(); err != nil {
 		return err
 	}
-	return js.reserve()
+	if err := pin.renew(); err != nil {
+		js.unreserve()
+		return err
+	}
+	return nil
 }
 
 // messageWriter writes one STATE message in fragments of at most
