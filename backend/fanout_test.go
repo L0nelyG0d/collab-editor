@@ -707,3 +707,63 @@ func (c *chanSink) deliver(items []fanoutItem) {
 	}
 }
 func (c *chanSink) catchUpAll() {}
+
+// A room that is busy on the database delays only its own document (#354):
+// while pod B's room of X waits on a row lock and pod A sends B an item for
+// X, A's writes to Y still reach B's client of Y within a few flush
+// intervals, and X catches up once the lock is released.
+func TestFanoutBlockedRoomDoesNotStallOthers(t *testing.T) {
+	t.Parallel()
+	a, b, _, fb := fanoutPair(t, fanoutOpts{}, fanoutOpts{})
+	x, y := a.sharedDoc(), a.sharedDoc()
+	xa, xb := joinPeer(a, x.owner, x.id), joinPeer(b, x.editor, x.id)
+	ya, yb := joinPeer(a, y.owner, y.id), joinPeer(b, y.editor, y.id)
+
+	ctx := context.Background()
+	tx, err := testDB(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lockPID int32
+	if err := tx.QueryRow(ctx, "SELECT pg_backend_pid() FROM documents WHERE id = $1::uuid FOR UPDATE", x.id).Scan(&lockPID); err != nil {
+		t.Fatal(err)
+	}
+	const hold = 2 * time.Second
+	released := make(chan struct{})
+	time.AfterFunc(hold, func() {
+		defer close(released)
+		_ = tx.Rollback(ctx)
+	})
+	t.Cleanup(func() { <-released })
+
+	// B's room of X waits on the lock with B's write ...
+	xb.send(1, "x from b")
+	waitFor(t, "B's write to X waiting on the lock", func() bool {
+		var n int
+		err := testDB(t).QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", lockPID).Scan(&n)
+		return err == nil && n > 0
+	})
+	// ... and A sends B an item for X.
+	received := fb.stats.received.Load()
+	xa.w.send([]byte{msgAwareness, 'x'})
+	waitFor(t, "B to receive A's cursor in X", func() bool { return fb.stats.received.Load() > received })
+
+	var worst time.Duration
+	for i := range 20 {
+		start := time.Now()
+		ya.write(uint32(i+1), fmt.Sprintf("<y%d>", i))
+		yb.upTo(i + 1)
+		worst = max(worst, time.Since(start))
+	}
+	t.Logf("Y: slowest of 20 writes from A to B's client took %v while X was blocked", worst)
+	if worst > 500*time.Millisecond {
+		t.Fatalf("a write to Y took %v to reach pod B while X was blocked for %v", worst, hold)
+	}
+
+	<-released
+	xb.upTo(1)
+	xa.upTo(1)
+	if fmt.Sprint(xa.rows, xb.rows) != "[x from b] [x from b]" {
+		t.Fatalf("X: A holds %v, B holds %v", xa.rows, xb.rows)
+	}
+}
