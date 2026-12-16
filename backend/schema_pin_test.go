@@ -21,6 +21,7 @@ var schemaPins = map[int]string{
 	2: "d12213d7db85bba66b4d671eadd643d99281d27d5ea6abdeb3f723214de68f38",
 	3: "a9dd27eb8e8a832c1affa81d86aaaadd439fa8030e7a62cfd33b02def2563a57",
 	4: "a76fd826e9e95860546c8c043e858367a7466120878480a6a737207defd6fe93",
+	5: "a8633e00524947765d29d58f84e06d853c2a7e7510bd241c8083b92bf556e4c3",
 }
 
 // checkSchemaPinned reports why sql does not match pins, or nil.

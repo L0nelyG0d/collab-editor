@@ -2,7 +2,7 @@
 -- "server migrate" when the database records an older version, or this version
 -- with another hash (#178, #204). A server with an older file never applies it.
 -- Raise the number below by one with every change to this file.
--- schema-version: 4
+-- schema-version: 5
 
 CREATE TABLE IF NOT EXISTS users (
     id            bigserial   PRIMARY KEY,
@@ -267,12 +267,37 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 CREATE INDEX IF NOT EXISTS rate_limits_bucket_idx ON rate_limits ((hashtext(key) & 255));
 
 -- Cluster-wide jobs that must run once per interval whatever the number of
--- pods (#183): the hourly purge claims its run here.
+-- pods (#183): the hourly purge claimed its run here until the job queue
+-- (#193, jobs below) took over. Kept for pods of an older version during a
+-- rollout; nothing new writes it.
 CREATE TABLE IF NOT EXISTS job_runs (
     job    text        PRIMARY KEY,
     ran_at timestamptz NOT NULL
 );
 
+-- Background job queue (#193, jobs.go): workers on every pod take ready jobs
+-- with SELECT ... FOR UPDATE SKIP LOCKED, so one job runs on one worker at a
+-- time. A taken job is "running" until locked_until; a pod that dies with it
+-- leaves it to be taken again after that time. A failed job goes back to
+-- "queued" at a later run_at, and to "dead" after max_attempts. unique_key
+-- makes an enqueue a no-op while a row with the same key exists (the hourly
+-- purge uses one key per hour, so one pod's enqueue wins per hour).
+CREATE TABLE IF NOT EXISTS jobs (
+    id           bigserial   PRIMARY KEY,
+    kind         text        NOT NULL,
+    unique_key   text        UNIQUE,
+    payload      jsonb       NOT NULL DEFAULT '{}',
+    state        text        NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'running', 'done', 'dead')),
+    attempts     integer     NOT NULL DEFAULT 0,
+    max_attempts integer     NOT NULL,
+    run_at       timestamptz NOT NULL DEFAULT now(),
+    locked_until timestamptz,
+    last_error   text,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    finished_at  timestamptz
+);
+-- The workers' poll reads only queued and running rows.
+CREATE INDEX IF NOT EXISTS jobs_ready_idx ON jobs (run_at) WHERE state IN ('queued', 'running');
 -- Joins that stream a value larger than one read (#247, syncjoin.go): a
 -- snapshot (seq = its snapshot_seq) or a log row (seq = its seq). While
 -- a pin is unexpired, a compaction that would remove that value waits,
