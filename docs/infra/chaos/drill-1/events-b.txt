@@ -1,0 +1,20 @@
+9m17s       Normal   SuccessfulCreate    job/collab-editor-migrate             Created pod: collab-editor-migrate-2jztl
+9m17s       Normal   Started             pod/collab-editor-migrate-2jztl       Container started
+9m17s       Normal   Created             pod/collab-editor-migrate-2jztl       Container created
+9m17s       Normal   Pulled              pod/collab-editor-migrate-2jztl       Container image "<account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/collab-editor:7bbeb6c19e1dbd3fa2a4c640ade1cc4f5112944d" already present on machine and can be accessed by the pod
+9m14s       Normal   Completed           job/collab-editor-migrate             Job completed
+9m13s       Normal   Created             pod/collab-editor-7fff88845b-c7lm2    Container created
+9m13s       Normal   Pulled              pod/collab-editor-7fff88845b-c7lm2    Container image "<account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/collab-editor:7bbeb6c19e1dbd3fa2a4c640ade1cc4f5112944d" already present on machine and can be accessed by the pod
+9m13s       Normal   SuccessfulCreate    replicaset/collab-editor-7fff88845b   Created pod: collab-editor-7fff88845b-c7lm2
+9m12s       Normal   Started             pod/collab-editor-7fff88845b-c7lm2    Container started
+9m10s       Normal   SuccessfulDelete    replicaset/collab-editor-67b447465f   Deleted pod: collab-editor-67b447465f-7nbdv
+9m10s       Normal   Killing             pod/collab-editor-67b447465f-7nbdv    Stopping container app
+9m10s       Normal   ScalingReplicaSet   deployment/collab-editor              Scaled down replica set collab-editor-67b447465f from 1 to 0
+8m20s       Normal   SuccessfulDelete    replicaset/collab-editor-7fff88845b   Deleted pod: collab-editor-7fff88845b-c7lm2
+8m20s       Normal   Killing             pod/collab-editor-7fff88845b-c7lm2    Stopping container app
+8m20s       Normal   ScalingReplicaSet   deployment/collab-editor              Scaled down replica set collab-editor-7fff88845b from 1 to 0
+4m14s       Normal   SuccessfulCreate    replicaset/collab-editor-7fff88845b   Created pod: collab-editor-7fff88845b-n46t2
+4m14s       Normal   Started             pod/collab-editor-7fff88845b-n46t2    Container started
+4m14s       Normal   Created             pod/collab-editor-7fff88845b-n46t2    Container created
+4m14s       Normal   Pulled              pod/collab-editor-7fff88845b-n46t2    Container image "<account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/collab-editor:7bbeb6c19e1dbd3fa2a4c640ade1cc4f5112944d" already present on machine and can be accessed by the pod
+4m14s       Normal   ScalingReplicaSet   deployment/collab-editor              Scaled up replica set collab-editor-7fff88845b from 0 to 1

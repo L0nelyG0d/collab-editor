@@ -1,0 +1,6 @@
+[INFO]	2026-12-16T16:14:45.141Z	2c35b8e5-3255-4de0-bf84-3089a6208678	{"msg": "alert sent", "alarm": "collab-editor-prod-5xx-rate", "state": "ALARM"}
+[INFO]	2026-12-16T16:14:49.311Z	2c35b8e5-3255-4de0-bf84-3089a6208678	{"msg": "diagnosis sent", "alarm": "collab-editor-prod-5xx-rate"}
+[INFO]	2026-12-16T16:15:39.664Z	1e39b657-0462-4222-a608-df78e6f87afe	{"msg": "alert sent", "alarm": "collab-editor-prod-5xx-rate", "state": "OK"}
+[INFO]	2026-12-16T16:21:45.405Z	520ace8d-3af8-4b18-896a-a7e46cb2dc7c	{"msg": "alert sent", "alarm": "collab-editor-prod-5xx-rate", "state": "ALARM"}
+[INFO]	2026-12-16T16:21:49.337Z	520ace8d-3af8-4b18-896a-a7e46cb2dc7c	{"msg": "diagnosis sent", "alarm": "collab-editor-prod-5xx-rate"}
+[INFO]	2026-12-16T16:26:39.706Z	010e582c-c0e2-470a-a2ff-6489a2784419	{"msg": "alert sent", "alarm": "collab-editor-prod-5xx-rate", "state": "OK"}

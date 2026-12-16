@@ -19,10 +19,20 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 
 ## Details
 
-### P-29 Chaos Game Day drills not run
-- **Where:** `docs/infra/chaos-game-day.md` (plan), `docs/infra/RUNBOOKS.md`, `docs/infra/postmortem-01.md`
-- **Done:** runbooks for 5 failure modes; postmortem-01 on the 2026-12-14 stale deploy rollback (#281), every fact from issues, PRs and the Actions API; a drill plan with exact commands for a pod loss and an AI provider failure. Nothing was run against AWS.
-- **Left:** someone with AWS access and the owner's window runs both drills, commits the evidence to `docs/infra/chaos/` and fills the results table; then QA checks the four criteria of #344.
+### P-29 Chaos Game Day drills run, evidence in review
+- **Where:** `docs/infra/chaos-game-day.md` (plan + results), `docs/infra/RUNBOOKS.md`, `docs/infra/postmortem-01.md`, `docs/infra/chaos/drill-1/`, `docs/infra/chaos/drill-2/`
+- **Done:** runbooks for 5 failure modes; postmortem-01 on the 2026-12-14 stale deploy rollback (#281); a drill plan. On 2026-12-16 in an owner-approved window: 1A (pod deleted, replaced in 3 s, ~4 s of 503, no page as expected), 1B (scale to 0 for 4 minutes: page, diagnosis, recovery captured, plus the 5xx page), drill 2 (AI off, 503s, editor edits persisted, 5xx page, diagnosis, recovery). Results table filled and evidence committed on `issue-344-chaos-evidence`.
+- **Left:** QA on the evidence and the two findings #369 (alert latency misses the 2-minute target) and #370 (diagnosis has no app log evidence).
+
+### P-36 Alert latency misses the 2-minute target
+- **Where:** `infra/environments/prod/alerts.tf` (`prod_down`, `prod_5xx_rate`), `_docs/alerts.md` timing section
+- **Cause:** ALB one-minute metrics are evaluated by CloudWatch minutes after the minute they describe; drill 1B paged at T0 + 3m46s and drill 2 at first server-logged 503 + 5m27s (16:09:18 → 16:14:45).
+- **Left:** decide between rewriting the promise or adding a faster canary metric; evidence in `docs/infra/chaos/`.
+
+### P-37 On-call diagnosis has no app log evidence
+- **Where:** `infra/environments/prod/alerts.tf` (`oncall_loki_url`, `oncall_loki_user`) and the Loki read token in SSM
+- **Cause:** the variables default to empty, so the Lambda logs `Logs unavailable: not configured` on every page.
+- **Left:** owner sets the Grafana Cloud Loki URL/user and token, applies, and verifies a test page lists app error routes.
 
 ## Solved
 
