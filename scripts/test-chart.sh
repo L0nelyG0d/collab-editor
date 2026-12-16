@@ -32,7 +32,12 @@
 #      cookieSecure: false for a release with an Ingress or in collab-prod
 #  12. every container (the app and the migrate Job, prod and dev) has a CPU and
 #      a memory request and limit (#11 criterion 7, #319)
-#  13. tracing (#117) is off by default: no OTEL_* variable in prod or dev;
+#  13. the app Ingress compresses responses at the edge (#341, §3.3): a
+#      Traefik compress Middleware with Brotli and gzip, in prod and dev,
+#      after HSTS (still first, #284); the obs Ingress keeps its own chain;
+#      ingress.compress.enabled=false removes the Middleware and its
+#      reference, and an empty or unknown encoding is refused
+#  14. tracing (#117) is off by default: no OTEL_* variable in prod or dev;
 #      tracing.enabled=true reads the endpoint and the Authorization header
 #      only from the Secret (secretKeyRef), never a literal value
 set -euo pipefail
@@ -322,7 +327,39 @@ for ns in collab-dev collab-prod; do
 done
 echo "ok 12 - every container has CPU and memory requests and limits, in prod and dev"
 
-# 13. Tracing (#117): off by default; on, the endpoint and the token come
+# 13. Edge compression (#341). The app Ingress (not the obs redirect, whose
+# 302 carries only its status text) runs HSTS, the rate limit and then compress, so a request
+# the limiter rejects is never compressed.
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	ing="$(template ingress.yaml <<<"$out")"
+	mw="$(awk '/^---/ {if (p) exit; buf=""; next} {buf = buf $0 "\n"} /^  name: collab-editor-compress$/ {p=1} END {if (p) printf "%s", buf}' <<<"$ing")"
+	[[ -n "$mw" ]] || fail "$ns renders no collab-editor-compress Middleware"
+	grep -q '^kind: Middleware$' <<<"$mw" || fail "$ns: collab-editor-compress is not a Middleware"
+	grep -q '^apiVersion: traefik.io/v1alpha1$' <<<"$mw" || fail "$ns: collab-editor-compress is not traefik.io/v1alpha1"
+	encodings="$(awk '/^    encodings:$/ {p=1; next} p && /^      - / {sub(/^      - /, ""); printf "%s ", $0; next} {p=0}' <<<"$mw")"
+	[[ "$encodings" == "br gzip " ]] || fail "$ns: compress encodings are '$encodings', want br gzip (Brotli first)"
+	grep -q '^    minResponseBodyBytes: 1024$' <<<"$mw" || fail "$ns: compress has no minResponseBodyBytes: 1024"
+	chain="$(grep -E '^ +traefik.ingress.kubernetes.io/router.middlewares:' <<<"$ing" | sed 's/.*router.middlewares: *//')"
+	[[ "$chain" == "$ns-collab-editor-hsts@kubernetescrd,$ns-collab-editor-ratelimit@kubernetescrd,$ns-collab-editor-compress@kubernetescrd" ]] \
+		|| fail "$ns: app Ingress chain is '$chain', want HSTS, the rate limit, then compress"
+	hsts_first "$ns" "$out"
+done
+obs="$(render_ns collab-prod | template obs-redirect.yaml)"
+! grep -q -- '-compress@kubernetescrd' <<<"$obs" || fail "the obs Ingress runs compress; its 302 carries only its status text"
+off="$(render_ns collab-prod --set ingress.compress.enabled=false)" || fail "compress.enabled=false does not render: $off"
+! grep -q 'collab-editor-compress' <<<"$off" || fail "ingress.compress.enabled=false still renders or references the compress Middleware"
+grep -q 'router.middlewares: collab-prod-collab-editor-hsts@kubernetescrd,collab-prod-collab-editor-ratelimit@kubernetescrd$' <<<"$off" \
+	|| fail "ingress.compress.enabled=false changed the rest of the chain"
+for bad in 'ingress.compress.encodings=null' 'ingress.compress.encodings={}' 'ingress.compress.encodings={deflate}' 'ingress.compress.encodings={br,br}' \
+	'ingress.compress.minResponseBodyBytes=null' 'ingress.compress.minResponseBodyBytes=-1' 'ingress.compress.minResponseBodyBytes=0' 'ingress.compress.minResponseBodyBytes=10.5'; do
+	if out="$(render_ns collab-prod --set "$bad")"; then fail "--set $bad rendered"; fi
+	grep -q 'ingress.compress' <<<"$out" || fail "--set $bad refused, but not by the compress check: $out"
+done
+if out="$(render_ns collab-prod --set-string ingress.compress.minResponseBodyBytes=1024)"; then fail "a string minResponseBodyBytes rendered"; fi
+out="$(render_ns collab-prod --set 'ingress.compress.encodings={zstd,br,gzip}')" || fail "zstd,br,gzip refused: $out"
+echo "ok 13 - the app Ingress compresses with Brotli and gzip after HSTS and the rate limit, in prod and dev; enabled=false removes it"
+# 14. Tracing (#117): off by default; on, the endpoint and the token come
 # only from the Secret.
 for ns in collab-dev collab-prod; do
 	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
@@ -340,4 +377,4 @@ grep -A1 -- '- name: TRACE_SAMPLE_RATIO$' <<<"$dep" | grep -q 'value: "0.2"' || 
 ! grep -qiE 'grafana\.net|Basic ' <<<"$out" || fail "an endpoint or token is rendered as a literal"
 out="$(render --set tracing.enabled=true --set tracing.secretName= 2>&1)" && fail "tracing.enabled without secretName rendered"
 grep -q 'tracing.enabled needs tracing.secretName' <<<"$out" || fail "missing secretName: unexpected error: $out"
-echo "ok 13 - tracing is off by default; on, the endpoint and the token come only from the Secret"
+echo "ok 14 - tracing is off by default; on, the endpoint and the token come only from the Secret"
