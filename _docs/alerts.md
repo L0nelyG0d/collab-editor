@@ -125,7 +125,7 @@ aws logs tail /aws/rds/instance/collab-editor-prod/postgresql --since 1h --profi
 
 For a different instance identifier, substitute it in the log group path. If the group has no streams, check the instance's PostgreSQL log export setting in the RDS console. [AWS RDS PostgreSQL log files](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.Concepts.PostgreSQL.html)
 
-Slow-query logging is a separate follow-up that needs a parameter-group and cost review.
+Slow-query logging (#190): once the owner has applied the parameter group (`_docs/deploy.md`, "Database parameters"), statements slower than 250 ms appear in the same log group as `duration: … ms  execute <unnamed>: …` without parameter values; `pg_stat_statements` ranks the statements by total time.
 
 **Background job failing or dead (#193)**
 

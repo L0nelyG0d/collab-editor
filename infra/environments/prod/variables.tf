@@ -82,9 +82,30 @@ variable "vpc_cni_prefix_delegation" {
   default = true
 }
 
+# #190, option A (owner decision 2026-12-16): the load tiers run on
+# db.t4g.micro and the report shows where it breaks; no larger class.
 variable "db_instance_class" {
   type    = string
   default = "db.t4g.micro"
+}
+
+# Statements slower than this many milliseconds are logged (#190).
+variable "db_log_min_duration_ms" {
+  type    = number
+  default = 250
+
+  validation {
+    condition     = var.db_log_min_duration_ms >= 100 && floor(var.db_log_min_duration_ms) == var.db_log_min_duration_ms
+    error_message = "db_log_min_duration_ms must be a whole number of at least 100 (lower floods the log group and its cost)."
+  }
+}
+
+# true only for an apply that must change the database now instead of in its
+# maintenance window (for example the parameter group of #190 before a load
+# test). Some changes restart the instance; read the plan first.
+variable "db_apply_immediately" {
+  type    = bool
+  default = false
 }
 
 # GitHub OIDC subject prefix. The repo uses immutable subjects

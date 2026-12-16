@@ -256,6 +256,45 @@ resource "aws_cloudwatch_log_group" "rds_postgresql" {
   retention_in_days = 7
 }
 
+# Database parameters for the load tiers (#190). The owner chose option A:
+# the class stays db.t4g.micro, and REPORT.md shows the tier where it breaks
+# and why. For that the database logs every statement slower than
+# db_log_min_duration_ms (to the CloudWatch log group above) without its
+# parameter values, which can hold document content or password hashes, and
+# loads pg_stat_statements (run CREATE EXTENSION once, _docs/deploy.md).
+# max_connections keeps the class default (about 80-110 on 1 GiB), which
+# covers PgBouncer's 40 + 10 server connections, one LISTEN connection per
+# pod and admin headroom (#176, #186). The family follows engine_version.
+resource "aws_db_parameter_group" "main" {
+  name_prefix = "${local.name}-pg16-"
+  family      = "postgres16"
+  description = "collab-editor ${var.environment}: slow-query log, pg_stat_statements (#190)"
+
+  parameter {
+    name         = "log_min_duration_statement"
+    value        = tostring(var.db_log_min_duration_ms)
+    apply_method = "immediate"
+  }
+
+  parameter {
+    name         = "log_parameter_max_length"
+    value        = "0"
+    apply_method = "immediate"
+  }
+
+  # Static: takes effect after a reboot. pg_stat_statements is the RDS
+  # default for this family; it is set here so that the group says so.
+  parameter {
+    name         = "shared_preload_libraries"
+    value        = "pg_stat_statements"
+    apply_method = "pending-reboot"
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
 resource "aws_db_instance" "main" {
   identifier = local.name
 
@@ -274,6 +313,10 @@ resource "aws_db_instance" "main" {
   multi_az               = false
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.database.id]
+  # A new group reaches the instance at the next maintenance window, or at
+  # once with db_apply_immediately; its parameters take effect only after a
+  # reboot of the instance (_docs/deploy.md, "Database parameters").
+  parameter_group_name = aws_db_parameter_group.main.name
 
   enabled_cloudwatch_logs_exports = ["postgresql"]
 
@@ -286,7 +329,7 @@ resource "aws_db_instance" "main" {
   deletion_protection        = true
   skip_final_snapshot        = false
   final_snapshot_identifier  = "${local.name}-final-${random_id.final_snapshot.hex}"
-  apply_immediately          = false
+  apply_immediately          = var.db_apply_immediately
 
   depends_on = [aws_cloudwatch_log_group.rds_postgresql]
 }
