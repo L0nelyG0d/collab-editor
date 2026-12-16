@@ -425,12 +425,15 @@ describe('dashboard paging (#179)', () => {
     expect(screen.queryByRole('button', { name: 'Show more' })).not.toBeInTheDocument()
   })
 
-  /** Moves each shown document to the trash through the page. */
+  /**
+   * Moves each shown document to the trash through the page. The buttons are looked up in their own row:
+   * a role query over the whole page computes the role and name of every row's controls, 50 times over (#359).
+   */
   async function trashAllShown(user: ReturnType<typeof renderApp>['user']) {
     for (const row of rows()) {
       const title = within(row).getByRole('link').textContent!
-      await user.click(screen.getByRole('button', { name: `Move “${title}” to the trash` }))
-      await user.click(screen.getByRole('button', { name: 'Move to trash' }))
+      await user.click(within(row).getByRole('button', { name: `Move “${title}” to the trash` }))
+      await user.click(within(row).getByRole('button', { name: 'Move to trash' }))
       await screen.findByText(`Moved “${title}” to the trash.`)
     }
   }
