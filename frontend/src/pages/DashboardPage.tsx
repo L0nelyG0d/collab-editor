@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useUser } from '../auth/AuthContext'
 import { validateTitle } from '../auth/validation'
@@ -110,14 +110,18 @@ export function DashboardPage() {
     searchRef.current?.focus()
   }
 
-  const replaceDoc = (doc: DocumentInfo) =>
-    setList((s) => (s.status === 'ready' ? { ...s, docs: sortNewestFirst(s.docs.map((d) => (d.id === doc.id ? doc : d))) } : s))
+  // Stable, so that renaming or removing one row leaves the other (memoised) rows alone (#359).
+  const replaceDoc = useCallback(
+    (doc: DocumentInfo) =>
+      setList((s) => (s.status === 'ready' ? { ...s, docs: sortNewestFirst(s.docs.map((d) => (d.id === doc.id ? doc : d))) } : s)),
+    [],
+  )
 
-  const removeDoc = (doc: DocumentInfo) => {
+  const removeDoc = useCallback((doc: DocumentInfo) => {
     setList((s) => (s.status === 'ready' ? { ...s, docs: s.docs.filter((d) => d.id !== doc.id) } : s))
     setAnnouncement(`Moved “${doc.title}” to the trash.`)
     headingRef.current?.focus()
-  }
+  }, [])
 
   return (
     <div className="app">
@@ -335,7 +339,11 @@ function NewDocumentForm({ onCancel }: { onCancel: () => void }) {
 
 type RowMode = 'view' | 'rename' | 'confirm-delete'
 
-function DocumentRow({
+/**
+ * Memoised: a change to the list (a row renamed, removed or appended) draws only the rows it changes, not
+ * every row on the page again (#359).
+ */
+const DocumentRow = memo(function DocumentRow({
   doc,
   onRenamed,
   onDeleted,
@@ -537,4 +545,4 @@ function DocumentRow({
       </td>
     </tr>
   )
-}
+})

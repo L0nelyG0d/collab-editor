@@ -437,7 +437,7 @@ func purgeJobHandler(db *pgxpool.Pool) jobHandler {
 }
 
 // purgeExpired deletes, in one transaction, the documents trashed over
-// trashRetention ago, the expired rate_limits rows and the finished jobs
+// trashRetention ago, the expired rate_limits and join_pins rows and the finished jobs
 // past their retention. deleted counts the documents. Running it twice does
 // no harm, as the job queue may (at least once delivery).
 func purgeExpired(ctx context.Context, db *pgxpool.Pool) (deleted int64, err error) {
@@ -454,6 +454,12 @@ func purgeExpired(ctx context.Context, db *pgxpool.Pool) (deleted int64, err err
 	// an attempt holds is left for the next hour.
 	if _, err := tx.Exec(ctx, `DELETE FROM rate_limits WHERE key IN (
 		SELECT key FROM rate_limits WHERE reset_at <= statement_timestamp() FOR UPDATE SKIP LOCKED)`); err != nil {
+		return 0, err
+	}
+	// Pins left by joins of a pod that is gone (#247); SKIP LOCKED for the
+	// same reason.
+	if _, err := tx.Exec(ctx, `DELETE FROM join_pins WHERE id IN (
+		SELECT id FROM join_pins WHERE until < statement_timestamp() FOR UPDATE SKIP LOCKED)`); err != nil {
 		return 0, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM jobs WHERE
