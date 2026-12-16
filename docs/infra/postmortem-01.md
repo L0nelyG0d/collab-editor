@@ -12,7 +12,7 @@ The Deploy workflow (`.github/workflows/deploy.yml`) had one workflow-level conc
 ## Impact
 
 - **Production ran a 2-day-old version for 5 minutes 24 seconds:** the old image was rolled out between 19:41:19 and 19:41:44 UTC, and the current image between 19:46:19 and 19:46:43 UTC (job steps of runs 48970471791 and 49375005627). `c2d3e87` was 255 commits behind `41510e3` (GitHub compare API).
-- **Production got no new code for two days:** 46 Deploy runs created between 2026-12-12 11:47 UTC and 2026-12-14 19:38 UTC ended `cancelled`. The longest one waited 34.3 hours (run 49013286200, from 2026-12-12 18:59 to 2026-12-14 05:19 UTC).
+- **Production got no new code for two days:** 46 Deploy runs created between 2026-12-12 12:10 UTC and 2026-12-14 18:39 UTC ended `cancelled`. The longest one waited 34.3 hours (run 49013286200, from 2026-12-12 18:59 to 2026-12-14 05:19 UTC).
 - **Data:** no schema object was downgraded. The 2026-12-12 `schema.sql` uses `IF NOT EXISTS` only (#281 issue body).
 - **Users:** unknown. There is no record of user reports, error rates or failed requests for 19:41 to 19:47 UTC. Looked in: #281 and its comments, PR #288, `_docs/problems.md`, `_docs/alerts.md`. CloudWatch and Grafana data were not read for this document (no AWS access in the writing session); see [Open questions](#open-questions).
 

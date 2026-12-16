@@ -19,7 +19,7 @@ Course §3.6 asks for at least two controlled failures, each showing graceful de
      --alarm-name-prefix collab-editor-prod- --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
    ```
 4. **No deploy during the drill.** `gh run list --workflow deploy.yml --status waiting` and `--status in_progress` are empty; do not merge to `main` until the drill ends (a deploy would mix its own signal into the alarms and the responder's "recent deploy" finding).
-5. **Evidence folder.** Create `docs/infra/chaos/drill-1/` and `docs/infra/chaos/drill-2/` on a branch `issue-344-chaos-evidence`. Save there: terminal logs (`tee`), `kubectl` output, alarm history JSON, and screenshots of the Telegram alert, the 🩺 diagnosis and the ✅ recovery. Before committing, crop or blur anything that is not public: bot token, chat id, user names other than the drill accounts, AWS account id. Never commit a cookie jar or a password.
+5. **Evidence folder.** Create `docs/infra/chaos/drill-1/` and `docs/infra/chaos/drill-2/` on a branch `issue-344-chaos-evidence`. Save there: terminal logs (`tee`), `kubectl` output, alarm history JSON, and screenshots of the Telegram alert, the 🩺 diagnosis and the ✅ recovery. The repository is public, so before committing, crop, blur or cut anything that is not public: bot token, chat id, user names other than the drill accounts, AWS account id, internal pod IPs and node names (`-o wide`, events), and the `user_id` and `request_id` of any real user in app log lines (keep only the drill accounts' lines). Never commit a cookie jar or a password.
 6. **Where to run.** Run every command from the repository root on that branch, so the relative `docs/infra/chaos/...` paths land in the evidence folder.
 7. **Clock.** Write every time in UTC (`date -u +%H:%M:%S`). T0 is the moment the failure command returns.
 
@@ -69,7 +69,7 @@ Keep terminal 1 running into a new file (`healthz-b.log`). Then:
 ```sh
 date -u +%H:%M:%S; kubectl -n collab-prod scale deploy/collab-editor --replicas=0; date -u +%H:%M:%S   # T0
 ```
-Wait for 🔴 `collab-editor-prod-down` and the 🩺 diagnosis reply. At T0 + 4 minutes, or right after the diagnosis arrives if later, restore:
+Wait for 🔴 `collab-editor-prod-down` and the 🩺 diagnosis reply. Restore at T0 + 4 minutes, or right after the diagnosis arrives if later, but **never later than T0 + 6 minutes**, even if no alert or diagnosis came (that is then the finding):
 ```sh
 date -u +%H:%M:%S; kubectl -n collab-prod scale deploy/collab-editor --replicas=1
 kubectl -n collab-prod rollout status deploy/collab-editor --timeout=5m; date -u +%H:%M:%S
@@ -133,7 +133,7 @@ for u in chaos-drill-1 chaos-drill-2; do
     --data '{"title":"chaos drill"}' "$base/api/documents" | jq -r .id > "$u.doc"
 done
 ```
-Keep the `/healthz` probe from drill 1 running (`healthz-2.log`): it supplies 60 requests a minute of other traffic. Then, for 5 minutes, one AI call every 10 seconds, alternating the accounts (6 a minute, 15 per account, about 9 % of the requests):
+Keep the `/healthz` probe from drill 1 running, writing to `docs/infra/chaos/drill-2/healthz-2.log`: it supplies 60 requests a minute of other traffic. Then, for 5 minutes, one AI call every 10 seconds, alternating the accounts (6 a minute, 15 per account, about 9 % of the requests):
 ```sh
 for i in $(seq 1 30); do
   u=chaos-drill-$(( i % 2 + 1 ))
@@ -147,6 +147,7 @@ done | tee "$repo/docs/infra/chaos/drill-2/ai-calls.log"
 ```
 While it runs, show the degradation: in a browser, log in as a drill account, open the drill document, type, reload, and check the text persisted (screenshot). Save the app log lines: the `ai upstream` warnings (they name the error only, never the key or text) and the request records of the AI route with their status; an open breaker writes no warning of its own, only the 503 request record:
 ```sh
+repo=$(git rev-parse --show-toplevel)   # in this second terminal too
 kubectl -n collab-prod logs deploy/collab-editor --since=15m | grep -E 'ai upstream|/api/documents/\{id\}/ai' > "$repo/docs/infra/chaos/drill-2/app-log.txt"
 ```
 
@@ -157,6 +158,8 @@ Observe and write down:
 - what the diagnosis says. Expected: application errors (target 5xx), with `POST /api/documents/{id}/ai` among the routes in its app error log counts, because every 5xx response is logged at error level with its route (`logCompletion` in `backend/logging.go`) and the responder counts error-level records by route (`_docs/alerts.md`, "App log evidence"). Record it as a finding if the route is missing;
 - the alarm history, as in drill 1, for `collab-editor-prod-5xx-rate`.
 
+**Abort** (run the restore below at once, and stop the traffic loop) if any non-AI request fails with 5xx in the probe log, editing or reloading the document breaks, or `rollout status` times out.
+
 ### Restore (case A)
 
 ```sh
@@ -164,7 +167,7 @@ kubectl -n collab-prod set env deploy/collab-editor GEMINI_MODEL-
 kubectl -n collab-prod rollout status deploy/collab-editor --timeout=5m
 kubectl -n collab-prod get deploy collab-editor -o jsonpath='{range .spec.template.spec.containers[0].env[*]}{.name}{"\n"}{end}' | grep -x GEMINI_MODEL && echo "STILL OVERRIDDEN" || echo "restored"
 ```
-Helm does not remove an `env` entry it did not create, so check that it is gone. Then one AI call must return 200, and ✅ must arrive for the 5xx alarm. Delete the drill documents afterwards (`DELETE /api/documents/{id}?permanent=1`).
+Helm does not remove an `env` entry it did not create, so check that it is gone. Then one AI call must return 200, and ✅ must arrive for the 5xx alarm. Afterwards, in both cases: delete the drill documents (`DELETE /api/documents/{id}?permanent=1` with each account's cookie jar), delete the temporary folder with the cookie jars, and tell the owner that the two `chaos-drill-*` accounts stay in production (the API has no account deletion; note them in the results).
 
 **Pass:** the editor kept working; AI calls failed fast with 503 (case A: the breaker opened); 🔴 arrived within 2 minutes of the alarm condition; the 🩺 reply described target 5xx; ✅ after the restore.
 
