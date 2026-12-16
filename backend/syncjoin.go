@@ -359,7 +359,7 @@ func (js *joinStream) unreserve() { js.gate.bytes.Release(joinShare) }
 
 // sendRows sends the log rows after cursor that fit in one piece, or the
 // next row alone, in pieces, when it is larger. It returns the new cursor;
-// errMoved when the row after cursor is gone.
+// errMoved, with cursor, when the row after cursor is gone.
 func (c *syncConn) sendRows(js *joinStream, cursor int64) (int64, error) {
 	if err := js.reserve(); err != nil {
 		return cursor, err
@@ -373,7 +373,13 @@ func (c *syncConn) sendRows(js *joinStream, cursor int64) (int64, error) {
 		case large < 0:
 			return cursor, errMoved
 		}
-		return cursor + 1, c.sendLarge(js, rowValue, cursor+1, large)
+		err := c.sendLarge(js, rowValue, cursor+1, large)
+		if errors.Is(err, errMoved) {
+			// Gone before its first piece: it may have been compacted
+			// into a snapshot at exactly its seq (#256).
+			return cursor, err
+		}
+		return cursor + 1, err
 	}
 	defer js.unreserve()
 	for i, f := range frames {
