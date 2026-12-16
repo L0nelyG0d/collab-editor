@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -30,6 +31,9 @@ const (
 const (
 	maxFrame        = 1 << 20 // any frame but COMPACT
 	maxCompactFrame = 8 << 20
+	// maxHeldAwareness bounds the AWARENESS frame kept for a join that waits
+	// at the gate (#255); a client's own state is a few hundred bytes.
+	maxHeldAwareness = 4 << 10
 	// compactAfter: more log rows than this after the snapshot and one
 	// writer is asked for a COMPACT.
 	compactAfter = 200
@@ -333,10 +337,13 @@ func (rm *room) closeAll(code websocket.StatusCode, reason string) {
 // join checks the caller's role and hands c the opening state, which its
 // writer streams from the database (syncjoin.go): the snapshot, the log up
 // to the last seq read here, then SYNC_DONE. c then joins the broadcast
-// set, so the live frames queued for it follow the state. A role that
+// set, so the live frames queued for it follow the state, and the
+// AWARENESS it sent while it waited at the gate goes to the others. A role that
 // changed since the handshake closes with 4403, and the membership role
 // behind it is refreshed. Room goroutine only.
 func (rm *room) join(c *syncConn) {
+	aw := c.heldAwareness
+	c.heldAwareness = nil
 	if rm.gone {
 		c.closeWith(closeNotFound, "document deleted")
 		return
@@ -376,6 +383,10 @@ func (rm *room) join(c *syncConn) {
 	rm.seq = js.lastSeq
 	c.startJoin(js)
 	rm.conns[c] = struct{}{}
+	// The others see c at once and introduce themselves to it (#255).
+	if aw != nil {
+		rm.broadcast(c, aw)
+	}
 }
 
 // update commits one client update, then acks it to the sender and
@@ -637,6 +648,10 @@ type syncConn struct {
 	// compactSeq is the seq this connection was asked to compact at, or 0.
 	// Room goroutine only.
 	compactSeq int64
+	// heldAwareness is the latest AWARENESS frame sent before c joined the
+	// room, at most maxHeldAwareness bytes, relayed when it joins (#255).
+	// Room goroutine only.
+	heldAwareness []byte
 	// log carries the IDs of the request that opened the connection.
 	log   *slog.Logger
 	stats *syncCounters
@@ -994,6 +1009,14 @@ func (c *syncConn) handleFrame(rm *room, data []byte) (websocket.StatusCode, str
 		rm.post(func() {
 			if _, ok := rm.conns[c]; ok {
 				rm.broadcast(c, data)
+				return
+			}
+			// Not joined yet (waiting at the gate): keep the latest state,
+			// if small, for the join. A larger one is not kept, and neither
+			// is the older state it replaces.
+			c.heldAwareness = nil
+			if len(data) <= maxHeldAwareness {
+				c.heldAwareness = bytes.Clone(data)
 			}
 		})
 	case msgCompact:
