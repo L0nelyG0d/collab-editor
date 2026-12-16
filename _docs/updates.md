@@ -10,9 +10,9 @@ Not defects, but `final-project-requirements.md` asks for them by 17 December 20
 
 | Item | State in the repository | Needs a decision |
 |---|---|---|
-| Observability (§3.5): traces, metrics, JSON logs, dashboards, phone alerts | The server writes plain `log.Printf` lines; no metrics or traces | Backend and cost; OpenTelemetry packages are not pre-approved |
-| Load tests from 1K to 100K users (§2.6) | Nothing yet | Tool, budget, where to run |
-| Several replicas, HPA and PDB (§3.4) | The chart has them switched off; sync rooms are in process memory (the login and register limits are shared in PostgreSQL since #183) | Architecture: Redis or PostgreSQL `LISTEN/NOTIFY` between pods |
+| Observability (§3.5): traces, metrics, JSON logs, dashboards, phone alerts | Structured logs and `sync_stats` (#191); traces still open (#117) | Decided (ADR 0001): Grafana Cloud Free; traces in #117 |
+| Load tests from 1K to 100K users (§2.6) | Suite built (#175) | Decided (ADR 0001): free load testing only; RDS stays `db.t4g.micro` and the report names the tier where it breaks (#190 option A) |
+| Several replicas, HPA and PDB (§3.4) | The chart has them switched off. Decided (ADR 0001, #176): PostgreSQL `LISTEN/NOTIFY` between pods; cross-pod sync is built behind `SYNC_FANOUT=postgres` (#184), the login and register limits are shared in PostgreSQL (#183); access changes across pods (#185) and the replicas themselves (#189) remain | None left: #185, then #189 |
 | Redis or an async queue (`rules.md` §5) | Done (#193): a PostgreSQL job queue (`backend/jobs.go`, `FOR UPDATE SKIP LOCKED`), the hourly purge runs on it | Decided: option A, $0 |
 | Three external APIs (§2.5) | None | Which ones |
 | Migrations as a pre-deploy job (`rules.md` §5, #11) | `schema.sql` runs at server start under a lock | How to run it before the rollout: a Helm `pre-upgrade` hook with a `migrate` subcommand, or a Kubernetes Job started by `scripts/deploy-eks.sh` |

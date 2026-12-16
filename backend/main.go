@@ -24,6 +24,15 @@
 //	              state in flight, live frames queued per client, and the
 //	              window over which shutdown closes the sockets (defaults 32,
 //	              64, 8, 5s in synclimits.go)
+//	SYNC_FANOUT   "off" (default): sync rooms see only this pod's writes, as
+//	              with one replica; "postgres": pods tell each other about
+//	              committed updates and awareness over LISTEN/NOTIFY
+//	              (fanout.go, #184)
+//	SYNC_FANOUT_FLUSH  how often a pod sends what its rooms committed
+//	              (default 15ms, 1ms to 1s)
+//	DATABASE_LISTEN_URL  direct (session) connection string for the LISTEN
+//	              connection of SYNC_FANOUT=postgres, never PgBouncer in
+//	              transaction mode (default DATABASE_URL)
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
 //	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front
@@ -88,6 +97,8 @@ type config struct {
 	GeminiModel string
 	// Tracing: the OTLP trace export, see tracing.go. Off by default.
 	Tracing tracingConfig
+	// Fanout: cross-pod sync, see fanout.go.
+	Fanout fanoutSettings
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -122,6 +133,9 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	if c.Tracing, err = tracingConfigFromEnv(getenv); err != nil {
+		return c, err
+	}
+	if c.Fanout, err = fanoutSettingsFromEnv(getenv, c.DatabaseURL); err != nil {
 		return c, err
 	}
 	return c, nil
@@ -289,6 +303,7 @@ func run() error {
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies
 	srv.hub.setLimits(syncLim)
+	waitFanout := startFanoutFromConfig(cfg.Fanout, pool, srv.hub, []byte(cfg.JWTSecret))
 	srv.RateLimits = cfg.RateLimits
 	srv.Tracer = tracer
 	if cfg.GeminiKey != "" {
@@ -324,6 +339,7 @@ func run() error {
 	// The sockets' close, and the jobs: running jobs had jobStopWait to
 	// finish since ctx ended; the rest are handed back to the queue.
 	waitClosed(shutdownCtx, hubDone, jobsDone)
+	waitFanout(shutdownCtx) // its last flush needs the pool (#355)
 	return err
 }
 

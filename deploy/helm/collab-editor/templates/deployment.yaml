@@ -80,6 +80,8 @@ spec:
               value: {{ .Values.sync.maxQueuedMB | quote }}
             - name: SYNC_CLOSE_WINDOW
               value: {{ .Values.sync.closeWindow | quote }}
+            - name: SYNC_FANOUT
+              value: {{ .Values.sync.fanout | default "off" | quote }}
             {{- with .Values.goMemLimit }}
             - name: GOMEMLIMIT
               value: {{ . | quote }}

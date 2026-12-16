@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"time"
 
@@ -49,6 +50,9 @@ func emitSyncStats(h *hub, db *pgxpool.Pool, logger *slog.Logger) {
 		slog.Uint64("frames_out", h.stats.framesOut.Swap(0)),
 		slog.Int64("queued_bytes", h.stats.queued.Load()),
 	}
+	if f, ok := h.fan.(*pgFanout); ok {
+		attrs = append(attrs, fanoutStatsAttrs(h, f)...)
+	}
 	if db != nil {
 		p := db.Stat()
 		attrs = append(attrs,
@@ -74,4 +78,24 @@ func startSyncStats(ctx context.Context, h *hub, db *pgxpool.Pool, logger *slog.
 		defer ticker.Stop()
 		syncStatsLoop(ctx, ticker.C, h, db, logger)
 	}()
+}
+
+// fanoutStatsAttrs: the fan-out counters since the last record (#184).
+func fanoutStatsAttrs(h *hub, f *pgFanout) []any {
+	return []any{
+		slog.Uint64("fanout_published", f.stats.published.Swap(0)),
+		slog.Uint64("fanout_notifies", f.stats.notifies.Swap(0)),
+		slog.Uint64("fanout_flush_errors", f.stats.flushErrors.Swap(0)),
+		slog.Duration("fanout_flush_max", time.Duration(f.stats.flushMaxMicros.Swap(0))*time.Microsecond),
+		slog.Uint64("fanout_received", f.stats.received.Swap(0)),
+		slog.Uint64("fanout_dropped", f.stats.dropped.Swap(0)),
+		slog.Uint64("fanout_rejected", f.stats.rejected.Swap(0)),
+		slog.Uint64("fanout_reconnects", f.stats.reconnects.Swap(0)),
+		slog.Bool("fanout_listening", f.listenPID.Load() != 0),
+		slog.Float64("fanout_queue_usage", math.Float64frombits(f.stats.queueUsage.Load())),
+		slog.Uint64("remote_rows", h.stats.remoteRows.Swap(0)),
+		slog.Uint64("catch_ups", h.stats.catchUps.Swap(0)),
+		slog.Uint64("remote_overflows", h.stats.remoteOverflows.Swap(0)),
+		slog.Int64("remote_queued_bytes", h.stats.remoteQueued.Load()),
+	}
 }

@@ -123,6 +123,10 @@ func TestConfigFromEnv(t *testing.T) {
 			if want.Tracing.SampleRatio == 0 {
 				want.Tracing = tracingConfig{SampleRatio: defaultTraceSampleRatio} // tracing off (#117)
 			}
+			if want.Fanout == (fanoutSettings{}) {
+				// Fan-out off, listening on DATABASE_URL (#184).
+				want.Fanout = fanoutSettings{Flush: defaultFanoutFlush, ListenURL: want.DatabaseURL}
+			}
 			if !tt.wantErr && !reflect.DeepEqual(got, want) {
 				t.Fatalf("config = %+v, want %+v", got, want)
 			}
