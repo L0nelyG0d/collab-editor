@@ -5,7 +5,7 @@ Course §3.6, issue #344. One page per failure mode: how it shows, what to check
 ## Before you start
 
 - Access: AWS profile `collab`, region `ap-southeast-2` (`_docs/rules.md`). Kubeconfig: `aws eks update-kubeconfig --profile collab --region ap-southeast-2 --name collab-editor-prod`.
-- Production is namespace `collab-prod`, Helm release and Deployment `collab-editor`, pod label `app.kubernetes.io/name=collab-editor`. It runs **one app replica** (`replicaCount: 1`, `values.yaml`; HPA off while collaboration rooms are process-local), so a lost pod is an outage until its replacement is ready.
+- Production is namespace `collab-prod`, Helm release and Deployment `collab-editor`, pod label `app.kubernetes.io/name=collab-editor` (a failed migrate Job's pod has it too; add `,!job-name` to the selector to leave it out). It runs **one app replica** (`replicaCount: 1`, `values.yaml`; HPA off while collaboration rooms are process-local), so a lost pod is an outage until its replacement is ready.
 - Never print the runtime Secret or a Secrets Manager value in a shared or logged terminal (`_docs/deploy.md`, "Troubleshooting"). Actions logs are public.
 - Read the 🩺 diagnosis reply under the Telegram alert first: it names the alarm type, ALB numbers of the last 15 minutes, a production deploy that started up to 30 minutes before, its diff and the rollback command (`_docs/alerts.md`, "AI On-Call Responder"). It is read-only advice; check it before acting on it.
 - Changing production (rollback, scaling, Secret, Terraform) needs the owner's approval (`_docs/rules.md` §1). Record what you did and when (UTC) for the postmortem.
@@ -16,7 +16,7 @@ Course §3.6, issue #344. One page per failure mode: how it shows, what to check
 | 2 | [A bad or stale version is in production](#2-a-bad-or-stale-version-is-in-production) | a deploy, then 5xx or a wrong SHA; no alarm for an old but working version | every user |
 | 3 | [Database unreachable or out of connections](#3-database-unreachable-or-out-of-connections) | `/healthz` 503, pods not ready, `too many clients already` | every user |
 | 4 | [Elevated 5xx or slow responses](#4-elevated-5xx-or-slow-responses) | 🔴 `collab-editor-prod-5xx-rate` or `-latency-p95` | some or all users |
-| 5 | [AI provider (Gemini) failing](#5-ai-provider-gemini-failing) | AI actions answer 503 `ai_unavailable`; editing still works | one feature |
+| 5 | [AI provider (Gemini) failing](#5-ai-provider-gemini-failing) | AI actions answer 503 (`ai_unavailable` once the breaker is open); editing still works | one feature |
 
 If an alarm did not reach Telegram at all, start with "Alert did not arrive" in [`_docs/alerts.md`](../../_docs/alerts.md#runbook).
 
@@ -28,7 +28,7 @@ If an alarm did not reach Telegram at all, start with "Alert did not arrive" in 
 
 **Check.**
 1. `curl -sS -o /dev/null -w '%{http_code}\n' https://collabeditor.com/healthz`: 503 means the app runs but cannot reach the database (go to [mode 3](#3-database-unreachable-or-out-of-connections)); 502/504 means no pod answers.
-2. `kubectl -n collab-prod get pods -l app.kubernetes.io/name=collab-editor -o wide` and `kubectl -n collab-prod describe pod <pod>`: `CrashLoopBackOff`, `OOMKilled` (memory limit in `values.yaml`), `ImagePullBackOff` (the tag is not in ECR: `_docs/deploy.md`, "Troubleshooting"), `Pending` (no room on the node: `kubectl describe node`, Cluster Autoscaler in `_docs/deploy.md`, "Node autoscaling").
+2. `kubectl -n collab-prod get pods -l 'app.kubernetes.io/name=collab-editor,!job-name' -o wide` and `kubectl -n collab-prod describe pod <pod>`: `CrashLoopBackOff`, `OOMKilled` (memory limit in `values.yaml`), `ImagePullBackOff` (the tag is not in ECR: `_docs/deploy.md`, "Troubleshooting"), `Pending` (no room on the node: `kubectl describe node`, Cluster Autoscaler in `_docs/deploy.md`, "Node autoscaling").
 3. `kubectl -n collab-prod logs deploy/collab-editor --since=15m` (add `--previous` for a crashed container).
 4. Did a deploy just run? Last Deploy run in GitHub Actions, and `helm -n collab-prod history collab-editor`.
 5. If the pod is ready but the ALB still has no healthy target: Traefik (`kubectl -n traefik get pods`) and the host-less `/healthz` rule (`ingress.healthCheckRoute: true` in `values-prod.yaml`).

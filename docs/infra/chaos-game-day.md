@@ -13,7 +13,7 @@ Course §3.6 asks for at least two controlled failures, each showing graceful de
 
 1. **Approval and window.** Production experiments need the owner's approval and a time window (#344 constraints, `_docs/rules.md` §1). Pick a quiet hour, tell the team in the Telegram group, and note who runs the commands and who watches the phone.
 2. **Access.** AWS profile `collab`, region `ap-southeast-2`; `aws eks update-kubeconfig --profile collab --region ap-southeast-2 --name collab-editor-prod`; `kubectl auth can-i delete pods -n collab-prod` and `kubectl auth can-i patch deployments -n collab-prod` answer `yes`.
-3. **Alerting is live.** The alarms and the on-call Lambda were applied on 2026-12-14 (#297, QA confirmed live). Check the three alarms are `OK`, not `INSUFFICIENT_DATA`:
+3. **Alerting is live.** The on-call Lambda's current code and IAM policy were applied on 2026-12-14 (#297, QA confirmed live); the alarms come from the same `alerts.tf` (#70). Check the three alarms exist and are `OK`, not `INSUFFICIENT_DATA`:
    ```sh
    aws cloudwatch describe-alarms --profile collab --region ap-southeast-2 \
      --alarm-name-prefix collab-editor-prod- --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
@@ -43,14 +43,14 @@ done | tee docs/infra/chaos/drill-1/healthz-a.log
 
 Terminal 2, watch the pods:
 ```sh
-kubectl -n collab-prod get pods -l app.kubernetes.io/name=collab-editor -w -o wide \
+kubectl -n collab-prod get pods -l 'app.kubernetes.io/name=collab-editor,!job-name' -w -o wide \
   | while read -r l; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$l"; done \
   | tee docs/infra/chaos/drill-1/pods-a.log
 ```
 
-Terminal 3, the failure (T0 is when it returns):
+Terminal 3, the failure (T0 is when it returns). The `!job-name` part leaves out the pod of a failed migrate Job, which carries the same app label and is kept for inspection (`templates/migrate-job.yaml`):
 ```sh
-date -u +%H:%M:%S; kubectl -n collab-prod delete pod -l app.kubernetes.io/name=collab-editor --wait=false; date -u +%H:%M:%S
+date -u +%H:%M:%S; kubectl -n collab-prod delete pod -l 'app.kubernetes.io/name=collab-editor,!job-name' --wait=false; date -u +%H:%M:%S
 ```
 
 Observe and write down:
@@ -145,16 +145,16 @@ for i in $(seq 1 30); do
   sleep 10
 done | tee "$repo/docs/infra/chaos/drill-2/ai-calls.log"
 ```
-While it runs, show the degradation: in a browser, log in as a drill account, open the drill document, type, reload, and check the text persisted (screenshot). Save the app log lines (they name the error only, never the key or text):
+While it runs, show the degradation: in a browser, log in as a drill account, open the drill document, type, reload, and check the text persisted (screenshot). Save the app log lines: the `ai upstream` warnings (they name the error only, never the key or text) and the request records of the AI route with their status; an open breaker writes no warning of its own, only the 503 request record:
 ```sh
-kubectl -n collab-prod logs deploy/collab-editor --since=15m | grep -E 'ai upstream|ai_unavailable' > "$repo/docs/infra/chaos/drill-2/app-log.txt"
+kubectl -n collab-prod logs deploy/collab-editor --since=15m | grep -E 'ai upstream|/api/documents/\{id\}/ai' > "$repo/docs/infra/chaos/drill-2/app-log.txt"
 ```
 
 Observe and write down:
 - per call: status and time (case A: 503 with a short body for the first failures, then `ai_unavailable` once the breaker is open; case B: 503 `AI actions are not configured` every time);
 - editing and reloading the document worked during the drill;
 - the time of 🔴 `collab-editor-prod-5xx-rate` (target: under 2 minutes after the first minute that crossed 5 %) and of the 🩺 reply;
-- what the diagnosis says. Expected: application errors (target 5xx). It may not name the AI route: the responder counts error-level app logs by route, and the AI errors are logged at warn level (`writeAIError` in `backend/ai.go`). Record that as a finding if so;
+- what the diagnosis says. Expected: application errors (target 5xx), with `POST /api/documents/{id}/ai` among the routes in its app error log counts, because every 5xx response is logged at error level with its route (`logCompletion` in `backend/logging.go`) and the responder counts error-level records by route (`_docs/alerts.md`, "App log evidence"). Record it as a finding if the route is missing;
 - the alarm history, as in drill 1, for `collab-editor-prod-5xx-rate`.
 
 ### Restore (case A)

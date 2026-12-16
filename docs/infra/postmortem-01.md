@@ -7,11 +7,11 @@
 
 ## Summary
 
-The Deploy workflow (`.github/workflows/deploy.yml`) had one workflow-level concurrency group, `deploy`, with `cancel-in-progress: false`. A run for commit `c2d3e87` reached the `production` approval gate on 2026-12-12 and was never approved or cancelled, so it held the group for two days. Every later Deploy run queued behind it and was replaced by the next one: 46 runs were cancelled without deploying anything. On 2026-12-14 at 19:41 UTC that old run was approved. It rolled `collab-prod` back to the 2026-12-12 image. A manual Deploy run of the current `main` head (`41510e3`) put the current code back about five minutes later. No data was lost: the old schema file is additive only.
+The Deploy workflow (`.github/workflows/deploy.yml`) had one workflow-level concurrency group, `deploy`, with `cancel-in-progress: false`. A run for commit `c2d3e87` reached the `production` approval gate on 2026-12-12 and was never approved or cancelled, so it held the group for two days. Every later Deploy run queued behind it and was replaced by the next one: 46 runs were cancelled without deploying anything. On 2026-12-14 at 19:41 UTC that old run was approved. It rolled `collab-prod` back to the 2026-12-12 image. A manual Deploy run of the current `main` head (`41510e3`) put the current code back 5 minutes 24 seconds later. No data was lost: the old schema file is additive only.
 
 ## Impact
 
-- **Production ran a 2-day-old version for about 5 minutes:** the old image was rolled out between 19:41:19 and 19:41:44 UTC, and the current image between 19:46:19 and 19:46:43 UTC (job steps of runs 48970471791 and 49375005627). `c2d3e87` was 255 commits behind `41510e3` (GitHub compare API).
+- **Production ran a 2-day-old version for 5 minutes 24 seconds:** the old image was rolled out between 19:41:19 and 19:41:44 UTC, and the current image between 19:46:19 and 19:46:43 UTC (job steps of runs 48970471791 and 49375005627). `c2d3e87` was 255 commits behind `41510e3` (GitHub compare API).
 - **Production got no new code for two days:** 46 Deploy runs created between 2026-12-12 11:47 UTC and 2026-12-14 19:38 UTC ended `cancelled`. The longest one waited 34.3 hours (run 49013286200, from 2026-12-12 18:59 to 2026-12-14 05:19 UTC).
 - **Data:** no schema object was downgraded. The 2026-12-12 `schema.sql` uses `IF NOT EXISTS` only (#281 issue body).
 - **Users:** unknown. There is no record of user reports, error rates or failed requests for 19:41 to 19:47 UTC. Looked in: #281 and its comments, PR #288, `_docs/problems.md`, `_docs/alerts.md`. CloudWatch and Grafana data were not read for this document (no AWS access in the writing session); see [Open questions](#open-questions).
@@ -44,7 +44,7 @@ All times come from the GitHub Actions API (run and job step timestamps) unless 
 Two numbers in the earlier record differ from the Actions API, and this document uses the API:
 
 - #281 says run 49362837596 was "stuck for 14 h". The API shows it pending from 18:39 to 19:38 UTC on 2026-12-14, about one hour. The longest wait in that period was run 49013286200 (34.3 h).
-- #281 says the current code was back "at about 19:50Z", and `_docs/problems.md` says prod ran the old image "for about 10 minutes". The job steps show the old image from 19:41:19 to 19:46:43 UTC, about 5.5 minutes.
+- #281 says the current code was back "at about 19:50Z", and `_docs/problems.md` says prod ran the old image "for about 10 minutes". The job steps show the old image from 19:41:19 to 19:46:43 UTC, 5 minutes 24 seconds.
 
 ## Detection
 
