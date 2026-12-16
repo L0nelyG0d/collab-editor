@@ -37,6 +37,9 @@
 #      after HSTS (still first, #284); the obs Ingress keeps its own chain;
 #      ingress.compress.enabled=false removes the Middleware and its
 #      reference, and an empty or unknown encoding is refused
+#  14. tracing (#117) is off by default: no OTEL_* variable in prod or dev;
+#      tracing.enabled=true reads the endpoint and the Authorization header
+#      only from the Secret (secretKeyRef), never a literal value
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -356,3 +359,22 @@ done
 if out="$(render_ns collab-prod --set-string ingress.compress.minResponseBodyBytes=1024)"; then fail "a string minResponseBodyBytes rendered"; fi
 out="$(render_ns collab-prod --set 'ingress.compress.encodings={zstd,br,gzip}')" || fail "zstd,br,gzip refused: $out"
 echo "ok 13 - the app Ingress compresses with Brotli and gzip after HSTS and the rate limit, in prod and dev; enabled=false removes it"
+# 14. Tracing (#117): off by default; on, the endpoint and the token come
+# only from the Secret.
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	! grep -qE 'OTEL_|OTLP_|TRACE_SAMPLE_RATIO' <<<"$out" || fail "$ns renders tracing variables while tracing.enabled is false"
+done
+out="$(render --set tracing.enabled=true --set tracing.sampleRatio=0.2)" || fail "tracing.enabled=true does not render: $out"
+dep="$(template deployment.yaml <<<"$out")"
+for var in OTEL_EXPORTER_OTLP_ENDPOINT OTLP_AUTHORIZATION; do
+	grep -A4 -- "- name: $var\$" <<<"$dep" | grep -q 'secretKeyRef:' || fail "$var is not read from the Secret"
+	grep -A4 -- "- name: $var\$" <<<"$dep" | grep -q 'name: otel-traces' || fail "$var is not read from the Secret otel-traces"
+done
+grep -A1 -- '- name: OTEL_EXPORTER_OTLP_HEADERS$' <<<"$dep" | grep -q 'value: "Authorization=$(OTLP_AUTHORIZATION)"' \
+	|| fail "OTEL_EXPORTER_OTLP_HEADERS is not composed from the Secret's authorization key"
+grep -A1 -- '- name: TRACE_SAMPLE_RATIO$' <<<"$dep" | grep -q 'value: "0.2"' || fail "tracing.sampleRatio is not passed as TRACE_SAMPLE_RATIO"
+! grep -qiE 'grafana\.net|Basic ' <<<"$out" || fail "an endpoint or token is rendered as a literal"
+out="$(render --set tracing.enabled=true --set tracing.secretName= 2>&1)" && fail "tracing.enabled without secretName rendered"
+grep -q 'tracing.enabled needs tracing.secretName' <<<"$out" || fail "missing secretName: unexpected error: $out"
+echo "ok 14 - tracing is off by default; on, the endpoint and the token come only from the Secret"

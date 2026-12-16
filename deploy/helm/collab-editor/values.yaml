@@ -194,3 +194,21 @@ autoscaling:
   minReplicas: 2
   maxReplicas: 4
   targetCPUUtilizationPercentage: 70
+
+# OpenTelemetry traces to Grafana Cloud Tempo (#117, _docs/alerts.md
+# "Traces"). Off by default. On, the app reads the OTLP endpoint and the
+# Authorization header from the Secret secretName in the release's
+# namespace (keys "endpoint" and "authorization"), which the owner creates;
+# no endpoint or token is ever in values. The Secret must exist before a
+# release with enabled: true, or the pod does not start (the rollout fails
+# and helm rolls back). sampleRatio: the most the app keeps, as a share of
+# requests (0 to 1), by its own random draw; a caller's trace ID or sampled
+# flag cannot raise it, only sampled=false lowers it (#352). Recommended:
+# 0.05 (1 in 20 requests) with Traefik's tracing off, which it stays until
+# #358 is fixed (deploy/k8s/traefik-values.yaml); "1" only for the owner's
+# check. With Traefik's tracing on, whole traces are Traefik's sampleRate x
+# this ratio.
+tracing:
+  enabled: false
+  secretName: otel-traces
+  sampleRatio: "0.05"

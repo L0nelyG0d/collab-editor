@@ -175,6 +175,8 @@ TestAIActionDisabledWithoutKey
 TestAIAction
 TestAIActionErrors
 TestAIActionRateLimit
+TestTracingRequestHasDBChildSpans
+TestTracingWebSocketHandshakeOnly
 TestEnqueueJob
 TestJobQueueTwoPodsNeverRunTheSameJob
 TestJobQueueTakenJobIsNotTakenAgain

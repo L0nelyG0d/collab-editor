@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Structured logging: every log line is one JSON object on stdout. Each HTTP
@@ -71,12 +73,14 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// requestLog holds the IDs of one request.
+// requestLog holds the IDs of one request. With tracing on (tracing.go)
+// traceID and spanID are those of the request's server span.
 type requestLog struct {
 	base      *slog.Logger
 	requestID string
 	traceID   string
-	userID    int64 // set by requireAuth; 0 while anonymous
+	spanID    string // "" while tracing is off
+	userID    int64  // set by requireAuth; 0 while anonymous
 }
 
 func newRequestLog(r *http.Request, base *slog.Logger) *requestLog {
@@ -94,6 +98,9 @@ func newRequestLog(r *http.Request, base *slog.Logger) *requestLog {
 // logger returns the base logger with the request's IDs.
 func (l *requestLog) logger() *slog.Logger {
 	lg := l.base.With(slog.String("request_id", l.requestID), slog.String("trace_id", l.traceID))
+	if l.spanID != "" {
+		lg = lg.With(slog.String("span_id", l.spanID))
+	}
 	if l.userID != 0 {
 		lg = lg.With(slog.Int64("user_id", l.userID))
 	}
@@ -135,12 +142,15 @@ func setLogUser(ctx context.Context, userID int64) {
 // status line) and whether the connection was hijacked (a WebSocket upgrade).
 // outer holds the headers set before logRequests ran, by outer middleware.
 // Unwrap keeps http.ResponseController working (read deadlines).
+// onHijack, when set, runs after a successful hijack (it ends the
+// request's span at a WebSocket upgrade).
 type statusWriter struct {
 	http.ResponseWriter
 	rl       *requestLog
 	outer    http.Header
 	status   int
 	hijacked bool
+	onHijack func()
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -171,6 +181,9 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, brw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
 		w.hijacked = true
+		if w.onHijack != nil {
+			w.onHijack()
+		}
 	}
 	return conn, brw, err
 }
@@ -216,19 +229,35 @@ func routePattern(mux *http.ServeMux, r *http.Request) string {
 // After a hijack (WebSocket upgrade) net/http no longer owns the connection,
 // so the re-panic does not close it; closing it is the handler's job.
 // http.ErrAbortHandler is re-panicked unchanged.
+//
+// With tracing on (Server.Tracer) every request but /healthz also gets a
+// server span (tracing.go), ended with the completion record, or at the
+// upgrade for a WebSocket: the span covers the handshake, not the session.
 func (s *Server) logRequests(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rl := newRequestLog(r, s.logger())
 		sw := &statusWriter{ResponseWriter: w, rl: rl, outer: w.Header().Clone()}
-		r = r.WithContext(context.WithValue(r.Context(), requestLogKey{}, rl))
+		ctx := context.WithValue(r.Context(), requestLogKey{}, rl)
+		var span trace.Span
+		if s.Tracer != nil && r.URL.Path != "/healthz" {
+			ctx, span = s.startServerSpan(ctx, r, rl)
+		}
+		r = r.WithContext(ctx)
+		if span != nil {
+			sw.onHijack = func() { endServerSpan(span, r.Method, routePattern(mux, r), http.StatusSwitchingProtocols) }
+		}
 		defer func() {
 			p := recover()
 			var repanic any
 			if p != nil {
 				repanic = recoverHandler(sw, r, p)
 			}
-			logCompletion(sw, r, routePattern(mux, r), p != nil, start)
+			route := routePattern(mux, r)
+			status := logCompletion(sw, r, route, p != nil, start)
+			if span != nil && !sw.hijacked {
+				endServerSpan(span, r.Method, route, status)
+			}
 			if repanic != nil {
 				panic(repanic)
 			}
@@ -237,8 +266,8 @@ func (s *Server) logRequests(mux *http.ServeMux, next http.Handler) http.Handler
 	})
 }
 
-// logCompletion writes the completion record of r.
-func logCompletion(sw *statusWriter, r *http.Request, route string, panicked bool, start time.Time) {
+// logCompletion writes the completion record of r and returns its status.
+func logCompletion(sw *statusWriter, r *http.Request, route string, panicked bool, start time.Time) int {
 	status, msg, level := sw.status, "http request", slog.LevelInfo
 	if status == 0 {
 		status = http.StatusOK
@@ -258,6 +287,7 @@ func logCompletion(sw *statusWriter, r *http.Request, route string, panicked boo
 		slog.Int("status", status),
 		slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
 	)
+	return status
 }
 
 // recoverHandler handles the panic value p of the handler of r. It returns

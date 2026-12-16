@@ -36,6 +36,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-24 | P3 | `DATA_MODEL.md`, ADR 0004 and a comment still describe the `job_runs` purge; no `jobs` retention | #351 | in review | PR #329, `issue-193-job-queue` |
 | P-25 | P3 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | open | |
 | P-26 | P3 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | in review | PR #329, `issue-193-job-queue` |
+| P-27 | P2 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | in review | `issue-117-otel-traces`, PR #348 |
+| P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 
 ## Details
 

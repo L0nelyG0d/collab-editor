@@ -34,6 +34,10 @@
 //	LOGIN_LIMIT_PER_USER, REGISTER_LIMIT_PER_IP  login and register limits
 //	              shared by every pod (defaults 15m, 5, 30, 10, 10 in
 //	              ratelimit.go)
+//	OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+//	OTEL_EXPORTER_OTLP_HEADERS, TRACE_SAMPLE_RATIO  OpenTelemetry traces to
+//	              an OTLP/HTTP endpoint (Grafana Cloud Tempo); off unless an
+//	              endpoint is set (tracing.go, #117)
 //
 // "server healthcheck" exits 0 when GET /healthz on PORT answers 200; the
 // container image has no shell or curl, so its health check runs this.
@@ -61,6 +65,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const minJWTSecret = 32
@@ -81,6 +86,8 @@ type config struct {
 	// them off.
 	GeminiKey   string
 	GeminiModel string
+	// Tracing: the OTLP trace export, see tracing.go. Off by default.
+	Tracing tracingConfig
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -112,6 +119,9 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	if c.RateLimits, err = rateLimitsFromEnv(getenv); err != nil {
+		return c, err
+	}
+	if c.Tracing, err = tracingConfigFromEnv(getenv); err != nil {
 		return c, err
 	}
 	return c, nil
@@ -159,6 +169,27 @@ func main() {
 		slog.Error("server stopped", slog.Any("error", err))
 		os.Exit(1)
 	}
+}
+
+// tracingShutdownTimeout bounds the export of the spans still queued at exit.
+const tracingShutdownTimeout = 5 * time.Second
+
+// setupTracing starts tracing when cfg enables it and gives the pool its
+// query tracer. Off, it returns a nil tracer and a stop that does nothing.
+func setupTracing(ctx context.Context, cfg tracingConfig, poolCfg *pgxpool.Config) (trace.Tracer, func(), error) {
+	tr, err := startTracing(ctx, cfg, slog.Default())
+	if err != nil || tr == nil {
+		return nil, func() {}, err
+	}
+	poolCfg.ConnConfig.Tracer = newDBTracer(tr.tracer)
+	stop := func() {
+		sctx, cancel := context.WithTimeout(context.Background(), tracingShutdownTimeout)
+		defer cancel()
+		if err := tr.shutdown(sctx); err != nil {
+			slog.Warn("tracing shutdown", slog.String("reason", exportErrorSummary(err)))
+		}
+	}
+	return tr.tracer, stop, nil
 }
 
 // healthcheck returns nil when url answers 200 within five seconds.
@@ -229,6 +260,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("database config: %w", err)
 	}
+	tracer, stopTracing, err := setupTracing(ctx, cfg.Tracing, poolCfg)
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return fmt.Errorf("database config: %w", err)
@@ -254,6 +290,7 @@ func run() error {
 	srv.TrustedProxies = cfg.TrustedProxies
 	srv.hub.setLimits(syncLim)
 	srv.RateLimits = cfg.RateLimits
+	srv.Tracer = tracer
 	if cfg.GeminiKey != "" {
 		srv.AI = newGeminiClient(cfg.GeminiKey, cfg.GeminiModel, time.Now)
 	}
