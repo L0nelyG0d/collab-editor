@@ -31,6 +31,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 | P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
 | P-21 | P2 | A failed `kubectl apply` of the runtime Secret prints its values into the public Actions log | #315 | in review | `issue-315-secret-apply-stderr` |
+| P-22 | P2 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | in review | `issue-117-otel-traces`, PR #348 |
+| P-23 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span | #358 | open | - |
 
 ## Details
 

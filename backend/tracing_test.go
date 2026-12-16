@@ -294,6 +294,64 @@ func TestTracingDropsIncomingTracestate(t *testing.T) {
 	}
 }
 
+// A remote parent that is not sampled is followed (it can only lower the
+// volume, and keeps the app from exporting a trace Traefik dropped); the
+// log still carries the incoming trace ID.
+func TestTracingFollowsUnsampledParent(t *testing.T) {
+	t.Parallel()
+	env, logs, exp := tracedEnv(t, 1, false)
+	rawGet(t, env, "/nowhere", "traceparent", "00-"+inTrace+"-"+inParent+"-00")
+	rec := logs.wait(t, "http request", unmatchedRoute, 1)[0]
+	if n := len(exp.GetSpans()); n != 0 {
+		t.Errorf("ratio 1 exported %d spans for an unsampled parent", n)
+	}
+	if rec["trace_id"] != inTrace {
+		t.Errorf("log trace_id %v, want the incoming %s", rec["trace_id"], inTrace)
+	}
+}
+
+// requestSampler (#352): a remote sampled parent with a low trace ID, or no
+// parent, is kept at about ratio by the random draw; a local parent is
+// followed either way.
+func TestRequestSamplerDecision(t *testing.T) {
+	t.Parallel()
+	const n, ratio = 10000, 0.05
+	s := newSampler(ratio)
+	low, err := trace.TraceIDFromHex("0123456789abcdef0000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: low, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true,
+	})
+	for name, ctx := range map[string]context.Context{
+		"remote sampled parent, low trace ID": trace.ContextWithRemoteSpanContext(context.Background(), remote),
+		"no parent":                           context.Background(),
+	} {
+		kept := 0
+		for range n {
+			if s.ShouldSample(sdktrace.SamplingParameters{ParentContext: ctx, TraceID: low}).Decision == sdktrace.RecordAndSample {
+				kept++
+			}
+		}
+		// About 500 are expected; the bounds are more than 9 standard deviations away.
+		if kept < 300 || kept > 700 {
+			t.Errorf("%s: kept %d of %d at ratio %.2f", name, kept, n, ratio)
+		}
+	}
+	for _, flags := range []trace.TraceFlags{0, trace.FlagsSampled} {
+		local := remote.WithRemote(false).WithTraceFlags(flags)
+		ctx := trace.ContextWithSpanContext(context.Background(), local)
+		res := s.ShouldSample(sdktrace.SamplingParameters{ParentContext: ctx, TraceID: low})
+		if want := flags.IsSampled(); (res.Decision == sdktrace.RecordAndSample) != want {
+			t.Errorf("local parent sampled=%v: decision %v", want, res.Decision)
+		}
+		if res.Tracestate.Len() != 0 {
+			t.Errorf("the decision carries a tracestate: %q", res.Tracestate.String())
+		}
+	}
+}
+
 // One HTTP request: a server span with database child spans, and its log
 // line carries the same trace_id and span_id. Queries outside a request
 // (background work) get no spans; query arguments are not recorded.

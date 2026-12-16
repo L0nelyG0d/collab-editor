@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -44,10 +45,15 @@ import (
 // Header values and the endpoint are never logged; configuration errors
 // name the variable, not its value.
 //
-// Sampling decides by trace ID (TraceIDRatioBased), also for a request
-// that arrives with a traceparent: a client's sampled flag cannot force
-// sampling. Traefik's sampler decides the same way on the same trace ID,
-// so with the same ratio the proxy and the API keep the same traces.
+// Sampling (#352): an incoming traceparent comes from the client, also
+// through Traefik, which passes it on. So nothing in it can raise sampling:
+// each request is kept by the app's own random draw at TRACE_SAMPLE_RATIO,
+// never by the trace ID or the sampled flag the caller sent. Only its
+// sampled=false is followed, which can only lower the volume and keeps the
+// app from exporting a trace that Traefik dropped. The trace ID and parent
+// span ID are continued, so a kept request stays in the proxy's trace. The
+// incoming tracestate is dropped and baggage is never read, so no caller
+// text reaches a span. See _docs/alerts.md "Traces".
 // Spans queue in a bounded batch processor (traceQueueSize spans); when it
 // is full, new spans are dropped rather than held.
 
@@ -141,13 +147,33 @@ func parseOTLPHeaders(s string) (map[string]string, error) {
 	return h, nil
 }
 
-// newSampler keeps ratio of the traces, decided by trace ID for new and
-// remote parents alike; a span with a local parent follows its parent.
-func newSampler(ratio float64) sdktrace.Sampler {
-	byID := sdktrace.TraceIDRatioBased(ratio)
-	return sdktrace.ParentBased(byID,
-		sdktrace.WithRemoteParentSampled(byID),
-		sdktrace.WithRemoteParentNotSampled(byID))
+// newSampler returns the sampler of the server's spans (requestSampler).
+func newSampler(ratio float64) sdktrace.Sampler { return requestSampler{ratio: ratio} }
+
+// requestSampler keeps a request with probability ratio, drawn at random
+// for each request, so a caller cannot pick a trace ID that is always kept
+// (#352). A span with a local parent (a database span) follows that parent;
+// a remote parent that is not sampled is followed too (it can only drop).
+// The result never carries a tracestate, so a caller's is never exported.
+type requestSampler struct{ ratio float64 }
+
+func (s requestSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	psc := trace.SpanContextFromContext(p.ParentContext)
+	var keep bool
+	switch {
+	case psc.IsValid() && (!psc.IsRemote() || !psc.IsSampled()):
+		keep = psc.IsSampled()
+	default:
+		keep = rand.Float64() < s.ratio // [0, 1): ratio 0 keeps none, 1 keeps all
+	}
+	if keep {
+		return sdktrace.SamplingResult{Decision: sdktrace.RecordAndSample}
+	}
+	return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+}
+
+func (s requestSampler) Description() string {
+	return fmt.Sprintf("RequestRandomRatio{%g}", s.ratio)
 }
 
 // tracing is the running tracer provider.
@@ -289,9 +315,13 @@ func exportErrorSummary(err error) string {
 var traceContext propagation.TraceContext
 
 // startServerSpan starts the server span of r, a child of a valid incoming
-// traceparent, and puts its trace and span IDs on the request log.
+// traceparent, and puts its trace and span IDs on the request log. The
+// incoming tracestate is dropped (#352); requestSampler decides sampling.
 func (s *Server) startServerSpan(ctx context.Context, r *http.Request, rl *requestLog) (context.Context, trace.Span) {
 	ctx = traceContext.Extract(ctx, propagation.HeaderCarrier(r.Header))
+	if in := trace.SpanContextFromContext(ctx); in.IsValid() {
+		ctx = trace.ContextWithRemoteSpanContext(ctx, in.WithTraceState(trace.TraceState{}))
+	}
 	method := logMethod(r.Method)
 	ctx, span := s.Tracer.Start(ctx, method, trace.WithSpanKind(trace.SpanKindServer),
 		trace.WithAttributes(attribute.String("http.request.method", method)))

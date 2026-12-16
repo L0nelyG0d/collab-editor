@@ -103,10 +103,13 @@ log:
 # "authorization", the same as the app's), then, in this file through a
 # pull request (scripts/deploy-eks.sh upgrades Traefik with this file on
 # every deploy, so a --set would not last), set enabled: true and add
-#   sampleRate: 0.05
-# under tracing, the app's tracing.sampleRatio: both sample by trace ID, so
-# the same ratio keeps the same traces. sampleRate stays out while tracing
-# is off: any --tracing argument switches Traefik's tracing on.
+#   sampleRate: 0.25
+# under tracing. The app keeps its own random share (tracing.sampleRatio,
+# e.g. 0.2) of the requests Traefik kept, so sampleRate x sampleRatio of
+# requests get a whole trace (#352). Traefik follows a client's sampled
+# traceparent and copies its tracestate (#358): watch the trace usage.
+# sampleRate stays out while tracing is off: any --tracing argument
+# switches Traefik's tracing on.
 # The endpoint and the token reach Traefik only as environment variables
 # from the Secret; Kubernetes expands $(VAR) in the arguments, so neither is
 # in this file or in the pod spec. optional: true keeps Traefik starting
