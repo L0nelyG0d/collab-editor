@@ -209,19 +209,7 @@ func TestSyncJoinLargeRowCompactedToItsSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(hold)
-	for deadline := time.Now().Add(wsTimeout); ; time.Sleep(10 * time.Millisecond) {
-		var waiting bool
-		if err := env.srv.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))`,
-			pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the join never waited for the compaction to commit")
-		}
-	}
+	waitUntilBlocking(t, env, pid)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -232,5 +220,24 @@ func TestSyncJoinLargeRowCompactedToItsSeq(t *testing.T) {
 	}
 	if want := []seqMsg{{1, "a"}, {2, "S2"}}; fmt.Sprint(states) != fmt.Sprint(want) || last != 2 {
 		t.Fatalf("the joiner got %v, SYNC_DONE %d; want %v, 2", states, last, want)
+	}
+}
+
+// waitUntilBlocking waits until a statement waits for a lock that the
+// database session pid holds.
+func waitUntilBlocking(t *testing.T, env *testEnv, pid int) {
+	t.Helper()
+	for deadline := time.Now().Add(wsTimeout); ; time.Sleep(10 * time.Millisecond) {
+		var waiting bool
+		if err := env.srv.DB.QueryRow(context.Background(),
+			`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the join never waited for the compaction to commit")
+		}
 	}
 }
