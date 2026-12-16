@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -69,18 +70,74 @@ func (s *Server) setLinkAccess(w http.ResponseWriter, r *http.Request) {
 // owner nor a member of.
 func (s *Server) requestAccess(w http.ResponseWriter, r *http.Request) {
 	if id, ok := docIDFromPath(r); ok {
-		_, err := s.DB.Exec(r.Context(), `
-			INSERT INTO access_requests (doc_id, user_id)
-			SELECT d.id, $2 FROM documents d
-			WHERE d.id = $1::uuid AND d.owner_id <> $2 AND d.trashed_at IS NULL
-				AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = d.id AND m.user_id = $2)
-			ON CONFLICT (doc_id, user_id) DO NOTHING`, id, userFrom(r.Context()).ID)
-		if err != nil {
+		caller := userFrom(r.Context())
+		var title string
+		var ownerChatID *string
+		err := s.DB.QueryRow(r.Context(), `
+			WITH ins AS (
+				INSERT INTO access_requests (doc_id, user_id)
+				SELECT d.id, $2 FROM documents d
+				WHERE d.id = $1::uuid AND d.owner_id <> $2 AND d.trashed_at IS NULL
+					AND NOT EXISTS (SELECT 1 FROM doc_members m WHERE m.doc_id = d.id AND m.user_id = $2)
+				ON CONFLICT (doc_id, user_id) DO NOTHING
+				RETURNING doc_id
+			)
+			SELECT d.title, u.telegram_chat_id
+			FROM ins
+			JOIN documents d ON d.id = ins.doc_id
+			JOIN users u ON u.id = d.owner_id`, id, caller.ID).Scan(&title, &ownerChatID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			internalError(w, r, err)
 			return
 		}
+		if err == nil && s.Telegram != nil && ownerChatID != nil && *ownerChatID != "" {
+			s.dispatchAccessNotification(r.Context(), *ownerChatID, caller.Username, title)
+		}
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+const notifyTimeout = 35 * time.Second
+
+func (s *Server) dispatchAccessNotification(ctx context.Context, chatID, requesterUsername, docTitle string) {
+	select {
+	case s.notifySem <- struct{}{}:
+	default:
+		requestLogger(ctx).Warn("telegram notification dropped: queue full")
+		return
+	}
+	notifyCtx := context.WithoutCancel(ctx)
+	s.notifyWG.Add(1)
+	go func() {
+		defer func() {
+			<-s.notifySem
+			s.notifyWG.Done()
+		}()
+		nctx, cancel := context.WithTimeout(notifyCtx, notifyTimeout)
+		defer cancel()
+		if err := s.Telegram.NotifyAccessRequest(nctx, chatID, requesterUsername, docTitle); err != nil {
+			logTelegramError(nctx, err)
+		}
+	}()
+}
+
+// logTelegramError logs only the error class or status, never the bot token or URL.
+func logTelegramError(ctx context.Context, err error) {
+	logTelegramErrorWith(requestLogger(ctx), err)
+}
+
+func logTelegramErrorWith(logger *slog.Logger, err error) {
+	var status *telegramStatusError
+	switch {
+	case errors.Is(err, errTelegramUnavailable):
+		logger.Warn("telegram notification skipped: circuit breaker open")
+	case errors.As(err, &status):
+		logger.Warn("telegram upstream returned an error", slog.Int("upstream_status", status.Status))
+	case errors.Is(err, context.DeadlineExceeded):
+		logger.Warn("telegram notification timed out")
+	default:
+		logger.Warn("telegram notification failed", slog.Any("error", err))
+	}
 }
 
 type accessRequestJSON struct {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,7 +28,10 @@ const (
 	maxPassword       = 72 // bcrypt ignores bytes beyond 72
 )
 
-var usernameRE = regexp.MustCompile(`^[a-z0-9_-]{3,32}$`)
+var (
+	usernameRE       = regexp.MustCompile(`^[a-z0-9_-]{3,32}$`)
+	telegramChatIDRE = regexp.MustCompile(`^-?[0-9]{1,32}$`)
+)
 
 // bcryptCost is the password hash work factor; only tests lower it.
 var bcryptCost = bcrypt.DefaultCost
@@ -45,14 +49,16 @@ type credentials struct {
 }
 
 type userJSON struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
+	ID             int64   `json:"id"`
+	Username       string  `json:"username"`
+	TelegramChatID *string `json:"telegramChatId,omitempty"`
 }
 
 // User is the authenticated caller.
 type User struct {
-	ID       int64
-	Username string
+	ID             int64
+	Username       string
+	TelegramChatID *string
 }
 
 type userCtxKey struct{}
@@ -105,14 +111,14 @@ func (s *Server) authenticate(r *http.Request) (User, bool, error) {
 	if err != nil {
 		return User{}, false, nil
 	}
-	name, err := usernameByID(r.Context(), s.DB, id)
+	u, err := userByID(r.Context(), s.DB, id)
 	if errors.Is(err, errNotFound) {
 		return User{}, false, nil
 	}
 	if err != nil {
 		return User{}, false, err
 	}
-	return User{ID: id, Username: name}, true, nil
+	return u, true, nil
 }
 
 func (s *Server) issueToken(userID int64) (string, error) {
@@ -258,6 +264,35 @@ func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r.Context())
 	writeJSON(w, http.StatusOK, userJSON(u))
+}
+
+type telegramLinkRequest struct {
+	ChatID *string `json:"chatId"`
+}
+
+// setTelegram handles PUT /api/me/telegram: links or unlinks a Telegram chat ID.
+func (s *Server) setTelegram(w http.ResponseWriter, r *http.Request) {
+	var req telegramLinkRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	var chatID *string
+	if req.ChatID != nil {
+		trimmed := strings.TrimSpace(*req.ChatID)
+		if trimmed != "" {
+			if !telegramChatIDRE.MatchString(trimmed) {
+				writeError(w, http.StatusBadRequest, "chatId must be 1 to 32 digits, optionally prefixed with -")
+				return
+			}
+			chatID = &trimmed
+		}
+	}
+	u := userFrom(r.Context())
+	if err := setTelegramChatID(r.Context(), s.DB, u.ID, chatID); err != nil {
+		internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, userJSON{ID: u.ID, Username: u.Username, TelegramChatID: chatID})
 }
 
 // internalError logs err with the request's IDs and answers 500.

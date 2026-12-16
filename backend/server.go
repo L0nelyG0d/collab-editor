@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,6 +52,12 @@ type Server struct {
 	AI        aiGenerator
 	AIPerUser int
 
+	// Telegram sends access-request notifications (telegram.go); nil when
+	// TELEGRAM_BOT_TOKEN is not set.
+	Telegram  accessNotifier
+	notifySem chan struct{}
+	notifyWG  sync.WaitGroup
+
 	// Log receives the service logs (logging.go); nil means slog.Default().
 	Log *slog.Logger
 	// Tracer makes the request spans (tracing.go); nil: tracing is off.
@@ -60,9 +67,21 @@ type Server struct {
 	hub     *hub
 }
 
+const maxNotifyConcurrency = 16
+
 // NewServer returns a Server using the real clock.
 func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
-	s := &Server{DB: db, JWTSecret: jwtSecret, CookieSecure: cookieSecure, Now: time.Now, BodyReadTimeout: defaultBodyReadTimeout, Limits: defaultLimits, RateLimits: defaultRateLimits, AIPerUser: aiPerUser}
+	s := &Server{
+		DB:              db,
+		JWTSecret:       jwtSecret,
+		CookieSecure:    cookieSecure,
+		Now:             time.Now,
+		BodyReadTimeout: defaultBodyReadTimeout,
+		Limits:          defaultLimits,
+		RateLimits:      defaultRateLimits,
+		AIPerUser:       aiPerUser,
+		notifySem:       make(chan struct{}, maxNotifyConcurrency),
+	}
 	s.limiter = newLimiter(db, func() time.Duration { return s.RateLimits.Window })
 	s.hub = newHub(db)
 	s.hub.maxStorage = func() int64 { return s.Limits.StoragePerUser }
@@ -70,9 +89,13 @@ func NewServer(db *pgxpool.Pool, jwtSecret []byte, cookieSecure bool) *Server {
 	return s
 }
 
-// Shutdown closes every sync connection (1001); HTTP shutdown does not
-// track hijacked WebSocket connections.
-func (s *Server) Shutdown() { s.hub.shutdown() }
+// Shutdown closes every sync connection (1001) and waits for in-flight
+// notifications to finish; HTTP shutdown does not track hijacked WebSocket
+// connections.
+func (s *Server) Shutdown() {
+	s.hub.shutdown()
+	s.notifyWG.Wait()
+}
 
 // Handler returns the HTTP routes of the API.
 func (s *Server) Handler() http.Handler {
@@ -82,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.requireAuth(s.me))
+	mux.HandleFunc("PUT /api/me/telegram", s.requireAuth(s.setTelegram))
 	mux.HandleFunc("GET /api/documents", s.requireAuth(s.listDocuments))
 	mux.HandleFunc("POST /api/documents", s.requireAuth(s.createDocument))
 	mux.HandleFunc("GET /api/documents/{id}", s.requireAuth(s.getDocument))
