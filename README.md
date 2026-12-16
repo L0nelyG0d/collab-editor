@@ -106,10 +106,23 @@ Sizing, per pod (estimates until #175 measures them): a baseline for the runtime
 
 In production the app's pool can go through an in-cluster PgBouncer (`deploy/helm/pgbouncer`, #186), which keeps the number of RDS connections fixed (prod 40, dev 10) however many pods run. It is **off by default**; `_docs/deploy.md` ("PgBouncer") says how to switch it on and back. PgBouncer runs in **transaction mode**: a server connection belongs to a client only for one transaction. Hence:
 
-- Through `DATABASE_URL` (the pool), keep every piece of state inside one transaction: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` (the schema lock and the trash-purge lock are both transaction-scoped), `SET LOCAL`, `NOTIFY` (delivered at commit).
+- Through `DATABASE_URL` (the pool), keep every piece of state inside one transaction: `pg_advisory_xact_lock` / `pg_try_advisory_xact_lock` (the schema lock is transaction-scoped; the job queue's `FOR UPDATE SKIP LOCKED` row locks last one statement), `SET LOCAL`, `NOTIFY` (delivered at commit).
 - Anything that needs one session for longer uses `DATABASE_LISTEN_URL`, straight to RDS: the `LISTEN` connection of cross-pod sync (#184, one per pod), a session-level `pg_advisory_lock`, a plain `SET`, a temporary table, a `search_path` given at connect. Count one such connection per pod against RDS `max_connections`.
 - CI enforces the first point: the Semgrep rule `go-session-state-through-pool` (`.github/quality/semgrep-rules/`, #231) fails a pull request that adds a plain `SET`, `set_config(..., false)`, `pg_advisory_lock` / `pg_try_advisory_lock`, `LISTEN`, `PREPARE` or a temporary table to backend code. A line that really runs on a `DATABASE_LISTEN_URL` connection says so with `// nosemgrep: go-session-state-through-pool`.
 - pgx uses unnamed statements on the pooled URL (`default_query_exec_mode=cache_describe`): PgBouncer 1.26.1 drops a client that sends again a named statement whose first Parse failed, which pgx's statement cache does.
+
+### Background jobs
+
+Work that should not run in an HTTP request goes through a job queue in PostgreSQL (#193, `backend/jobs.go`, table `jobs`). This is the project's async queue for `final-project-requirements.md` §3.6: no new service, no new dependency, $0 (option A of #193; SQS and Redis were the alternatives).
+
+- **Enqueue:** `enqueueJob(ctx, db, kind, payload, opts)` adds a row; `db` may be the request's own transaction, so the job exists only if the request's write commits. A `UniqueKey` makes a repeated enqueue a no-op.
+- **Workers:** every pod runs 2 workers (`jobWorkers`). An idle pod looks for a job every 5 s with one statement that selects a ready row `FOR UPDATE SKIP LOCKED` and marks it running, so two workers on any pods never take the same job and never wait for each other. A pod takes only the kinds it has a handler for, so two versions can share the table during a rollout.
+- **Lease:** a taken job is leased for its handler's timeout plus 30 s (`locked_until`). If the pod dies, the lease runs out and another worker takes the job as its next attempt. A worker whose lease ran out cannot overwrite the newer attempt's result.
+- **Retries:** a failed or panicking run is retried after 10 s, doubling up to 30 minutes; after `max_attempts` (default 5) the job is `dead`, logged at error level as `job dead` with its kind, id and last error, and kept 30 days (finished jobs 7 days). Delivery is at least once, so handlers are idempotent.
+- **Shutdown:** on SIGTERM a pod takes no new job, gives running jobs 5 s to finish, and hands the rest back to the queue without using up an attempt.
+- **Jobs today:** `purge_trash`, hourly: each pod enqueues the job of the current hour of the database clock at start and every 5 minutes (key `purge_trash@<hour>`), only the first enqueue of the hour creates it, and one worker runs it. It deletes documents trashed over 30 days ago, expired `rate_limits` rows (#183) and old finished jobs.
+
+Look at the queue with `SELECT kind, state, count(*) FROM jobs GROUP BY 1, 2;` and at failures with `SELECT id, kind, attempts, last_error FROM jobs WHERE state = 'dead';`. A dead job can be run again with `UPDATE jobs SET state = 'queued', attempts = 0, run_at = now(), finished_at = NULL WHERE id = ...;`.
 
 ## Architecture
 
@@ -169,7 +182,7 @@ _docs/             plan, API spec, design, backlog, process, questions
 ## Known limits
 
 - **Editors are trusted.** See Q3–Q5 in [the project questions](_docs/questions.md). An editor can change the name or colour shown on a cursor, change who appears to have written a comment, or send invalid changes that make the document unusable. The client never lets remote data overwrite your own cursor entry. Viewers cannot write. Give edit access only to people you trust and use version history to restore an earlier copy if needed.
-- **Single instance.** Rooms and socket closes live in one server's memory; more than one instance is out of scope until cross-pod sync exists. The login and register limits and the hourly trash purge already work across instances (PostgreSQL).
+- **Single instance.** Rooms and socket closes live in one server's memory; more than one instance is out of scope until cross-pod sync exists. The login and register limits, the job queue and the hourly trash purge already work across instances (PostgreSQL).
 - **Deploy all clients together.** A client older than the document's content stops instead of syncing (see above), and must reload. Tabs left open across a deploy, and the PWA cache, are where this shows up.
 - **Offline has edges.**
   - Log out deletes the local copies. If one holds edits the server does not have, it asks first. Offline, the server session stays open.

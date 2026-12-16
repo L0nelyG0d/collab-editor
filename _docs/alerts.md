@@ -125,7 +125,11 @@ aws logs tail /aws/rds/instance/collab-editor-prod/postgresql --since 1h --profi
 
 For a different instance identifier, substitute it in the log group path. If the group has no streams, check the instance's PostgreSQL log export setting in the RDS console. [AWS RDS PostgreSQL log files](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_LogAccess.Concepts.PostgreSQL.html)
 
-Slow-query logging is a separate follow-up that needs a parameter-group and cost review.
+Slow-query logging (#190): once the owner has applied the parameter group (`_docs/deploy.md`, "Database parameters"), statements slower than 250 ms appear in the same log group as `duration: … ms  execute <unnamed>: …` without parameter values; `pg_stat_statements` ranks the statements by total time.
+
+**Background job failing or dead (#193)**
+
+There is no separate alarm: a job that fails logs `job failed; retrying` at warn level, and one that used up its attempts logs `job dead` at error level with its kind, id and last error, so it counts in the responder's app error logs (below). Grafana Explore → Loki: `{namespace="collab-prod", container="app"} |= "job "`. In the database: `SELECT id, kind, attempts, last_error, finished_at FROM jobs WHERE state = 'dead' ORDER BY id DESC LIMIT 20;`. Fix the cause, then queue it again: `UPDATE jobs SET state = 'queued', attempts = 0, run_at = now(), finished_at = NULL WHERE id = ...;`. A purge job that is dead is harmless for an hour: the next hour enqueues its own (README, "Background jobs").
 
 **Alert did not arrive**
 Lambda logs (command above). `cannot read secret …` means step 4 was not done; `does not look like a bot token` means a typo or a space in the pasted token; `Telegram HTTP 400: chat not found` means a wrong chat id or the bot is not in the group; `Telegram HTTP 401` means a wrong token.
@@ -279,7 +283,7 @@ The responder reads the prod pods' structured JSON logs (#120) that Alloy ships 
 
 ## Traces (#117)
 
-**Decision (owner, 2026-12-16):** the request to close every open issue, with Grafana Cloud Free chosen earlier for metrics and logs (#116, #118), is the approval of the Go OpenTelemetry packages and of the trace backend: OTLP/HTTP from the app and from Traefik straight to Grafana Cloud Tempo, with no collector pod (`_docs/questions.md` Q12). Tracing is **off** until the owner steps below are done.
+**Decision (owner, 2026-12-16):** the request to close every open issue, with Grafana Cloud Free chosen earlier for metrics and logs (#116, #118), is the approval of the Go OpenTelemetry packages and of the trace backend: OTLP/HTTP from the app and from Traefik straight to Grafana Cloud Tempo, with no collector pod (`_docs/questions.md` Q14). Tracing is **off** until the owner steps below are done.
 
 **What a trace holds**
 - Traefik (only while its flag is on, which until #358 is fixed is the owner's short check in step 5): one span per proxied request; it sends a W3C `traceparent` to the app. With Traefik's flag off (the default and the recommended setting) a trace starts at the app's server span.
@@ -309,7 +313,7 @@ The responder reads the prod pods' structured JSON logs (#120) that Alloy ships 
 
 **Volume and cost** (recommended setting: app `0.05`, Traefik off). One kept `GET /api/documents` trace (server span plus its database spans) measured 1.6 KB of OTLP protobuf, about 110 bytes gzip on the wire. Per million requests: 1,000,000 × 0.05 = 50,000 traces × 1.6 KB = about 80 MB, against the 50 GB of traces a month of Grafana Cloud Free (the issue's [Grafana Free limits](https://grafana.com/get/); check the stack's usage page after a day). The app's ratio bounds this whatever a client sends (#352). AWS egress is 50,000 × 110 B = about 5.5 MB per million requests, well inside the 100 GB a month of free data transfer out. A load test at ratio 1 is the one way to use the quota quickly: keep the ratio low during load tests.
 
-**Cost comparison: Grafana Cloud Free vs ADOT → X-Ray** (#117 criterion 2; Grafana Cloud was chosen, Q12). Planned rate: the REST peaks of the capacity plan (#176), 75 requests/s at the 10K tier and 750/s at the 100K tier, taken as if held all month (an upper bound): 75 × 2,592,000 s = 194.4 million and 1,944 million requests a month. At the recommended setting (app `0.05`, Traefik off) that is 1 in 20 requests traced, 1.6 KB per trace: 9.72 M traces × 1.6 KB = about 16 GB a month at the 10K tier, 97.2 M traces = about 156 GB at the 100K tier. WebSocket messages make no spans. Today's traffic (3 users) is far inside both free tiers.
+**Cost comparison: Grafana Cloud Free vs ADOT → X-Ray** (#117 criterion 2; Grafana Cloud was chosen, Q14). Planned rate: the REST peaks of the capacity plan (#176), 75 requests/s at the 10K tier and 750/s at the 100K tier, taken as if held all month (an upper bound): 75 × 2,592,000 s = 194.4 million and 1,944 million requests a month. At the recommended setting (app `0.05`, Traefik off) that is 1 in 20 requests traced, 1.6 KB per trace: 9.72 M traces × 1.6 KB = about 16 GB a month at the 10K tier, 97.2 M traces = about 156 GB at the 100K tier. WebSocket messages make no spans. Today's traffic (3 users) is far inside both free tiers.
 
 | | Grafana Cloud Free (chosen) | AWS ADOT collector → X-Ray |
 |---|---|---|

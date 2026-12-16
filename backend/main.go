@@ -278,9 +278,10 @@ func run() error {
 		return err
 	}
 
-	// Trashed documents older than 30 days and expired rate-limit rows:
-	// purged now and every hour, by one pod of the cluster per hour.
-	go purgeTrashLoop(ctx, pool)
+	// Background jobs (#193): this pod's workers of the job queue, and the
+	// hourly purge of old trash, expired rate-limit rows and finished jobs,
+	// enqueued once per hour for the cluster and run by one worker.
+	jobsDone := startJobs(ctx, pool)
 
 	srv := NewServer(pool, []byte(cfg.JWTSecret), cfg.CookieSecure)
 	startSyncStats(ctx, srv.hub, pool, slog.Default())
@@ -320,9 +321,19 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout(syncLim.CloseWindow))
 	defer cancel()
 	err = httpSrv.Shutdown(shutdownCtx)
-	select {
-	case <-hubDone:
-	case <-shutdownCtx.Done():
-	}
+	// The sockets' close, and the jobs: running jobs had jobStopWait to
+	// finish since ctx ended; the rest are handed back to the queue.
+	waitClosed(shutdownCtx, hubDone, jobsDone)
 	return err
+}
+
+// waitClosed waits until every channel is closed or ctx ends.
+func waitClosed(ctx context.Context, chans ...<-chan struct{}) {
+	for _, c := range chans {
+		select {
+		case <-c:
+		case <-ctx.Done():
+			return
+		}
+	}
 }

@@ -31,8 +31,13 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-19 | P2 | Prod Terraform drift: #141 log export and on-call Lambda/IAM not applied | #297 | open (owner apply) | - |
 | P-20 | P3 | collab-prod guard against raised login/register limits keyed on the overlay's name/flag; chart limits and deploy-eks.sh refusal not run in CI | #224 | in review | `issue-224-prod-limit-guard` |
 | P-21 | P2 | A failed `kubectl apply` of the runtime Secret prints its values into the public Actions log | #315 | in review | `issue-315-secret-apply-stderr` |
-| P-22 | P2 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | in review | `issue-117-otel-traces`, PR #348 |
-| P-23 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
+| P-22 | P3 | A failed job's error cut mid-UTF-8 or holding NUL is not recorded on a UTF8 database; the job waits for its lease | #349 | in review | PR #329, `issue-193-job-queue` |
+| P-23 | P2 | #190 owner steps: `apply_immediately` would apply other pending RDS changes; the fallback would log parameter values | #350 | in review | PR #329, `issue-193-job-queue` |
+| P-24 | P3 | `DATA_MODEL.md`, ADR 0004 and a comment still describe the `job_runs` purge; no `jobs` retention | #351 | in review | PR #329, `issue-193-job-queue` |
+| P-25 | P3 | Two DashboardPage paging tests (#209) time out at 5 s in CI now and then | #359 | open | |
+| P-26 | P3 | #190 revert step does not revert: removing the optional+computed `parameter_group_name` keeps the custom RDS group | #360 | in review | PR #329, `issue-193-job-queue` |
+| P-27 | P2 | Tracing (once on): a client-chosen trace ID forced the app's sampling and its `tracestate` was copied onto every span | #352 | in review | `issue-117-otel-traces`, PR #348 |
+| P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 
 ## Details
 
