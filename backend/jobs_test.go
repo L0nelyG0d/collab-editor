@@ -587,3 +587,73 @@ func waitFor(t *testing.T, limit time.Duration, cond func() bool) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// utf8TestDB returns a pool on a new UTF8 database with the schema applied,
+// dropped when the test ends. The default test cluster may be SQL_ASCII,
+// which stores any bytes; RDS is UTF8 and refuses invalid UTF-8 and NUL.
+func utf8TestDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	admin := testDB(t)
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	name := "test_utf8_" + hex.EncodeToString(b)
+	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+name+" ENCODING 'UTF8' TEMPLATE template0"); err != nil {
+		t.Fatalf("create a UTF8 database: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+	})
+	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Database = name
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := ensureSchema(t.Context(), pool); err != nil {
+		t.Fatalf("schema on %s: %v", name, err)
+	}
+	return pool
+}
+
+// #349: a failed attempt is recorded on a UTF8 database even when its error
+// is cut inside a multi-byte character or holds NUL or invalid UTF-8: the job
+// goes back to queued with its backoff and keeps a valid last_error.
+func TestJobQueueRecordsUnstorableError(t *testing.T) {
+	t.Parallel()
+	db := utf8TestDB(t)
+	kind := testJobKind(t, db)
+	cases := []struct{ name, err, want string }{
+		{"cut inside a character", strings.Repeat("a", jobErrorMax-1) + "Ж", strings.Repeat("a", jobErrorMax-1)},
+		{"NUL", "bad\x00byte", "bad�byte"},
+		{"invalid UTF-8", "bad\xffbyte", "bad�byte"},
+	}
+	ids := make(map[int64]int)
+	for i := range cases {
+		ids[mustEnqueue(t, db, kind, i, enqueueOptions{MaxAttempts: 2})] = i
+	}
+	q := newJobQueue(db, map[string]jobHandler{kind: {Timeout: time.Second, Run: func(_ context.Context, j job) error {
+		return errors.New(cases[ids[j.ID]].err)
+	}}})
+	if n := drain(t, q); n != len(cases) {
+		t.Fatalf("%d runs, want %d", n, len(cases))
+	}
+	for id, i := range ids {
+		c := cases[i]
+		r := checkJob(t, db, id, "queued", 1)
+		if got := r.lastError(); got != c.want {
+			t.Errorf("%s: last_error of %d bytes ending %q, want %d bytes ending %q",
+				c.name, len(got), got[max(0, len(got)-12):], len(c.want), c.want[max(0, len(c.want)-12):])
+		}
+		if wait := secondsUntil(t, db, "run_at", id); wait < 9*time.Second || wait > 10*time.Second {
+			t.Errorf("%s: next attempt in %v, want the 10s backoff (not the lease)", c.name, wait)
+		}
+	}
+}
