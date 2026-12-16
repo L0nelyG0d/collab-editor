@@ -246,17 +246,33 @@ func TestSyncAwarenessWhileWaitingAtGate(t *testing.T) {
 // at the gate, then frees the slot and reads the editor's opening state.
 func awarenessAtGate(t *testing.T, env *testEnv, frames [][]byte) (owner, editor *wsClient) {
 	t.Helper()
-	h := env.srv.hub
 	l := defaultSyncLimits
 	l.MaxJoins = 1
-	h.setLimits(l)
+	env.srv.hub.setLimits(l)
 	s := env.sharedDoc()
 	owner, _, _ = env.join(s.owner, s.id)
+	editor, blocker, release := editorAtGate(t, env, s, 1, frames)
+	release()
+	if !readFrames(blocker).untilSyncDone(t, wsTimeout) {
+		t.Fatal("the blocking join got no SYNC_DONE")
+	}
+	if _, last := editor.readSync(); last != 0 {
+		t.Fatalf("the editor's SYNC_DONE at seq %d, want 0", last)
+	}
+	return owner, editor
+}
 
-	// Another join holds the only slot at its SYNC_DONE.
+// editorAtGate holds the only join slot (MaxJoins must be 1) with another
+// join of s's owner, the blocker, and dials s's editor, whose join then waits
+// at the gate. joined is the number of sockets already joined. The editor
+// sends frames, and the room has handled them, before editorAtGate returns;
+// release frees the slot.
+func editorAtGate(t *testing.T, env *testEnv, s sharedDoc, joined int64, frames [][]byte) (editor, blocker *wsClient, release func()) {
+	t.Helper()
+	h := env.srv.hub
 	held, hold := make(chan struct{}), make(chan struct{})
 	var holdOnce, releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	release = func() { releaseOnce.Do(func() { close(hold) }) }
 	t.Cleanup(release) // runs before the server shuts down
 	h.onWrite = func(f []byte) {
 		if f[0] == msgSyncDone {
@@ -278,7 +294,7 @@ func awarenessAtGate(t *testing.T, env *testEnv, frames [][]byte) (owner, editor
 	if err != nil {
 		t.Fatalf("dial: %v (response %v)", err, res)
 	}
-	atGate := syncStatsGauges{open: 3, joining: 1, joined: 2}
+	atGate := syncStatsGauges{open: joined + 2, joining: 1, joined: joined + 1}
 	waitGauges(t, h, atGate, "the editor's join at the gate")
 	for _, f := range frames {
 		editor.send(f)
@@ -299,15 +315,76 @@ func awarenessAtGate(t *testing.T, env *testEnv, frames [][]byte) (owner, editor
 	<-done
 	h.release(rm)
 	waitGauges(t, h, atGate, "the editor still at the gate")
+	return editor, blocker, release
+}
 
-	release()
-	if !readFrames(blocker).untilSyncDone(t, wsTimeout) {
-		t.Fatal("the blocking join got no SYNC_DONE")
+// #353: the AWARENESS a socket sent while its join waited at the gate goes
+// to the room only when the join is admitted. A join refused while it
+// waited drops it: the room never sees the cursor and name of a user whose
+// access was removed, or of a socket to a document trashed meanwhile, and
+// nothing of it is kept or stored.
+func TestSyncAwarenessAtGateDroppedWhenJoinRefused(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		refuse func(t *testing.T, s sharedDoc)
+		code   websocket.StatusCode
+	}{
+		{"membership removed", func(t *testing.T, s sharedDoc) {
+			eu := s.editor.do("GET", "/api/me", nil).Body["username"].(string)
+			if r := s.owner.do("DELETE", "/api/documents/"+s.id+"/members/"+eu, nil); r.Code != http.StatusNoContent {
+				t.Fatalf("remove the editor = %d %s, want 204", r.Code, r.Raw)
+			}
+		}, closeForbidden},
+		// Trashed through another server, so this one's room stays open and
+		// only the join's own check finds it.
+		{"document trashed elsewhere", func(t *testing.T, s sharedDoc) {
+			if _, err := testDB(t).Exec(context.Background(),
+				"UPDATE documents SET trashed_at = now() WHERE id = $1::uuid", s.id); err != nil {
+				t.Fatal(err)
+			}
+		}, closeNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			h := env.srv.hub
+			l := defaultSyncLimits
+			l.MaxJoins = 1
+			h.setLimits(l)
+			s := env.sharedDoc()
+			owner, _, _ := env.join(s.owner, s.id)
+			viewer, _, _ := env.join(s.viewer, s.id)
+			editor, blocker, release := editorAtGate(t, env, s, 2, [][]byte{{msgAwareness, 1, 1}})
+			ownerFrames := readFrames(owner)
+
+			tt.refuse(t, s)
+			release()
+			if !readFrames(blocker).untilSyncDone(t, wsTimeout) {
+				t.Fatal("the blocking join got no SYNC_DONE")
+			}
+			editor.expectClose(tt.code)
+			waitGauges(t, h, syncStatsGauges{open: 3, joined: 3}, "the refused join gone")
+
+			// The room handles frames in order, so a broadcast of the held
+			// state would reach the owner before the viewer's next state.
+			mark := []byte{msgAwareness, 9}
+			viewer.send(mark)
+			select {
+			case f := <-ownerFrames.frames:
+				if !bytes.Equal(f, mark) {
+					t.Fatalf("the owner got %x before the viewer's awareness %x: the awareness held for the refused join was broadcast", f, mark)
+				}
+			case err := <-ownerFrames.err:
+				t.Fatalf("the owner's socket ended: %v", err)
+			case <-time.After(wsTimeout):
+				t.Fatal("the viewer's awareness never reached the owner")
+			}
+			if n, last := storedUpdates(t, s.id); n != 0 || last != 0 {
+				t.Fatalf("stored %d rows, last seq %d, want none", n, last)
+			}
+		})
 	}
-	if _, last := editor.readSync(); last != 0 {
-		t.Fatalf("the editor's SYNC_DONE at seq %d, want 0", last)
-	}
-	return owner, editor
 }
 
 // A client that stops reading is dropped once its live queue passes the cap
