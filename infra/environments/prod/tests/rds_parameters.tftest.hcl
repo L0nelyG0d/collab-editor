@@ -177,3 +177,32 @@ run "log_threshold_below_100_ms_refused" {
 
   expect_failures = [var.db_log_min_duration_ms]
 }
+
+# #360: the revert. parameter_group_name is optional+computed in
+# hashicorp/aws 6.75.0, so removing the argument keeps the custom group in
+# state and plans no change. The revert sets the default group explicitly
+# (db_custom_parameter_group = false); the custom group stays defined, so the
+# apply never tries to destroy a group the instance still uses. It runs after
+# the apply above, as the owner's revert runs on an instance that has the group.
+run "revert_sets_the_default_parameter_group" {
+  command = plan
+
+  variables {
+    db_custom_parameter_group = false
+  }
+
+  assert {
+    condition     = aws_db_instance.main.parameter_group_name == "default.postgres${aws_db_instance.main.engine_version}"
+    error_message = "The revert plans parameter_group_name = default.postgres16 explicitly (removing the argument keeps the custom group, #360)."
+  }
+
+  assert {
+    condition     = aws_db_parameter_group.main.family == "postgres16"
+    error_message = "The custom group stays defined during the revert; it is removed by a later apply once detached (#360)."
+  }
+
+  assert {
+    condition     = aws_db_instance.main.apply_immediately == false
+    error_message = "apply_immediately stays false in the revert too."
+  }
+}
