@@ -283,42 +283,65 @@ func TestFanoutListenerReconnectRechecksRoles(t *testing.T) {
 	}
 }
 
-// Access items survive the payload round trip; malformed ones are refused;
-// a failed flush keeps them as rechecks of their documents; past
-// fanoutAccessMax a change becomes a recheck.
+const accessTestDoc = "00000000-0000-0000-0000-000000000001"
+
+// accessTestItems: one access item of each shape.
+var accessTestItems = []fanoutItem{
+	{kind: fanCloseDoc, doc: accessTestDoc, acc: &accessEvent{code: closeNotFound}},
+	{kind: fanCloseUser, doc: accessTestDoc, acc: &accessEvent{user: 42, keep: roleViewer, memberRole: roleViewer, reason: "role changed"}},
+	{kind: fanCloseUser, doc: accessTestDoc, acc: &accessEvent{user: 7, keep: "", memberRole: "", reason: "access removed"}},
+	{kind: fanLink, doc: accessTestDoc, acc: &accessEvent{link: ""}},
+	{kind: fanLink, doc: accessTestDoc, acc: &accessEvent{link: roleEditor}},
+}
+
+// takeItems takes pub's pending payloads, opens them as sub and decodes
+// them; it also returns the access documents take reported.
+func takeItems(t *testing.T, pub, sub *pgFanout) ([]fanoutItem, []string) {
+	t.Helper()
+	payloads, _, docs := pub.take()
+	var got []fanoutItem
+	for _, p := range payloads {
+		body, _, ok := sub.open(p)
+		if !ok {
+			t.Fatal("payload refused")
+		}
+		got = append(got, decodeFanout(body)...)
+	}
+	return got, docs
+}
+
+// Access items survive the payload round trip, and a failed flush keeps
+// them as rechecks of their documents.
 func TestFanoutAccessPayloads(t *testing.T) {
 	t.Parallel()
 	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	sub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
-	doc := "00000000-0000-0000-0000-000000000001"
-	sent := []fanoutItem{
-		{kind: fanCloseDoc, doc: doc, acc: &accessEvent{code: closeNotFound}},
-		{kind: fanCloseUser, doc: doc, acc: &accessEvent{user: 42, keep: roleViewer, memberRole: roleViewer, reason: "role changed"}},
-		{kind: fanCloseUser, doc: doc, acc: &accessEvent{user: 7, keep: "", memberRole: "", reason: "access removed"}},
-		{kind: fanLink, doc: doc, acc: &accessEvent{link: ""}},
-		{kind: fanLink, doc: doc, acc: &accessEvent{link: roleEditor}},
-	}
-	for _, it := range sent {
+	for _, it := range accessTestItems {
 		pub.publishAccess(it)
 	}
-	payloads, _, docs := pub.take()
-	if len(payloads) != 1 || len(docs) != len(sent) {
-		t.Fatalf("%d payloads, access documents %v", len(payloads), docs)
-	}
-	body, _, ok := sub.open(payloads[0])
-	if !ok {
-		t.Fatal("payload refused")
-	}
-	got := decodeFanout(body)
-	if len(got) != len(sent) {
-		t.Fatalf("decoded %d items of %d: %q", len(got), len(sent), body)
+	got, docs := takeItems(t, pub, sub)
+	if len(got) != len(accessTestItems) || len(docs) != len(accessTestItems) {
+		t.Fatalf("decoded %d items of %d, access documents %v", len(got), len(accessTestItems), docs)
 	}
 	for i, it := range got {
-		if it.kind != sent[i].kind || it.doc != doc || *it.acc != *sent[i].acc {
-			t.Fatalf("item %d: %c %+v, sent %c %+v", i, it.kind, it.acc, sent[i].kind, sent[i].acc)
+		want := accessTestItems[i]
+		if it.kind != want.kind || it.doc != want.doc || *it.acc != *want.acc {
+			t.Fatalf("item %d: %c %+v, sent %c %+v", i, it.kind, it.acc, want.kind, want.acc)
 		}
 	}
 
+	// A failed flush: the changes come back as rechecks of their document.
+	pub.requeue(nil, docs)
+	got, docs = takeItems(t, pub, sub)
+	if len(got) != 1 || got[0].kind != fanRecheck || got[0].doc != accessTestDoc || len(docs) != 1 {
+		t.Fatalf("after requeue: %+v, documents %v", got, docs)
+	}
+}
+
+// Malformed access lines are refused.
+func TestFanoutAccessMalformedLines(t *testing.T) {
+	t.Parallel()
+	doc := accessTestDoc
 	for _, line := range []string{
 		"d " + doc + " 1001", // not an application close code
 		"d " + doc,           // no code
@@ -334,19 +357,15 @@ func TestFanoutAccessPayloads(t *testing.T) {
 			t.Errorf("%q decoded as %+v", line, items)
 		}
 	}
+}
 
-	// A failed flush: the changes come back as rechecks of their document.
-	pub.requeue(nil, docs)
-	payloads, _, docs = pub.take()
-	body, _, _ = sub.open(payloads[0])
-	got = decodeFanout(body)
-	if len(got) != 1 || got[0].kind != fanRecheck || got[0].doc != doc || len(docs) != 1 {
-		t.Fatalf("after requeue: %+v, documents %v", got, docs)
-	}
-
-	// Past fanoutAccessMax: one recheck per document.
+// Past fanoutAccessMax pending lines, a change becomes one recheck per
+// document.
+func TestFanoutAccessPendingIsBounded(t *testing.T) {
+	t.Parallel()
+	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	for range fanoutAccessMax + 10 {
-		pub.publishAccess(sent[1])
+		pub.publishAccess(accessTestItems[1])
 	}
 	if len(pub.access) != fanoutAccessMax || len(pub.rechecks) != 1 {
 		t.Fatalf("%d lines, %d rechecks", len(pub.access), len(pub.rechecks))

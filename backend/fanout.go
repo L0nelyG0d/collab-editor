@@ -196,40 +196,65 @@ func accessLine(it fanoutItem) string {
 	return fmt.Sprintf("%c %s\n", fanRecheck, it.doc)
 }
 
+// errAccessLine: an access line that no pod of this version writes.
+var errAccessLine = errors.New("malformed access line")
+
+// accessDecoders parse the fields of an access line after its kind and
+// doc, by kind, with the number of fields each takes.
+var accessDecoders = map[fanoutKind]struct {
+	fields int
+	decode func(fields []string) (*accessEvent, error)
+}{
+	fanCloseDoc:  {1, decodeCloseDoc},
+	fanCloseUser: {4, decodeCloseUser},
+	fanLink:      {1, decodeLink},
+	fanRecheck:   {0, func([]string) (*accessEvent, error) { return nil, nil }},
+}
+
 // decodeAccess parses the fields of an access line after its kind and doc.
 func decodeAccess(kind fanoutKind, fields []string) (*accessEvent, error) {
-	bad := errors.New("malformed access line")
-	switch {
-	case kind == fanCloseDoc && len(fields) == 1:
-		code, err := strconv.Atoi(fields[0])
-		if err != nil || code < 4000 || code > 4999 {
-			return nil, bad
-		}
-		return &accessEvent{code: websocket.StatusCode(code)}, nil
-	case kind == fanCloseUser && len(fields) == 4:
-		user, err := strconv.ParseInt(fields[0], 10, 64)
-		keep, ok1 := parseRoleToken(fields[1])
-		member, ok2 := parseRoleToken(fields[2])
-		var reason string
-		for r, tok := range accessReasons {
-			if tok == fields[3] {
-				reason = r
-			}
-		}
-		if err != nil || !ok1 || !ok2 || reason == "" {
-			return nil, bad
-		}
-		return &accessEvent{user: user, keep: keep, memberRole: member, reason: reason}, nil
-	case kind == fanLink && len(fields) == 1:
-		link, ok := parseRoleToken(fields[0])
-		if !ok || link == roleOwner {
-			return nil, bad
-		}
-		return &accessEvent{link: link}, nil
-	case kind == fanRecheck && len(fields) == 0:
-		return nil, nil
+	d, ok := accessDecoders[kind]
+	if !ok || len(fields) != d.fields {
+		return nil, errAccessLine
 	}
-	return nil, bad
+	return d.decode(fields)
+}
+
+func decodeCloseDoc(fields []string) (*accessEvent, error) {
+	code, err := strconv.Atoi(fields[0])
+	if err != nil || code < 4000 || code > 4999 {
+		return nil, errAccessLine
+	}
+	return &accessEvent{code: websocket.StatusCode(code)}, nil
+}
+
+func decodeCloseUser(fields []string) (*accessEvent, error) {
+	user, err := strconv.ParseInt(fields[0], 10, 64)
+	keep, ok1 := parseRoleToken(fields[1])
+	member, ok2 := parseRoleToken(fields[2])
+	reason := accessReason(fields[3])
+	if err != nil || !ok1 || !ok2 || reason == "" {
+		return nil, errAccessLine
+	}
+	return &accessEvent{user: user, keep: keep, memberRole: member, reason: reason}, nil
+}
+
+// accessReason is the close reason of token, or "" for an unknown one.
+func accessReason(token string) string {
+	for r, tok := range accessReasons {
+		if tok == token {
+			return r
+		}
+	}
+	return ""
+}
+
+func decodeLink(fields []string) (*accessEvent, error) {
+	link, ok := parseRoleToken(fields[0])
+	if !ok || link == roleOwner {
+		return nil, errAccessLine
+	}
+	return &accessEvent{link: link}, nil
 }
 
 // fanoutItem is one line of a notification.
@@ -464,47 +489,74 @@ func (f *pgFanout) take() (payloads []string, seqs map[string]int64, accessDocs 
 	f.access, f.rechecks = nil, map[string]struct{}{}
 	f.mu.Unlock()
 
-	seqs = map[string]int64{}
-	var b strings.Builder
-	add := func(line string) {
-		if b.Len() > 0 && b.Len()+len(line) > fanoutPayloadMax-fanoutHeaderMax {
-			payloads = append(payloads, f.seal(b.String()))
-			b.Reset()
-		}
-		b.WriteString(line)
-	}
+	p := &payloadBuilder{f: f}
 	// Access changes first: they close sockets, so they should not wait
 	// behind updates.
+	accessDocs = p.addAccess(access, rechecks)
+	seqs = p.addUpdates(lines, refs)
+	for _, line := range aware {
+		p.add(line)
+	}
+	return p.done(), seqs, accessDocs
+}
+
+// payloadBuilder packs lines into sealed payloads of at most
+// fanoutPayloadMax bytes.
+type payloadBuilder struct {
+	f        *pgFanout
+	b        strings.Builder
+	payloads []string
+}
+
+func (p *payloadBuilder) add(line string) {
+	if p.b.Len() > 0 && p.b.Len()+len(line) > fanoutPayloadMax-fanoutHeaderMax {
+		p.payloads = append(p.payloads, p.f.seal(p.b.String()))
+		p.b.Reset()
+	}
+	p.b.WriteString(line)
+}
+
+func (p *payloadBuilder) done() []string {
+	if p.b.Len() > 0 {
+		p.payloads = append(p.payloads, p.f.seal(p.b.String()))
+	}
+	return p.payloads
+}
+
+// addAccess adds the access lines and the rechecks, and returns their
+// documents.
+func (p *payloadBuilder) addAccess(access []string, rechecks map[string]struct{}) (docs []string) {
 	for _, line := range access {
 		doc, _, _ := strings.Cut(line[2:], " ")
-		accessDocs = append(accessDocs, strings.TrimSuffix(doc, "\n"))
-		add(line)
+		docs = append(docs, strings.TrimSuffix(doc, "\n"))
+		p.add(line)
 	}
 	for doc := range rechecks {
-		accessDocs = append(accessDocs, doc)
-		add(accessLine(fanoutItem{kind: fanRecheck, doc: doc}))
+		docs = append(docs, doc)
+		p.add(accessLine(fanoutItem{kind: fanRecheck, doc: doc}))
 	}
+	return docs
+}
+
+// addUpdates adds the inline updates and the references, and returns the
+// highest seq per document in them.
+func (p *payloadBuilder) addUpdates(lines []string, refs map[string]int64) map[string]int64 {
+	seqs := map[string]int64{}
 	for _, line := range lines {
 		doc, rest, _ := strings.Cut(line[2:], " ")
 		seqText, _, _ := strings.Cut(rest, " ")
 		if seq, err := strconv.ParseInt(seqText, 10, 64); err == nil && seq > seqs[doc] {
 			seqs[doc] = seq
 		}
-		add(line)
+		p.add(line)
 	}
 	for doc, seq := range refs {
 		if seq > seqs[doc] {
 			seqs[doc] = seq
 		}
-		add(fmt.Sprintf("%c %s %d\n", fanRef, doc, seq))
+		p.add(fmt.Sprintf("%c %s %d\n", fanRef, doc, seq))
 	}
-	for _, line := range aware {
-		add(line)
-	}
-	if b.Len() > 0 {
-		payloads = append(payloads, f.seal(b.String()))
-	}
-	return payloads, seqs, accessDocs
+	return seqs
 }
 
 // fanoutKey derives the key that signs the payloads from the pods' shared
@@ -822,33 +874,39 @@ func decodeFanout(body string) []fanoutItem {
 		if len(fields) < 2 || len(fields[0]) != 1 {
 			continue
 		}
-		// A copy of the id: a substring would keep the whole notification
-		// alive while the items wait in the inbox (#361).
-		it := fanoutItem{kind: fanoutKind(fields[0][0]), doc: strings.Clone(fields[1])}
-		var err error
-		switch {
-		case it.kind == fanUpdate && len(fields) == 4:
-			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
-			if err == nil {
-				it.data, err = decodeData(fields[3])
-			}
-		case it.kind == fanRef && len(fields) == 3:
-			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
-		case it.kind == fanAwareness && len(fields) == 3:
-			it.data, err = decodeData(fields[2])
-			if err == nil && (len(it.data) < 2 || it.data[0] != msgAwareness) {
-				err = errors.New("not an awareness frame")
-			}
-		case it.kind == fanCloseDoc, it.kind == fanCloseUser, it.kind == fanLink, it.kind == fanRecheck:
-			it.acc, err = decodeAccess(it.kind, fields[2:])
-		default:
-			continue
-		}
-		if err == nil {
+		if it, ok := decodeLine(fields); ok {
 			items = append(items, it)
 		}
 	}
 	return items
+}
+
+// decodeLine parses the fields of one line of at least two fields; ok is
+// false for a malformed line or an unknown kind.
+func decodeLine(fields []string) (it fanoutItem, ok bool) {
+	// A copy of the id: a substring would keep the whole notification
+	// alive while the items wait in the inbox (#361).
+	it = fanoutItem{kind: fanoutKind(fields[0][0]), doc: strings.Clone(fields[1])}
+	var err error
+	switch {
+	case it.kind == fanUpdate && len(fields) == 4:
+		it.seq, err = strconv.ParseInt(fields[2], 10, 64)
+		if err == nil {
+			it.data, err = decodeData(fields[3])
+		}
+	case it.kind == fanRef && len(fields) == 3:
+		it.seq, err = strconv.ParseInt(fields[2], 10, 64)
+	case it.kind == fanAwareness && len(fields) == 3:
+		it.data, err = decodeData(fields[2])
+		if err == nil && (len(it.data) < 2 || it.data[0] != msgAwareness) {
+			err = errors.New("not an awareness frame")
+		}
+	case it.kind == fanCloseDoc, it.kind == fanCloseUser, it.kind == fanLink, it.kind == fanRecheck:
+		it.acc, err = decodeAccess(it.kind, fields[2:])
+	default:
+		return it, false
+	}
+	return it, err == nil
 }
 
 // decodeData decodes base64 into a slice of its own, whose capacity is the
