@@ -8,6 +8,10 @@ resources:
   limits:
     cpu: 500m
     memory: 192Mi
+# About 80% of the smaller limit, and half the opening state in flight.
+goMemLimit: 150MiB
+sync:
+  maxJoinMB: 32
 # Public on https://dev.collabeditor.com (#289), through the shared ALB and
 # its wildcard certificate. Only this host: the chart refuses production's
 # hosts here (#250). CI still smoke-tests dev through the in-cluster Service.

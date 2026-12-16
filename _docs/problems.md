@@ -22,6 +22,8 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 | P-09 | P3 | README and deployment docs are behind the code | #16, #11 | open | - |
 | P-11 | P3 | RDS PostgreSQL logs are not exported to CloudWatch | #141 | in review, then owner plan approval and live verification | `issue-141-rds-logs` |
 | P-12 | P3 | Titles and usernames with a NUL byte or invalid UTF-8 answer 500 | #214 | in review | `issue-214-invalid-text` |
+| P-13 | P1 | One slow sync join holds the join gate, so no document opens on the pod | #225 | in review | `issue-182-sync-memory`, PR #219 |
+| P-14 | P2 | The sync join budget does not bound memory for large logs or snapshots | #226 | in review | `issue-182-sync-memory`, PR #219 |
 | P-15 | P2 | Every pod start locks `documents` and `doc_updates` with the schema DDL | #178 | in review | `issue-178-schema-lock` |
 | P-16 | P1 | A stale deploy run waits for approval, blocks newer runs and can roll prod back | #281 | in review | `issue-281-stale-deploy` |
 | P-17 | P2 | No pre-deploy migration Job: pods apply the schema at start | #295 | in review | `issue-295-migrate-job` |
@@ -120,6 +122,18 @@ Last full check: 2026-12-10, `main` at `f95e0d8`.
 - **Cause:** PostgreSQL text refuses NUL and invalid UTF-8 (SQLSTATE 22021), and these inputs reach SQL unchecked. Found while fixing #208, which covered only `?q=` (#179).
 - **Done:** one input check in `backend/input.go`: `validText` (valid UTF-8, no NUL) backs `validTitle` (400) and the `?q=` search; `validUsername` (`usernameRE`) answers a name no account can have as an unknown user (404) before any query, in add/remove member, approve/deny access request and transfer, and is the check register and login already used. The WebSocket carries only binary frames. Regression test `TestInvalidTextIsRefused`.
 - **Left:** QA and review.
+
+### P-13 One slow sync join holds the join gate
+- **Where:** the join gate in `backend/synclimits.go`, the join in `backend/sync.go`
+- **Cause:** a join held its whole share of the byte budget (all of it for a document over 64 MiB) and its slot until `SYNC_DONE` was written, and only each frame's write had a timeout, so a client reading slowly held them for as long as it trickled.
+- **Done:** joins stream their state in 512 KiB shares (`backend/syncjoin.go`), a quarter of the slots per user. `test: reproduce #225`, `test: reproduce #226`, then one `fix: #225 #226`. The per-join deadline dropped slow clients on an idle pod (#238) and let joins just above its rate hold every slot for minutes (#237); it is replaced by a 10 s slot lease: past it, a join yields its slot to a waiting join and queues again. `test: reproduce #237 #238`, then `fix: #237 #238`.
+- **Left:** QA, red-team and review. With k accounts of 8 trickling sockets, a new join waits about k/4 rounds, each the 10 s lease plus the one frame or 64 KiB fragment being written, at most about 20 s (README, "Sync memory"; yielding between fragments is #246, `test: reproduce #246` then `fix: #246`); no limit per address applies to sockets. A snapshot compacted while it streams drops the client and the retry starts over (#247). #239 (test of a compaction past the joiner's last seq) is open.
+
+### P-14 The sync join budget does not bound memory
+- **Where:** `room.join` in `backend/sync.go`
+- **Cause:** a join queued its whole state at once, and loading a snapshot copied it two or three times outside the budget.
+- **Done:** the writer streams the state in pieces of at most 255 KiB, each reserved with the driver's read buffer. `test: reproduce #226` then `fix: #225 #226`.
+- **Left:** QA, red-team and review.
 
 ### P-15 Every pod start locks `documents` and `doc_updates` with the schema DDL
 - **Where:** `applySchema` in `backend/store.go`, called by `run` in `backend/main.go`; `backend/db/schema.sql`

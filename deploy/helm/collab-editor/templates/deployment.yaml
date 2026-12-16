@@ -72,6 +72,18 @@ spec:
               value: {{ ternary .Values.pgbouncer.maxConnLifetime .Values.db.maxConnLifetime .Values.pgbouncer.enabled | quote }}
             - name: DB_MAX_CONN_IDLE_TIME
               value: {{ .Values.db.maxConnIdleTime | quote }}
+            - name: SYNC_MAX_JOINS
+              value: {{ .Values.sync.maxJoins | quote }}
+            - name: SYNC_MAX_JOIN_MB
+              value: {{ .Values.sync.maxJoinMB | quote }}
+            - name: SYNC_MAX_QUEUED_MB
+              value: {{ .Values.sync.maxQueuedMB | quote }}
+            - name: SYNC_CLOSE_WINDOW
+              value: {{ .Values.sync.closeWindow | quote }}
+            {{- with .Values.goMemLimit }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
             - name: APP_ENV
               value: {{ .Values.appEnv | quote }}
             - name: COOKIE_SECURE
