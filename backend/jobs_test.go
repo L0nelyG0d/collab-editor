@@ -613,9 +613,25 @@ func TestJobErrorText(t *testing.T) {
 // utf8TestDB returns a pool on a new UTF8 database with the schema applied,
 // dropped when the test ends. The default test cluster may be SQL_ASCII,
 // which stores any bytes; RDS is UTF8 and refuses invalid UTF-8 and NUL.
+// PgBouncer knows only its configured database, so the new one is reached on
+// TEST_DATABASE_LISTEN_URL, the direct URL, when that is set
+// (scripts/pgbouncer-test.sh), and on TEST_DATABASE_URL otherwise.
 func utf8TestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	admin := testDB(t)
+	testDB(t) // skips or fails as every database test does without a database
+	direct := os.Getenv("TEST_DATABASE_LISTEN_URL")
+	if direct == "" {
+		direct = os.Getenv("TEST_DATABASE_URL")
+	}
+	cfg, err := pgxpool.ParseConfig(direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgxpool.NewWithConfig(t.Context(), cfg.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
 	b := make([]byte, 6)
 	if _, err := rand.Read(b); err != nil {
 		t.Fatal(err)
@@ -624,20 +640,17 @@ func utf8TestDB(t *testing.T) *pgxpool.Pool {
 	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+name+" ENCODING 'UTF8' TEMPLATE template0"); err != nil {
 		t.Fatalf("create a UTF8 database: %v", err)
 	}
-	t.Cleanup(func() {
-		if _, err := admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop %s: %v", name, err)
-		}
-	})
-	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	cfg.ConnConfig.Database = name
 	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Cleanups run last in, first out: the pool closes before the drop.
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+	})
 	t.Cleanup(pool.Close)
 	if _, err := ensureSchema(t.Context(), pool); err != nil {
 		t.Fatalf("schema on %s: %v", name, err)
