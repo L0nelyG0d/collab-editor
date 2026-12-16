@@ -2,7 +2,7 @@
 -- "server migrate" when the database records an older version, or this version
 -- with another hash (#178, #204). A server with an older file never applies it.
 -- Raise the number below by one with every change to this file.
--- schema-version: 3
+-- schema-version: 4
 
 CREATE TABLE IF NOT EXISTS users (
     id            bigserial   PRIMARY KEY,
@@ -287,3 +287,14 @@ CREATE TABLE IF NOT EXISTS join_pins (
     until  timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS join_pins_doc_id_idx ON join_pins (doc_id, seq);
+
+-- A join reads a snapshot or log row larger than one piece with substring,
+-- a piece at a time (#226, syncjoin.go). A compressed value is decompressed
+-- from its start up to the piece's end on every read, so n pieces cost about
+-- n^2/2 pieces of decompression; stored uncompressed out of line, a piece
+-- reads only its own chunks (#257). Storage counts octet_length, so usage
+-- and limits are unchanged; the disk holds these values uncompressed.
+-- Applies to values written from now on: a snapshot is rewritten by its
+-- next compaction.
+ALTER TABLE documents ALTER COLUMN snapshot SET STORAGE EXTERNAL;
+ALTER TABLE doc_updates ALTER COLUMN data SET STORAGE EXTERNAL;
