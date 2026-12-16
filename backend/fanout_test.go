@@ -983,3 +983,32 @@ func TestFanoutPayloadSignature(t *testing.T) {
 		t.Fatal("a re-signed current payload was refused")
 	}
 }
+
+// Client to client latency across pods with the default flush interval:
+// an owner on pod A writes, a viewer on pod B receives (#176 threshold: p95
+// 50 ms). Logged; the run fails only far above it, as CI machines vary.
+//
+//	go test -run FanoutClientLatency -v ./...
+func TestFanoutClientLatency(t *testing.T) {
+	t.Parallel()
+	a, b, _, _ := fanoutPair(t, fanoutOpts{flush: defaultFanoutFlush}, fanoutOpts{flush: defaultFanoutFlush})
+	s := a.sharedDoc()
+	owner := joinPeer(a, s.owner, s.id)
+	viewer := joinPeer(b, s.viewer, s.id)
+	const n = 300
+	lat := make([]time.Duration, 0, n)
+	for i := range n {
+		time.Sleep(time.Duration(i%7) * time.Millisecond) // spread over the flush interval
+		start := time.Now()
+		owner.send(uint32(i+1), fmt.Sprintf("<%d>", i))
+		viewer.upTo(i + 1)
+		lat = append(lat, time.Since(start))
+		owner.upTo(i + 1)
+	}
+	slices.Sort(lat)
+	p50, p95 := lat[n/2], lat[n*95/100]
+	t.Logf("write on A to UPDATE on B: p50 %v, p95 %v, max %v", p50, p95, lat[n-1])
+	if p95 > 500*time.Millisecond {
+		t.Fatalf("p95 %v", p95)
+	}
+}
