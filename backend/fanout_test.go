@@ -767,3 +767,31 @@ func TestFanoutBlockedRoomDoesNotStallOthers(t *testing.T) {
 		t.Fatalf("X: A holds %v, B holds %v", xa.rows, xb.rows)
 	}
 }
+
+// A room's queue of items from other pods is bounded: past
+// fanoutRoomQueueMax items, or the pod's fanoutQueuedMax bytes, it is
+// dropped and the room marked stale (#354); taking it resets the counters.
+func TestFanoutRoomQueueIsBounded(t *testing.T) {
+	t.Parallel()
+	h := newHub(nil)
+	rm := &room{id: "d", hub: h, remoteQ: newRemoteQueue(), conns: map[*syncConn]struct{}{}}
+	for i := range fanoutRoomQueueMax {
+		h.push(rm, fanoutItem{kind: fanUpdate, doc: "d", seq: int64(i + 1), data: []byte("xy")})
+	}
+	if q := rm.remoteQ; len(q.items) != fanoutRoomQueueMax || q.stale || h.stats.remoteQueued.Load() != 2*fanoutRoomQueueMax {
+		t.Fatalf("%d items, stale %v, %d bytes queued", len(q.items), q.stale, h.stats.remoteQueued.Load())
+	}
+	h.push(rm, fanoutItem{kind: fanUpdate, doc: "d", seq: fanoutRoomQueueMax + 1, data: []byte("xy")})
+	if q := rm.remoteQ; len(q.items) != 0 || !q.stale || h.stats.remoteQueued.Load() != 0 || h.stats.remoteOverflows.Load() != 1 {
+		t.Fatalf("after overflow: %d items, stale %v, %d bytes queued, %d overflows", len(q.items), q.stale, h.stats.remoteQueued.Load(), h.stats.remoteOverflows.Load())
+	}
+	rm.applyRemote() // no connections: nothing to catch up
+	h.push(rm, fanoutItem{kind: fanAwareness, doc: "d", data: make([]byte, fanoutQueuedMax+1)})
+	if q := rm.remoteQ; len(q.items) != 0 || !q.stale || h.stats.remoteOverflows.Load() != 2 {
+		t.Fatalf("over the pod's bytes: %d items, stale %v", len(q.items), q.stale)
+	}
+	rm.applyRemote()
+	if q := rm.remoteQ; q.stale || len(q.items) != 0 || h.stats.remoteQueued.Load() != 0 {
+		t.Fatalf("after taking: %d items, stale %v, %d bytes", len(q.items), q.stale, h.stats.remoteQueued.Load())
+	}
+}

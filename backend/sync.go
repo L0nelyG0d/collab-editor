@@ -109,11 +109,14 @@ type hub struct {
 //     framesOut counts every message of the opening state and SYNC_DONE too.
 //   - remoteRows, catchUps: with fan-out (#184), rows another pod committed
 //     that the rooms broadcast, and catch-ups from the database, since the
-//     last record.
+//     last record; remoteOverflows: rooms whose queue of items from other
+//     pods overflowed and catch up instead (#354), since the last record;
+//     remoteQueued: bytes of those items waiting now.
 type syncCounters struct {
-	open, joined, joining, queued atomic.Int64
-	framesIn, framesOut           atomic.Uint64
-	remoteRows, catchUps          atomic.Uint64
+	open, joined, joining, queued         atomic.Int64
+	framesIn, framesOut                   atomic.Uint64
+	remoteRows, catchUps, remoteOverflows atomic.Uint64
+	remoteQueued                          atomic.Int64
 }
 
 // joinPhase is where a connection stands in syncCounters.joining and
@@ -152,6 +155,9 @@ type room struct {
 
 	inbox chan func()
 	done  chan struct{}
+	// remoteQ holds the items of other pods until the room takes them
+	// (fanout.go, #354).
+	remoteQ *remoteQueue
 
 	// Owned by the room goroutine.
 	conns map[*syncConn]struct{}
@@ -178,7 +184,7 @@ func (h *hub) acquire(docID string, create bool) *room {
 		if !create {
 			return nil
 		}
-		rm = &room{id: docID, hub: h, inbox: make(chan func()), done: make(chan struct{}), conns: map[*syncConn]struct{}{}}
+		rm = &room{id: docID, hub: h, inbox: make(chan func()), done: make(chan struct{}), remoteQ: newRemoteQueue(), conns: map[*syncConn]struct{}{}}
 		h.rooms[docID] = rm
 		go rm.run()
 	}
@@ -201,6 +207,8 @@ func (rm *room) run() {
 		select {
 		case f := <-rm.inbox:
 			f()
+		case <-rm.remoteQ.wake:
+			rm.applyRemote()
 		case <-rm.done:
 			if rm.hub.onRoomClosed != nil {
 				rm.hub.onRoomClosed(rm.id)

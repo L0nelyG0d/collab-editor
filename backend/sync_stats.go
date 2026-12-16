@@ -92,5 +92,7 @@ func fanoutStatsAttrs(h *hub, f *pgFanout) []any {
 		slog.Bool("fanout_listening", f.listenPID.Load() != 0),
 		slog.Uint64("remote_rows", h.stats.remoteRows.Swap(0)),
 		slog.Uint64("catch_ups", h.stats.catchUps.Swap(0)),
+		slog.Uint64("remote_overflows", h.stats.remoteOverflows.Swap(0)),
+		slog.Int64("remote_queued_bytes", h.stats.remoteQueued.Load()),
 	}
 }

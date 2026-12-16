@@ -34,8 +34,10 @@ import (
 // one at a time). Listener, one per pod: a dedicated session connection on
 // DATABASE_LISTEN_URL (LISTEN does not work through PgBouncer in
 // transaction mode) that hands each notification to a bounded inbox; a
-// dispatcher posts the items to the local rooms. After every (re)connect
-// and after an inbox overflow every room catches up from the database.
+// dispatcher appends the items to the local rooms' bounded queues without
+// waiting for any room (#354). After every (re)connect and after an inbox
+// overflow every room catches up from the database, and so does a room
+// whose own queue overflows.
 
 const (
 	fanoutChannel = "collab_sync"
@@ -53,6 +55,11 @@ const (
 	// fanoutInboxLen bounds the notifications received and not yet
 	// dispatched; past it they are dropped and every room catches up.
 	fanoutInboxLen = 1024
+	// fanoutRoomQueueMax bounds the items queued for one room, and
+	// fanoutQueuedMax their bytes for all rooms of a pod; past either the
+	// room's queue is dropped and it catches up from the database (#354).
+	fanoutRoomQueueMax = 256
+	fanoutQueuedMax    = 8 << 20
 	// fanoutIdlePing: a listener that heard nothing this long checks its
 	// connection, so a silently dead connection is replaced.
 	fanoutIdlePing = 30 * time.Second
@@ -496,31 +503,102 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	}
 }
 
-// deliver posts each item to its document's room on this pod; items of a
-// document with no room here are dropped.
+// remoteQueue holds the items of other pods for one room until the room
+// goroutine takes them (#354). The dispatcher appends without waiting, so a
+// room that is busy on the database (a lock wait, a slow compaction) delays
+// only its own document. A full queue is dropped and the room marked stale:
+// it then reads what it missed from the database instead.
+type remoteQueue struct {
+	wake chan struct{} // capacity 1: items or stale are waiting
+
+	mu    sync.Mutex
+	items []fanoutItem
+	bytes int  // of items' data, counted in syncCounters.remoteQueued
+	stale bool // catch up from the database before the items
+}
+
+func newRemoteQueue() *remoteQueue { return &remoteQueue{wake: make(chan struct{}, 1)} }
+
+func (q *remoteQueue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// push queues it for rm, or, past fanoutRoomQueueMax items or the pod's
+// fanoutQueuedMax bytes, drops the room's queue and marks it stale. Never
+// waits for the room.
+func (h *hub) push(rm *room, it fanoutItem) {
+	q := rm.remoteQ
+	q.mu.Lock()
+	switch {
+	case q.stale:
+		// The catch-up reads every row committed before the room takes the
+		// queue, this one included.
+	case len(q.items) >= fanoutRoomQueueMax || h.stats.remoteQueued.Load()+int64(len(it.data)) > fanoutQueuedMax:
+		h.stats.remoteQueued.Add(-int64(q.bytes))
+		h.stats.remoteOverflows.Add(1)
+		q.items, q.bytes, q.stale = nil, 0, true
+	default:
+		q.items = append(q.items, it)
+		q.bytes += len(it.data)
+		h.stats.remoteQueued.Add(int64(len(it.data)))
+	}
+	q.mu.Unlock()
+	q.signal()
+}
+
+// markStale makes rm catch up from the database; its queued items are
+// dropped, as the catch-up reads them. Never waits for the room.
+func (h *hub) markStale(rm *room) {
+	q := rm.remoteQ
+	q.mu.Lock()
+	h.stats.remoteQueued.Add(-int64(q.bytes))
+	q.items, q.bytes, q.stale = nil, 0, true
+	q.mu.Unlock()
+	q.signal()
+}
+
+// applyRemote takes the room's queue: a catch-up first when it is stale,
+// then the items in order. Room goroutine only.
+func (rm *room) applyRemote() {
+	q := rm.remoteQ
+	q.mu.Lock()
+	items, stale := q.items, q.stale
+	rm.hub.stats.remoteQueued.Add(-int64(q.bytes))
+	q.items, q.bytes, q.stale = nil, 0, false
+	q.mu.Unlock()
+	if stale && len(rm.conns) > 0 && !rm.gone {
+		rm.catchUpOrResync(0)
+	}
+	for _, it := range items {
+		rm.remote(it)
+	}
+}
+
+// deliver queues each item for its document's room on this pod; items of a
+// document with no room here are dropped. Never waits for a room.
 func (h *hub) deliver(items []fanoutItem) {
 	for _, it := range items {
 		rm := h.acquire(it.doc, false)
 		if rm == nil {
 			continue
 		}
-		rm.post(func() { rm.remote(it) })
+		h.push(rm, it)
 		h.release(rm)
 	}
 }
 
-// catchUpAll makes every room read the rows it may have missed.
+// catchUpAll makes every room read the rows it may have missed. Never
+// waits for a room.
 func (h *hub) catchUpAll() {
 	for _, id := range h.roomIDs() {
 		rm := h.acquire(id, false)
 		if rm == nil {
 			continue
 		}
-		rm.post(func() {
-			if len(rm.conns) > 0 && !rm.gone {
-				rm.catchUpOrResync(0)
-			}
-		})
+		h.markStale(rm)
 		h.release(rm)
 	}
 }
