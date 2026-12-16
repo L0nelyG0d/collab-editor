@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,7 +71,7 @@ func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout)
 	if o.flush > 0 {
 		flush = o.flush
 	}
-	f := newPGFanout(pool, testListenURL(), flush, srv.hub)
+	f := newPGFanout(pool, testListenURL(), flush, srv.hub, testSecret)
 	f.channel = channel
 	f.onReceive = o.onReceive
 	if o.idlePing > 0 {
@@ -569,7 +570,8 @@ func (r *recordingSink) roomIDs() []string { return nil }
 // awareness is coalesced per client, and a pod ignores its own payloads.
 func TestFanoutPayloads(t *testing.T) {
 	t.Parallel()
-	pub := newPGFanout(nil, "", time.Millisecond, nil)
+	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
+	sub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	doc := "00000000-0000-0000-0000-000000000001"
 	for seq := int64(1); seq <= 100; seq++ {
 		pub.publishUpdate(doc, seq, []byte(strings.Repeat("y", 1000)))
@@ -588,9 +590,12 @@ func TestFanoutPayloads(t *testing.T) {
 		if len(p) > fanoutPayloadMax {
 			t.Fatalf("payload of %d bytes", len(p))
 		}
-		header, body, _ := strings.Cut(p, "\n")
-		if header != "1 "+pub.origin {
-			t.Fatalf("header %q", header)
+		if _, own, _ := pub.open(p); !own {
+			t.Fatalf("pod does not see its own payload as its own: %q", p[:40])
+		}
+		body, _, ok := sub.open(p)
+		if !ok {
+			t.Fatalf("payload not accepted by another pod: %q", p[:40])
 		}
 		got = append(got, decodeFanout(body)...)
 	}
@@ -631,8 +636,8 @@ func countItems(t *testing.T, got []fanoutItem) (updates, refs, aware int) {
 // A pod ignores its own payloads; a full inbox marks every room stale.
 func TestFanoutReceiveOverflow(t *testing.T) {
 	t.Parallel()
-	pub := newPGFanout(nil, "", time.Millisecond, nil)
-	sub := newPGFanout(nil, "", time.Millisecond, nil)
+	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
+	sub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	pub.publishUpdate("00000000-0000-0000-0000-000000000001", 1, []byte("x"))
 	payloads, _ := pub.take()
 	pub.receive(payloads[0])
@@ -655,7 +660,7 @@ func TestFanoutReceiveOverflow(t *testing.T) {
 // and a failed flush is kept as references.
 func TestFanoutPendingIsBounded(t *testing.T) {
 	t.Parallel()
-	f := newPGFanout(nil, "", time.Millisecond, nil)
+	f := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
 	data := make([]byte, fanoutInlineMax)
 	var seq int64
 	for f.lineBytes <= fanoutPendingMax {
@@ -694,8 +699,8 @@ func BenchmarkFanoutPublishLatency(b *testing.B) {
 	got := make(chan int64, 1024)
 	sink := &chanSink{got}
 	channel := fmt.Sprintf("collab_sync_bench_%d", time.Now().UnixNano())
-	pub := newPGFanout(pool, testListenURL(), defaultFanoutFlush, &recordingSink{})
-	sub := newPGFanout(pool, testListenURL(), defaultFanoutFlush, sink)
+	pub := newPGFanout(pool, testListenURL(), defaultFanoutFlush, &recordingSink{}, testSecret)
+	sub := newPGFanout(pool, testListenURL(), defaultFanoutFlush, sink, testSecret)
 	pub.channel, sub.channel = channel, channel
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -929,5 +934,52 @@ func TestFanoutForgedNotificationIsIgnored(t *testing.T) {
 	stored := storedRows(t, s.id)
 	if !slices.Equal(owner.rows, stored) || !slices.Equal(editor.rows, stored) {
 		t.Fatalf("stored %v\nowner %v\neditor %v", stored, owner.rows, editor.rows)
+	}
+}
+
+// Only a current payload signed with the shared key is accepted (#356): not
+// one with another key, a changed body or header, an old or future send
+// time, or another version; each rejection is counted.
+func TestFanoutPayloadSignature(t *testing.T) {
+	t.Parallel()
+	pub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
+	sub := newPGFanout(nil, "", time.Millisecond, nil, testSecret)
+	stranger := newPGFanout(nil, "", time.Millisecond, nil, []byte("another secret of at least 32 bytes"))
+	doc := "00000000-0000-0000-0000-000000000001"
+	pub.publishUpdate(doc, 1, []byte("x"))
+	payloads, _ := pub.take()
+	good := payloads[0]
+	if body, own, ok := sub.open(good); !ok || own || !strings.HasPrefix(body, "u "+doc+" 1 ") {
+		t.Fatalf("a signed payload was refused: %q, %v, %v", body, own, ok)
+	}
+	header, body, _ := strings.Cut(good, "\n")
+	fields := strings.Split(header, " ")
+	resign := func(at int64, body string) string {
+		a := strconv.FormatInt(at, 10)
+		return strings.Join([]string{fanoutVersion, fields[1], a, fanoutMAC(pub.key, fields[1], a, body)}, " ") + "\n" + body
+	}
+	now := time.Now().UnixMilli()
+	bad := map[string]string{
+		"another key":    func() string { stranger.publishUpdate(doc, 1, []byte("x")); p, _ := stranger.take(); return p[0] }(),
+		"changed body":   header + "\n" + strings.Replace(body, " 1 ", " 2 ", 1),
+		"changed origin": strings.Replace(good, fields[1], "attacker", 1),
+		"too old":        resign(now-2*fanoutMaxAge.Milliseconds(), body),
+		"in the future":  resign(now+2*fanoutMaxAge.Milliseconds(), body),
+		"version 1":      "1 " + fields[1] + "\n" + body,
+		"no signature":   strings.Join(fields[:3], " ") + "\n" + body,
+		"empty":          "",
+	}
+	for name, p := range bad {
+		if _, own, ok := sub.open(p); ok || own {
+			t.Errorf("%s: accepted (own %v)", name, own)
+		}
+		sub.receive(p)
+	}
+	if len(sub.inbox) != 0 || sub.stats.rejected.Load() != uint64(len(bad)) {
+		t.Fatalf("%d in the inbox, %d rejected of %d", len(sub.inbox), sub.stats.rejected.Load(), len(bad))
+	}
+	sub.receive(resign(now, body))
+	if len(sub.inbox) != 1 {
+		t.Fatal("a re-signed current payload was refused")
 	}
 }

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	crand "crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -39,12 +41,29 @@ import (
 // waiting for any room (#354). After every (re)connect and after an inbox
 // overflow every room catches up from the database, and so does a room
 // whose own queue overflows.
+//
+// Any session of the database may NOTIFY on the channel (PostgreSQL has no
+// permission on channels), so a payload counts only when it is signed:
+// HMAC-SHA256 with a key derived from JWT_SECRET, which every pod has and no
+// database login does, over the version, the sending pod, the send time and
+// the body. Another version, a missing or wrong signature, or a send time
+// more than a minute away is ignored and counted (#356). A signed update is
+// the bytes its pod stored at that seq, so rooms may broadcast it without
+// reading it back.
 
 const (
 	fanoutChannel = "collab_sync"
 	// fanoutPayloadMax is the most bytes of one notification: PostgreSQL
-	// refuses payloads of 8000 bytes or more.
+	// refuses payloads of 8000 bytes or more. fanoutHeaderMax of them are
+	// kept for the header.
 	fanoutPayloadMax = 7900
+	fanoutHeaderMax  = 128
+	// fanoutVersion is the first header field. A payload of another version
+	// is ignored, so pods of two versions heal by seq meanwhile.
+	fanoutVersion = "2"
+	// fanoutMaxAge: a payload sent longer ago than this (or this far in the
+	// future: clock skew) is ignored, so an old one cannot be replayed.
+	fanoutMaxAge = time.Minute
 	// fanoutInlineMax: an update or awareness frame up to this size travels
 	// in the notification (base64, a third larger); a larger update is sent
 	// as a reference {doc, seq} and read from doc_updates. A larger
@@ -133,6 +152,7 @@ type fanoutSink interface {
 type fanoutCounters struct {
 	published, notifies, flushErrors atomic.Uint64
 	received, dropped, reconnects    atomic.Uint64
+	rejected                         atomic.Uint64
 	flushMaxMicros                   atomic.Int64
 	// queueUsage: the last pg_notification_queue_usage(), as float64 bits,
 	// read every fanoutCheckEvery; the queue is shared by every database of
@@ -203,18 +223,26 @@ type pgFanout struct {
 	stale atomic.Bool   // every room must catch up
 	poke  chan struct{} // wakes the dispatcher for stale; capacity 1
 
-	// Tests: onReceive sees every payload of another pod and drops it when
-	// it returns false; listenPID is the listener's backend.
+	// key signs and checks the payloads (fanoutKey); rejectLogged: when a
+	// rejected payload was last logged (listener goroutine only).
+	key          []byte
+	rejectLogged time.Time
+
+	// Tests: onReceive sees every payload not of this pod, before it is
+	// checked, and drops it when it returns false; listenPID is the
+	// listener's backend.
 	onReceive func(payload string) bool
 	listenPID atomic.Uint32
 }
 
-func newPGFanout(pool *pgxpool.Pool, listenURL string, flush time.Duration, sink fanoutSink) *pgFanout {
+// newPGFanout: secret is the pods' shared secret (JWT_SECRET), from which
+// the key that signs the payloads is derived.
+func newPGFanout(pool *pgxpool.Pool, listenURL string, flush time.Duration, sink fanoutSink, secret []byte) *pgFanout {
 	b := make([]byte, 8)
 	if _, err := crand.Read(b); err != nil {
 		panic(err) // crypto/rand does not fail on supported platforms
 	}
-	return &pgFanout{pool: pool, listenURL: listenURL, channel: fanoutChannel, origin: hex.EncodeToString(b),
+	return &pgFanout{pool: pool, listenURL: listenURL, channel: fanoutChannel, origin: hex.EncodeToString(b), key: fanoutKey(secret),
 		flush: flush, sink: sink, log: slog.Default(), idlePing: fanoutIdlePing, checkEvery: fanoutCheckEvery, refs: map[string]int64{}, awareness: map[awarenessKey]string{},
 		inbox: make(chan []fanoutItem, fanoutInboxLen), poke: make(chan struct{}, 1)}
 }
@@ -283,15 +311,11 @@ func (f *pgFanout) take() (payloads []string, seqs map[string]int64) {
 	f.mu.Unlock()
 
 	seqs = map[string]int64{}
-	header := "1 " + f.origin + "\n"
 	var b strings.Builder
 	add := func(line string) {
-		if b.Len() > 0 && b.Len()+len(line) > fanoutPayloadMax {
-			payloads = append(payloads, b.String())
+		if b.Len() > 0 && b.Len()+len(line) > fanoutPayloadMax-fanoutHeaderMax {
+			payloads = append(payloads, f.seal(b.String()))
 			b.Reset()
-		}
-		if b.Len() == 0 {
-			b.WriteString(header)
 		}
 		b.WriteString(line)
 	}
@@ -313,9 +337,59 @@ func (f *pgFanout) take() (payloads []string, seqs map[string]int64) {
 		add(line)
 	}
 	if b.Len() > 0 {
-		payloads = append(payloads, b.String())
+		payloads = append(payloads, f.seal(b.String()))
 	}
 	return payloads, seqs
+}
+
+// fanoutKey derives the key that signs the payloads from the pods' shared
+// secret (JWT_SECRET), separated from its use for sessions.
+func fanoutKey(secret []byte) []byte {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte("collab-editor sync fan-out v2")) //nolint:errcheck // hash writes do not fail
+	return m.Sum(nil)
+}
+
+// fanoutMAC signs a payload's header fields and body.
+func fanoutMAC(key []byte, origin, at, body string) string {
+	m := hmac.New(sha256.New, key)
+	for _, s := range []string{fanoutVersion, " ", origin, " ", at, "\n", body} {
+		m.Write([]byte(s)) //nolint:errcheck // hash writes do not fail
+	}
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// seal puts the header "2 <origin> <unix ms> <hmac>" before body (#356).
+func (f *pgFanout) seal(body string) string {
+	at := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	return fanoutVersion + " " + f.origin + " " + at + " " + fanoutMAC(f.key, f.origin, at, body) + "\n" + body
+}
+
+// open checks a payload's header and returns its body: own is set for this
+// pod's own payloads, ok for another pod's payload that is current and
+// signed with the shared key. Anything else (another version, a payload
+// from a session that is no pod, one replayed later) is not ok.
+func (f *pgFanout) open(payload string) (body string, own, ok bool) {
+	header, body, _ := strings.Cut(payload, "\n")
+	fields := strings.Split(header, " ")
+	if len(fields) != 4 || fields[0] != fanoutVersion {
+		return "", false, false
+	}
+	if fields[1] == f.origin {
+		return "", true, false
+	}
+	at, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil {
+		return "", false, false
+	}
+	if age := time.Since(time.UnixMilli(at)); age > fanoutMaxAge || age < -fanoutMaxAge {
+		return "", false, false
+	}
+	want := fanoutMAC(f.key, fields[1], fields[2], body)
+	if !hmac.Equal([]byte(fields[3]), []byte(want)) {
+		return "", false, false
+	}
+	return body, false, true
 }
 
 // requeue keeps what a failed flush did not send, as references.
@@ -540,14 +614,25 @@ func (f *pgFanout) listenOnce(ctx context.Context) (heard bool, err error) {
 	}
 }
 
-// receive decodes a payload of another pod into the inbox, or marks every
-// room stale when the inbox is full. Listener goroutine only.
+// receive decodes a signed payload of another pod into the inbox, or marks
+// every room stale when the inbox is full; anything else is counted and
+// ignored (#356): a notification is never authoritative, so one that is
+// dropped is healed by seq like a lost one. Listener goroutine only.
 func (f *pgFanout) receive(payload string) {
-	header, body, _ := strings.Cut(payload, "\n")
-	if header == "1 "+f.origin {
+	body, own, ok := f.open(payload)
+	if own {
 		return
 	}
 	if f.onReceive != nil && !f.onReceive(payload) {
+		return
+	}
+	if !ok {
+		f.stats.rejected.Add(1)
+		if now := time.Now(); now.Sub(f.rejectLogged) > time.Minute {
+			f.rejectLogged = now
+			f.log.Warn("sync fanout: ignored a notification that no pod of this deployment signed (another version, another JWT_SECRET, a replay or a forgery)",
+				slog.Int("bytes", len(payload)))
+		}
 		return
 	}
 	items := decodeFanout(body)

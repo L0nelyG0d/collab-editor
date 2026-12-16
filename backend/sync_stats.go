@@ -89,6 +89,7 @@ func fanoutStatsAttrs(h *hub, f *pgFanout) []any {
 		slog.Duration("fanout_flush_max", time.Duration(f.stats.flushMaxMicros.Swap(0))*time.Microsecond),
 		slog.Uint64("fanout_received", f.stats.received.Swap(0)),
 		slog.Uint64("fanout_dropped", f.stats.dropped.Swap(0)),
+		slog.Uint64("fanout_rejected", f.stats.rejected.Swap(0)),
 		slog.Uint64("fanout_reconnects", f.stats.reconnects.Swap(0)),
 		slog.Bool("fanout_listening", f.listenPID.Load() != 0),
 		slog.Float64("fanout_queue_usage", math.Float64frombits(f.stats.queueUsage.Load())),

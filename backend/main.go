@@ -269,7 +269,7 @@ func run() error {
 	var fanDone <-chan struct{} // nil without fan-out: never waited for
 	if cfg.Fanout.Enabled {
 		// Runs until the hub has shut down, then announces its last rows.
-		fanDone = startFanout(srv.hub, newPGFanout(pool, cfg.Fanout.ListenURL, cfg.Fanout.Flush, srv.hub))
+		fanDone = startFanout(srv.hub, newPGFanout(pool, cfg.Fanout.ListenURL, cfg.Fanout.Flush, srv.hub, []byte(cfg.JWTSecret)))
 		slog.Info("sync fanout", slog.String("mode", "postgres"), slog.Duration("flush", cfg.Fanout.Flush))
 	}
 	srv.RateLimits = cfg.RateLimits
