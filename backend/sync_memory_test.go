@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -192,6 +193,94 @@ func TestSyncJoinWaitsForAFreeSlot(t *testing.T) {
 	if !r2.untilSyncDone(t, wsTimeout) {
 		t.Fatal("the second join got no SYNC_DONE after the slot was freed")
 	}
+}
+
+// #255: an AWARENESS sent while the join waits at the gate is not lost.
+// Its latest state reaches the room once the join is admitted, so the
+// others see the newcomer at once and introduce themselves to it, instead
+// of after the awareness renewal (about 15 s).
+func TestSyncAwarenessWhileWaitingAtGate(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	h := env.srv.hub
+	l := defaultSyncLimits
+	l.MaxJoins = 1
+	h.setLimits(l)
+	s := env.sharedDoc()
+	owner, _, _ := env.join(s.owner, s.id)
+
+	// Another join holds the only slot at its SYNC_DONE.
+	held, hold := make(chan struct{}), make(chan struct{})
+	var holdOnce, releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release) // runs before the server shuts down
+	h.onWrite = func(f []byte) {
+		if f[0] == msgSyncDone {
+			holdOnce.Do(func() { close(held); <-hold })
+		}
+	}
+	other := s.owner.createDoc("Other")["id"].(string)
+	blocker, res, err := env.dial(s.owner, other)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	select {
+	case <-held:
+	case <-time.After(wsTimeout):
+		t.Fatal("the blocking join never reached SYNC_DONE")
+	}
+
+	editor, res, err := env.dial(s.editor, s.id)
+	if err != nil {
+		t.Fatalf("dial: %v (response %v)", err, res)
+	}
+	waitGauges(t, h, syncStatsGauges{open: 3, joining: 1, joined: 2}, "the editor's join at the gate")
+	// The client introduces itself on open, then sends its latest state.
+	first, latest := []byte{msgAwareness, 1, 1}, []byte{msgAwareness, 2, 2, 2}
+	editor.send(first)
+	editor.send(latest)
+	// Both frames are read, and the room has handled them, before the join
+	// is admitted.
+	deadline := time.Now().Add(wsTimeout)
+	for h.stats.framesIn.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the server read %d frames, want 2", h.stats.framesIn.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the read loop posts the frame it just read
+	rm := h.acquire(s.id, false)
+	done := make(chan struct{})
+	rm.post(func() { close(done) })
+	<-done
+	h.release(rm)
+	waitGauges(t, h, syncStatsGauges{open: 3, joining: 1, joined: 2}, "the editor still at the gate")
+
+	release()
+	if !readFrames(blocker).untilSyncDone(t, wsTimeout) {
+		t.Fatal("the blocking join got no SYNC_DONE")
+	}
+	if _, last := editor.readSync(); last != 0 {
+		t.Fatalf("the editor's SYNC_DONE at seq %d, want 0", last)
+	}
+	ownerFrames := readFrames(owner)
+	select {
+	case f := <-ownerFrames.frames:
+		if !bytes.Equal(f, latest) {
+			t.Fatalf("the owner got %x, want the editor's latest awareness %x", f, latest)
+		}
+	case err := <-ownerFrames.err:
+		t.Fatalf("the owner's socket ended: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the awareness the editor sent while its join waited at the gate never reached the owner")
+	}
+	// The owner introduces itself to the newcomer, as clients do.
+	reply := []byte{msgAwareness, 3}
+	owner.send(reply)
+	if f := editor.read(); !bytes.Equal(f, reply) {
+		t.Fatalf("the editor got %x, want the owner's awareness %x", f, reply)
+	}
+	waitGauges(t, h, syncStatsGauges{open: 3, joined: 3}, "everyone joined")
 }
 
 // A client that stops reading is dropped once its live queue passes the cap
