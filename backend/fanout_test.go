@@ -29,6 +29,18 @@ type fanoutOpts struct {
 	idlePing  time.Duration             // see pgFanout.idlePing
 }
 
+// testListenURL is the direct URL for LISTEN: TEST_DATABASE_LISTEN_URL when
+// the suite runs through PgBouncer in transaction mode
+// (scripts/pgbouncer-test.sh), where LISTEN on TEST_DATABASE_URL would hear
+// nothing, else TEST_DATABASE_URL. The publisher uses the pooled URL, as in
+// production.
+func testListenURL() string {
+	if u := os.Getenv("TEST_DATABASE_LISTEN_URL"); u != "" {
+		return u
+	}
+	return os.Getenv("TEST_DATABASE_URL")
+}
+
 // fanoutPod starts a Server with fan-out on channel.
 func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout) {
 	t.Helper()
@@ -48,7 +60,7 @@ func fanoutPod(t *testing.T, channel string, o fanoutOpts) (*testEnv, *pgFanout)
 	if o.tune != nil {
 		o.tune(srv.hub)
 	}
-	f := newPGFanout(pool, os.Getenv("TEST_DATABASE_URL"), 5*time.Millisecond, srv.hub)
+	f := newPGFanout(pool, testListenURL(), 5*time.Millisecond, srv.hub)
 	f.channel = channel
 	f.onReceive = o.onReceive
 	if o.idlePing > 0 {
@@ -654,8 +666,8 @@ func BenchmarkFanoutPublishLatency(b *testing.B) {
 	got := make(chan int64, 1024)
 	sink := &chanSink{got}
 	channel := fmt.Sprintf("collab_sync_bench_%d", time.Now().UnixNano())
-	pub := newPGFanout(pool, url, defaultFanoutFlush, &recordingSink{})
-	sub := newPGFanout(pool, url, defaultFanoutFlush, sink)
+	pub := newPGFanout(pool, testListenURL(), defaultFanoutFlush, &recordingSink{})
+	sub := newPGFanout(pool, testListenURL(), defaultFanoutFlush, sink)
 	pub.channel, sub.channel = channel, channel
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
