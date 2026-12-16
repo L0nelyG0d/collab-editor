@@ -117,11 +117,14 @@ describe('trash paging (#179)', () => {
     return api
   }
 
-  /** Restores each shown document through the page. */
+  /**
+   * Restores each shown document through the page. The button is looked up in its own row: a role query over
+   * the whole page computes the role and name of every row's controls, 50 times over (#363, as #359).
+   */
   async function restoreAllShown(user: ReturnType<typeof renderApp>['user']) {
-    const shown = (await screen.findAllByRole('row')).slice(1).map((r) => within(r).getAllByRole('cell')[0].textContent!)
-    for (const title of shown) {
-      await user.click(screen.getByRole('button', { name: `Restore “${title}”` }))
+    for (const row of (await screen.findAllByRole('row')).slice(1)) {
+      const title = within(row).getAllByRole('cell')[0].textContent!
+      await user.click(within(row).getByRole('button', { name: `Restore “${title}”` }))
       await screen.findByText(`Restored “${title}”. It is back in your documents.`)
     }
   }
