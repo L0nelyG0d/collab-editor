@@ -390,7 +390,7 @@ for var in OTLP_TRACES_ENDPOINT OTLP_TRACES_AUTHORIZATION; do
 	grep -A5 -- "- name: $var\$" <<<"$dep" | grep -q 'optional: true' || fail "traefik's $var is not optional: Traefik would not start without the Secret"
 done
 helm template traefik "$traefik_chart" -n traefik -f deploy/k8s/traefik-values.yaml \
-	--set tracing.otlp.enabled=true --set tracing.sampleRate=0.05 >"$base/traefik-tracing.yaml"
+	--set tracing.otlp.enabled=true --set-json tracing.sampleRate=0.05 >"$base/traefik-tracing.yaml"
 dep="$(doc Deployment <"$base/traefik-tracing.yaml")"
 for want in '--tracing.otlp=true' '--tracing.otlp.http=true' \
 	'--tracing.otlp.http.endpoint=$(OTLP_TRACES_ENDPOINT)/v1/traces' \
