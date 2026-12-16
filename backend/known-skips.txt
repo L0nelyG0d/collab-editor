@@ -174,3 +174,4 @@ TestAIAction
 TestAIActionErrors
 TestAIActionRateLimit
 TestSyncJoinFinishesValueCompactedWhileStreaming
+TestSyncCompactionWaitsForPinBoundedly

@@ -108,3 +108,57 @@ func TestSyncJoinFinishesValueCompactedWhileStreaming(t *testing.T) {
 		})
 	}
 }
+
+// #247: a pin defers a compaction only boundedly. While deferred, the
+// request stays outstanding, so the next writer is asked compactAfter rows
+// later, not at every update; past joinPinRows x compactAfter rows after
+// the snapshot the compaction goes ahead anyway; an expired pin defers
+// nothing.
+func TestSyncCompactionWaitsForPinBoundedly(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.srv.hub.compactAfter = 2
+	c, _ := env.registered()
+	id := c.createDoc("Pinned")["id"].(string)
+	ctx := context.Background()
+	// A join that streams the (empty) snapshot at seq 0 and never ends.
+	if _, err := env.srv.DB.Exec(ctx, `INSERT INTO join_pins (doc_id, seq, until) VALUES ($1::uuid, 0, now() + interval '1 hour')`, id); err != nil {
+		t.Fatal(err)
+	}
+	w, _, _ := env.join(c, id)
+	compactAt := func(seq uint64) storedDoc {
+		t.Helper()
+		w.expectCompactRequest(seq)
+		w.send(compactFrame(seq, fmt.Sprint("S", seq)))
+		w.write(uint32(seq+1), fmt.Sprint("u", seq+1))
+		return loadStored(t, id)
+	}
+	next := uint64(1)
+	writeUpTo := func(last uint64) {
+		t.Helper()
+		for ; next <= last; next++ {
+			w.write(uint32(next), fmt.Sprint("u", next))
+		}
+		next = last + 2 // compactAt writes last+1
+	}
+	limit := uint64(joinPinRows) * 2
+	for ask := uint64(3); ask <= limit; ask += 3 {
+		writeUpTo(ask)
+		if d := compactAt(ask); d.snapshotSeq != 0 {
+			t.Fatalf("compacted to %d while pinned, with %d rows after the snapshot (limit %d)", d.snapshotSeq, ask, limit)
+		}
+	}
+	// 12 rows: past the limit of 10, the compaction goes ahead.
+	writeUpTo(12)
+	if d := compactAt(12); d.snapshotSeq != 12 {
+		t.Fatalf("not compacted at 12 rows past a pin (limit %d): snapshot at %d", limit, d.snapshotSeq)
+	}
+	// An expired pin defers nothing.
+	if _, err := env.srv.DB.Exec(ctx, `UPDATE join_pins SET seq = 12, until = now() - interval '1 second' WHERE doc_id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	writeUpTo(15)
+	if d := compactAt(15); d.snapshotSeq != 15 {
+		t.Fatalf("an expired pin deferred the compaction: snapshot at %d, want 15", d.snapshotSeq)
+	}
+}

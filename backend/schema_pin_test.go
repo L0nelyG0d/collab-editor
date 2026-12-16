@@ -19,6 +19,7 @@ import (
 var schemaPins = map[int]string{
 	1: "bc94aa23761f6f57613976903df09904fe3073d06b804a62bb1ae8f7d120e108",
 	2: "d12213d7db85bba66b4d671eadd643d99281d27d5ea6abdeb3f723214de68f38",
+	3: "a9dd27eb8e8a832c1affa81d86aaaadd439fa8030e7a62cfd33b02def2563a57",
 }
 
 // checkSchemaPinned reports why sql does not match pins, or nil.

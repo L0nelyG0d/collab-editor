@@ -25,10 +25,10 @@ import (
 // 10.5 s, or a log frame of up to a whole piece, about 12 s; about 20 s at
 // most.
 // While no join waits it keeps its slot, so a slow client on an idle pod
-// still opens its document (#238), unless the value it streams is
-// compacted while half written: then the join is aborted and the retry
-// starts over (#247). Only a single write that is too slow drops the
-// client (writeTimeout).
+// still opens its document (#238). A value larger than one piece is pinned
+// while it streams (join_pins), so a compaction that would remove it waits
+// for the join, up to joinPinRows times the compaction threshold (#247).
+// Only a single write that is too slow drops the client (writeTimeout).
 
 const (
 	// joinGrace is how long a join keeps its slot while other joins wait
@@ -127,6 +127,115 @@ const (
 	rowPieceSQL = `SELECT substring(data FROM $3 FOR $4) FROM doc_updates WHERE doc_id = $1::uuid AND seq = $2`
 )
 
+// A value larger than one piece is pinned while it streams (#247): a
+// join_pins row for its seq, which a compaction that would remove the value
+// waits for (compactionDeferred).
+const (
+	// joinPinLease is how long a pin holds without being renewed. A join
+	// renews it before a piece once a quarter of it has passed, so it
+	// lapses only when one piece and the wait at the gate before it take
+	// longer, or the pod is gone.
+	joinPinLease = 2 * time.Minute
+	// joinPinRows bounds how long pins defer a compaction, in rows: once
+	// more than joinPinRows x compactAfter rows (1000) follow the snapshot,
+	// the compaction goes ahead and a join still streaming the old value
+	// is dropped, as before #247. So a slow or stalled reader cannot keep
+	// the log growing toward its owner's storage limit.
+	joinPinRows = 5
+)
+
+// pinSQL pins the value at seq $2 of document $1 for $3 seconds and
+// returns the pin's id, or no row when the value is gone: the snapshot at
+// $2 ($4 true) or log row $2, which exists while the snapshot is older. The
+// document row is locked FOR SHARE, so a compaction in progress commits
+// first (the value is then gone), or sees the pin (it locks the row before
+// it reads the pins). It also deletes the document's expired pins.
+const pinSQL = `WITH expired AS (DELETE FROM join_pins WHERE doc_id = $1::uuid AND until < now())
+	INSERT INTO join_pins (doc_id, seq, until)
+	SELECT d.id, $2, now() + make_interval(secs => $3) FROM documents d
+	WHERE d.id = $1::uuid AND CASE WHEN $4 THEN d.snapshot_seq = $2 AND d.snapshot IS NOT NULL ELSE d.snapshot_seq < $2 END
+	FOR SHARE OF d
+	RETURNING id`
+
+// compactPinnedSQL: a compaction of document $1 at seq $2 waits, because
+// an unexpired pin holds a value it would remove (the snapshot, or a row
+// up to $2), and no more than $3 rows follow the snapshot.
+const compactPinnedSQL = `SELECT $2 - d.snapshot_seq <= $3 AND EXISTS (
+		SELECT 1 FROM join_pins p WHERE p.doc_id = d.id AND p.seq <= $2 AND p.until > now())
+	FROM documents d WHERE d.id = $1::uuid`
+
+// compactionDeferred reports whether the compaction of docID at seq, in
+// tx, must wait for a join that streams a value it would remove (#247). It
+// first locks the document's row, in a statement of its own, so the pins
+// it reads next include every pin taken before (pinSQL locks the row too).
+// Lock order: after the owner's account (lockDocumentOwner).
+func compactionDeferred(ctx context.Context, tx pgx.Tx, docID string, seq, compactAfter int64) (bool, error) {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM documents WHERE id = $1::uuid FOR NO KEY UPDATE`, docID); err != nil {
+		return false, err
+	}
+	var deferred bool
+	err := tx.QueryRow(ctx, compactPinnedSQL, docID, seq, compactAfter*joinPinRows).Scan(&deferred)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // deleted: the compaction finds nothing to replace
+	}
+	return deferred, err
+}
+
+// largeValue is how a value larger than one read is pinned and read.
+type largeValue struct {
+	snapshot bool   // the snapshot; else a log row
+	pieceSQL string // snapshotPieceSQL or rowPieceSQL
+}
+
+var (
+	snapshotValue = largeValue{true, snapshotPieceSQL}
+	rowValue      = largeValue{false, rowPieceSQL}
+)
+
+// joinPin is a join's pin on the value it streams.
+type joinPin struct {
+	js      *joinStream
+	id      int64
+	renewed time.Time
+}
+
+// pinValue pins the value v at seq for js; errMoved when it is gone.
+func (js *joinStream) pinValue(v largeValue, seq int64) (*joinPin, error) {
+	ctx, cancel := context.WithTimeout(js.hub.ctx, syncDBTimeout)
+	defer cancel()
+	p := &joinPin{js: js, renewed: time.Now()}
+	err := js.hub.db.QueryRow(ctx, pinSQL, js.docID, seq, joinPinLease.Seconds(), v.snapshot).Scan(&p.id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errMoved
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// renew extends the pin once a quarter of its lease has passed. A nil pin
+// (a value of one piece) has nothing to renew.
+func (p *joinPin) renew() error {
+	if p == nil || time.Since(p.renewed) < joinPinLease/4 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(p.js.hub.ctx, syncDBTimeout)
+	defer cancel()
+	p.renewed = time.Now()
+	_, err := p.js.hub.db.Exec(ctx, `UPDATE join_pins SET until = now() + make_interval(secs => $2) WHERE id = $1`,
+		p.id, joinPinLease.Seconds())
+	return err
+}
+
+// release deletes the pin, also while the hub shuts down; if that fails,
+// the pin expires.
+func (p *joinPin) release() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(p.js.hub.ctx), syncDBTimeout)
+	defer cancel()
+	p.js.hub.db.Exec(ctx, `DELETE FROM join_pins WHERE id = $1`, p.id) //nolint:errcheck // it expires
+}
+
 // startJoin hands the opening state to the writer. Room goroutine only,
 // before c joins the broadcast set, so every live frame queued after it is
 // written after the state.
@@ -167,7 +276,7 @@ func (c *syncConn) streamJoin(js *joinStream) error {
 		var err error
 		switch {
 		case snap >= 0:
-			err = c.sendLarge(js, snapshotPieceSQL, cursor, snap)
+			err = c.sendLarge(js, snapshotValue, cursor, snap)
 			snap = -1
 		case cursor < js.lastSeq:
 			cursor, err = c.sendRows(js, cursor)
@@ -264,7 +373,7 @@ func (c *syncConn) sendRows(js *joinStream, cursor int64) (int64, error) {
 		case large < 0:
 			return cursor, errMoved
 		}
-		return cursor + 1, c.sendLarge(js, rowPieceSQL, cursor+1, large)
+		return cursor + 1, c.sendLarge(js, rowValue, cursor+1, large)
 	}
 	defer js.unreserve()
 	for i, f := range frames {
@@ -326,13 +435,23 @@ func (js *joinStream) readPiece(query string, seq, off, count int64) (piece []by
 	return piece, err == nil, err
 }
 
-// sendLarge sends the value that query selects (the snapshot or one log
-// row at seq, length bytes) as one STATE message, written in pieces of at
-// most joinPiece bytes as they are read. errMoved when it is gone before
-// the first piece; once part of the message is written, the join can only
-// be aborted. The join may yield its slot between fragments (#246): it
-// then gives back its share and reads the rest of the piece again.
-func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) error {
+// sendLarge sends the value v (the snapshot or one log row at seq, length
+// bytes) as one STATE message, written in pieces of at most joinPiece bytes
+// as they are read. A value of more than one piece is pinned first, so a
+// compaction waits for it (#247). errMoved when it is gone before the
+// first piece; once part of the message is written, the join can only be
+// aborted (when the pin lapsed, or joinPinRows was passed). The join may
+// yield its slot between fragments (#246): it then gives back its share
+// and reads the rest of the piece again.
+func (c *syncConn) sendLarge(js *joinStream, v largeValue, seq, length int64) error {
+	var pin *joinPin
+	if length > joinPiece {
+		var err error
+		if pin, err = js.pinValue(v, seq); err != nil {
+			return err
+		}
+		defer pin.release()
+	}
 	mw := newMessageWriter(c, js)
 	defer mw.cancel()
 	abort := func(err error) error {
@@ -344,10 +463,10 @@ func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) er
 	// Every turn writes at least one byte of the value, or the header of
 	// an empty one, so the loop ends.
 	for off, first := int64(0), true; first || off < length; first = false {
-		if err := c.nextPiece(js, off); err != nil {
+		if err := c.nextPiece(js, pin, off); err != nil {
 			return abort(err)
 		}
-		piece, ok, err := js.readPiece(query, seq, off, min(joinPiece, length-off))
+		piece, ok, err := js.readPiece(v.pieceSQL, seq, off, min(joinPiece, length-off))
 		if err == nil && !ok {
 			err = errMoved
 		}
@@ -370,9 +489,9 @@ func (c *syncConn) sendLarge(js *joinStream, query string, seq, length int64) er
 
 // nextPiece prepares the piece at off of a large value: the connection is
 // not closing, the join yields its slot if it must (not before the first
-// piece, whose header opens the message), and it takes a share of the
-// budget.
-func (c *syncConn) nextPiece(js *joinStream, off int64) error {
+// piece, whose header opens the message), renews its pin, if any, and
+// takes a share of the budget.
+func (c *syncConn) nextPiece(js *joinStream, pin *joinPin, off int64) error {
 	if c.stopping() {
 		return errJoinStopped
 	}
@@ -380,6 +499,9 @@ func (c *syncConn) nextPiece(js *joinStream, off int64) error {
 		if err := c.yieldSlot(js); err != nil {
 			return err
 		}
+	}
+	if err := pin.renew(); err != nil {
+		return err
 	}
 	return js.reserve()
 }
