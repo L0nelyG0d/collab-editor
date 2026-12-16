@@ -57,11 +57,17 @@ goMemLimit: 200MiB
 # resyncs. Shutdown closes the sockets over closeWindow (at most 20s, below
 # terminationGracePeriodSeconds of 30 s). The defaults fit the 256Mi limit;
 # README "Sync memory" has the sizing.
+# fanout (SYNC_FANOUT, #184): "off" keeps each pod's rooms to its own writes
+# (one replica); "postgres" sends committed updates and cursors to the other
+# pods over LISTEN/NOTIFY, with one LISTEN connection per pod on
+# DATABASE_LISTEN_URL of the runtime Secret (direct, never PgBouncer). Turn
+# it on together with replicaCount > 1 (#189).
 sync:
   maxJoins: 32
   maxJoinMB: 64
   maxQueuedMB: 8
   closeWindow: 5s
+  fanout: "off"
 
 # Storage limits (temporary values, #33). RDS starts at 20 GB.
 limits:

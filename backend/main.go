@@ -24,6 +24,15 @@
 //	              state in flight, live frames queued per client, and the
 //	              window over which shutdown closes the sockets (defaults 32,
 //	              64, 8, 5s in synclimits.go)
+//	SYNC_FANOUT   "off" (default): sync rooms see only this pod's writes, as
+//	              with one replica; "postgres": pods tell each other about
+//	              committed updates and awareness over LISTEN/NOTIFY
+//	              (fanout.go, #184)
+//	SYNC_FANOUT_FLUSH  how often a pod sends what its rooms committed
+//	              (default 15ms, 1ms to 1s)
+//	DATABASE_LISTEN_URL  direct (session) connection string for the LISTEN
+//	              connection of SYNC_FANOUT=postgres, never PgBouncer in
+//	              transaction mode (default DATABASE_URL)
 //	STATIC_DIR    directory of the built frontend to serve (optional; the
 //	              container image sets it)
 //	TRUSTED_PROXIES  comma-separated CIDRs of the reverse proxies in front
@@ -81,6 +90,8 @@ type config struct {
 	// them off.
 	GeminiKey   string
 	GeminiModel string
+	// Fanout: cross-pod sync, see fanout.go.
+	Fanout fanoutSettings
 }
 
 func configFromEnv(getenv func(string) string) (config, error) {
@@ -112,6 +123,9 @@ func configFromEnv(getenv func(string) string) (config, error) {
 		return c, err
 	}
 	if c.RateLimits, err = rateLimitsFromEnv(getenv); err != nil {
+		return c, err
+	}
+	if c.Fanout, err = fanoutSettingsFromEnv(getenv, c.DatabaseURL); err != nil {
 		return c, err
 	}
 	return c, nil
@@ -252,6 +266,12 @@ func run() error {
 	srv.StaticDir = cfg.StaticDir
 	srv.TrustedProxies = cfg.TrustedProxies
 	srv.hub.setLimits(syncLim)
+	if cfg.Fanout.Enabled {
+		f := newPGFanout(pool, cfg.Fanout.ListenURL, cfg.Fanout.Flush, srv.hub)
+		srv.hub.fan = f
+		go f.run(srv.hub.ctx) // until the hub has shut down
+		slog.Info("sync fanout", slog.String("mode", "postgres"), slog.Duration("flush", cfg.Fanout.Flush))
+	}
 	srv.RateLimits = cfg.RateLimits
 	if cfg.GeminiKey != "" {
 		srv.AI = newGeminiClient(cfg.GeminiKey, cfg.GeminiModel, time.Now)

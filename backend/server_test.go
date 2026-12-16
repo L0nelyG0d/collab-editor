@@ -120,6 +120,10 @@ func TestConfigFromEnv(t *testing.T) {
 			if want.RateLimits == (rateLimits{}) {
 				want.RateLimits = defaultRateLimits // unset variables keep the defaults
 			}
+			if want.Fanout == (fanoutSettings{}) {
+				// Fan-out off, listening on DATABASE_URL (#184).
+				want.Fanout = fanoutSettings{Flush: defaultFanoutFlush, ListenURL: want.DatabaseURL}
+			}
 			if !tt.wantErr && !reflect.DeepEqual(got, want) {
 				t.Fatalf("config = %+v, want %+v", got, want)
 			}

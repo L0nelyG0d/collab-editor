@@ -83,6 +83,11 @@ type hub struct {
 	maxQueued   int // bytes of live frames queued per connection
 	closeWindow time.Duration
 
+	// fan, when set, carries committed updates and awareness to the other
+	// pods and theirs to this one (fanout.go, #184); nil: one pod. Set
+	// before the first connection.
+	fan fanout
+
 	mu    sync.Mutex
 	rooms map[string]*room
 	stats *syncCounters
@@ -102,9 +107,13 @@ type hub struct {
 //     it is not counted here.
 //   - framesIn, framesOut: messages read and written since the last record;
 //     framesOut counts every message of the opening state and SYNC_DONE too.
+//   - remoteRows, catchUps: with fan-out (#184), rows another pod committed
+//     that the rooms broadcast, and catch-ups from the database, since the
+//     last record.
 type syncCounters struct {
 	open, joined, joining, queued atomic.Int64
 	framesIn, framesOut           atomic.Uint64
+	remoteRows, catchUps          atomic.Uint64
 }
 
 // joinPhase is where a connection stands in syncCounters.joining and
@@ -149,8 +158,9 @@ type room struct {
 	gone  bool // the document was deleted
 	// seq is the last row every joined connection has been sent. A higher
 	// committed seq than expected means another server process wrote to the
-	// document (two pods overlap during a rolling deploy); see resync.
-	// Meaningless while conns is empty.
+	// document (another pod, or two pods overlapping during a rolling
+	// deploy): with fan-out the room catches up from the database
+	// (fanout.go), without it it resyncs. Meaningless while conns is empty.
 	seq int64
 	// asked is the connection with an unanswered COMPACT_REQUEST for
 	// askedSeq, or nil.
@@ -371,7 +381,13 @@ func (rm *room) join(c *syncConn) {
 		js.snapshotLen = *snapshotLen
 	}
 	if len(rm.conns) > 0 && js.lastSeq != rm.seq {
-		rm.resync() // the others miss rows that c is about to be sent
+		// The others miss rows that c is about to be sent: with fan-out
+		// they are sent them first.
+		if rm.hub.fan == nil || js.lastSeq < rm.seq {
+			rm.resync()
+		} else {
+			rm.catchUpOrResync(js.lastSeq + 1)
+		}
 	}
 	rm.seq = js.lastSeq
 	c.startJoin(js)
@@ -410,11 +426,22 @@ func (rm *room) update(c *syncConn, msgID uint32, data []byte) {
 		rm.drop(c)
 		return
 	}
+	if rm.hub.fan != nil {
+		// Committed: the other pods hear of it even if this room resyncs.
+		rm.hub.fan.publishUpdate(rm.id, seq, data)
+	}
 	if seq != rm.seq+1 {
-		// Stored, but not acked: the sender finds its update in the state it
-		// gets after reconnecting.
-		rm.resync()
-		return
+		// Another server committed rows this room has not broadcast. With
+		// fan-out they are sent first. Otherwise, or when that fails, the
+		// update is stored but not acked: the sender finds it in the state
+		// it gets after reconnecting.
+		if rm.hub.fan == nil {
+			rm.resync()
+			return
+		}
+		if !rm.catchUpOrResync(seq) {
+			return
+		}
 	}
 	rm.seq = seq
 	c.send(ackFrame(msgID, uint64(seq)))
@@ -994,6 +1021,9 @@ func (c *syncConn) handleFrame(rm *room, data []byte) (websocket.StatusCode, str
 		rm.post(func() {
 			if _, ok := rm.conns[c]; ok {
 				rm.broadcast(c, data)
+				if rm.hub.fan != nil {
+					rm.hub.fan.publishAwareness(rm.id, c, data)
+				}
 			}
 		})
 	case msgCompact:

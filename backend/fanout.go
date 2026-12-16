@@ -1,0 +1,616 @@
+package main
+
+import (
+	"context"
+	crand "crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Cross-pod fan-out (#184, _docs/decisions/0001-capacity-100k.md). Rooms
+// stay per pod; every pod tells the others what its rooms committed, and a
+// room that hears of a row it has not broadcast reads it from doc_updates by
+// seq. PostgreSQL is the only source of truth: a notification is a hint that
+// may be lost, so a lost or late one only delays an update until the next
+// hint, a catch-up after a listener reconnect, or an overflow.
+//
+// Publisher, one per pod: rooms hand it what they committed; every flush
+// interval it sends what is pending as pg_notify calls in one transaction
+// of its own with synchronous_commit off, never inside a write transaction
+// (a committing NOTIFY takes a database-wide lock, so notifying commits run
+// one at a time). Listener, one per pod: a dedicated session connection on
+// DATABASE_LISTEN_URL (LISTEN does not work through PgBouncer in
+// transaction mode) that hands each notification to a bounded inbox; a
+// dispatcher posts the items to the local rooms. After every (re)connect
+// and after an inbox overflow every room catches up from the database.
+
+const (
+	fanoutChannel = "collab_sync"
+	// fanoutPayloadMax is the most bytes of one notification: PostgreSQL
+	// refuses payloads of 8000 bytes or more.
+	fanoutPayloadMax = 7900
+	// fanoutInlineMax: an update or awareness frame up to this size travels
+	// in the notification (base64, a third larger); a larger update is sent
+	// as a reference {doc, seq} and read from doc_updates. A larger
+	// awareness frame is not sent to other pods.
+	fanoutInlineMax = 2048
+	// fanoutPendingMax bounds the inline bytes waiting for a flush; past it
+	// further updates are sent as references (one per document).
+	fanoutPendingMax = 1 << 20
+	// fanoutInboxLen bounds the notifications received and not yet
+	// dispatched; past it they are dropped and every room catches up.
+	fanoutInboxLen = 1024
+	// fanoutIdlePing: a listener that heard nothing this long checks its
+	// connection, so a silently dead connection is replaced.
+	fanoutIdlePing = 30 * time.Second
+	// fanoutRetryMin, fanoutRetryMax: the listener's reconnect backoff and
+	// the publisher's pause after a failed flush.
+	fanoutRetryMin = 100 * time.Millisecond
+	fanoutRetryMax = 5 * time.Second
+	// fanoutCatchUpMax: a room further behind than this many rows resyncs
+	// (its clients rejoin) instead of catching up row by row.
+	fanoutCatchUpMax = 4096
+
+	defaultFanoutFlush = 15 * time.Millisecond
+)
+
+// fanoutKind is the first byte of a payload line.
+type fanoutKind byte
+
+const (
+	fanUpdate    fanoutKind = 'u' // doc, seq, update
+	fanRef       fanoutKind = 'r' // doc, seq: read rows up to seq from doc_updates
+	fanAwareness fanoutKind = 'a' // doc, awareness frame
+)
+
+// fanoutItem is one line of a notification.
+type fanoutItem struct {
+	kind fanoutKind
+	doc  string
+	seq  int64
+	data []byte // update or whole awareness frame
+}
+
+// fanout carries hints between the pods. Both methods never block and are
+// called on a room goroutine.
+type fanout interface {
+	// publishUpdate announces that seq of docID, update, is committed.
+	publishUpdate(docID string, seq int64, update []byte)
+	// publishAwareness announces an awareness frame of client from; per
+	// client only the last frame before a flush is sent.
+	publishAwareness(docID string, from *syncConn, frame []byte)
+}
+
+// fanoutSink receives the items of other pods (the hub implements it).
+type fanoutSink interface {
+	// deliver hands items to the local rooms, in order.
+	deliver(items []fanoutItem)
+	// catchUpAll makes every local room read what it may have missed:
+	// after a (re)connect of the listener or an inbox overflow.
+	catchUpAll()
+}
+
+// fanoutCounters are logged by sync_stats (#191) while fan-out is on.
+type fanoutCounters struct {
+	published, notifies, flushErrors atomic.Uint64
+	received, dropped, reconnects    atomic.Uint64
+	flushMaxMicros                   atomic.Int64
+}
+
+// fanoutSettings: SYNC_FANOUT, SYNC_FANOUT_FLUSH and DATABASE_LISTEN_URL.
+type fanoutSettings struct {
+	Enabled   bool
+	Flush     time.Duration
+	ListenURL string
+}
+
+// fanoutSettingsFromEnv reads SYNC_FANOUT ("off", the default: one pod as
+// before #184; "postgres": LISTEN/NOTIFY), SYNC_FANOUT_FLUSH (1ms to 1s,
+// default 15ms) and DATABASE_LISTEN_URL (default databaseURL).
+func fanoutSettingsFromEnv(getenv func(string) string, databaseURL string) (fanoutSettings, error) {
+	s := fanoutSettings{Flush: defaultFanoutFlush, ListenURL: getenv("DATABASE_LISTEN_URL")}
+	switch v := getenv("SYNC_FANOUT"); v {
+	case "", "off":
+	case "postgres":
+		s.Enabled = true
+	default:
+		return s, fmt.Errorf("SYNC_FANOUT must be off or postgres, got %q", v)
+	}
+	if v := getenv("SYNC_FANOUT_FLUSH"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < time.Millisecond || d > time.Second {
+			return s, errors.New("SYNC_FANOUT_FLUSH must be a duration from 1ms to 1s, such as 15ms")
+		}
+		s.Flush = d
+	}
+	if s.ListenURL == "" {
+		s.ListenURL = databaseURL
+	}
+	return s, nil
+}
+
+// awarenessKey: one client's awareness in one document.
+type awarenessKey struct {
+	doc  string
+	from *syncConn
+}
+
+// pgFanout is the PostgreSQL LISTEN/NOTIFY fanout.
+type pgFanout struct {
+	pool      *pgxpool.Pool
+	listenURL string
+	channel   string
+	origin    string // this pod's id; its own notifications are ignored
+	flush     time.Duration
+	sink      fanoutSink
+	stats     fanoutCounters
+	log       *slog.Logger
+
+	mu        sync.Mutex
+	lines     []string         // inline updates, in commit order
+	lineBytes int              // bytes of lines
+	refs      map[string]int64 // document -> highest seq sent as a reference
+	awareness map[awarenessKey]string
+
+	// idlePing: see fanoutIdlePing (tests shorten it).
+	idlePing time.Duration
+
+	inbox chan []fanoutItem
+	stale atomic.Bool   // every room must catch up
+	poke  chan struct{} // wakes the dispatcher for stale; capacity 1
+
+	// Tests: onReceive sees every payload of another pod and drops it when
+	// it returns false; listenPID is the listener's backend.
+	onReceive func(payload string) bool
+	listenPID atomic.Uint32
+}
+
+func newPGFanout(pool *pgxpool.Pool, listenURL string, flush time.Duration, sink fanoutSink) *pgFanout {
+	b := make([]byte, 8)
+	if _, err := crand.Read(b); err != nil {
+		panic(err) // crypto/rand does not fail on supported platforms
+	}
+	return &pgFanout{pool: pool, listenURL: listenURL, channel: fanoutChannel, origin: hex.EncodeToString(b),
+		flush: flush, sink: sink, log: slog.Default(), idlePing: fanoutIdlePing, refs: map[string]int64{}, awareness: map[awarenessKey]string{},
+		inbox: make(chan []fanoutItem, fanoutInboxLen), poke: make(chan struct{}, 1)}
+}
+
+// run publishes, listens and dispatches until ctx ends.
+func (f *pgFanout) run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); f.publishLoop(ctx) }()
+	go func() { defer wg.Done(); f.listenLoop(ctx) }()
+	go func() { defer wg.Done(); f.dispatchLoop(ctx) }()
+	wg.Wait()
+}
+
+func (f *pgFanout) publishUpdate(docID string, seq int64, update []byte) {
+	f.stats.published.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(update) > fanoutInlineMax || f.lineBytes > fanoutPendingMax {
+		if seq > f.refs[docID] {
+			f.refs[docID] = seq
+		}
+		return
+	}
+	line := fmt.Sprintf("%c %s %d %s\n", fanUpdate, docID, seq, base64.StdEncoding.EncodeToString(update))
+	f.lines = append(f.lines, line)
+	f.lineBytes += len(line)
+}
+
+func (f *pgFanout) publishAwareness(docID string, from *syncConn, frame []byte) {
+	if len(frame) > fanoutInlineMax {
+		return
+	}
+	line := fmt.Sprintf("%c %s %s\n", fanAwareness, docID, base64.StdEncoding.EncodeToString(frame))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.awareness[awarenessKey{docID, from}] = line
+}
+
+// take empties the pending items into payloads of at most fanoutPayloadMax
+// bytes, and returns the highest seq per document in them, for requeue.
+func (f *pgFanout) take() (payloads []string, seqs map[string]int64) {
+	f.mu.Lock()
+	lines, refs, aware := f.lines, f.refs, f.awareness
+	if len(lines) == 0 && len(refs) == 0 && len(aware) == 0 {
+		f.mu.Unlock()
+		return nil, nil
+	}
+	f.lines, f.lineBytes, f.refs, f.awareness = nil, 0, map[string]int64{}, map[awarenessKey]string{}
+	f.mu.Unlock()
+
+	seqs = map[string]int64{}
+	header := "1 " + f.origin + "\n"
+	var b strings.Builder
+	add := func(line string) {
+		if b.Len() > 0 && b.Len()+len(line) > fanoutPayloadMax {
+			payloads = append(payloads, b.String())
+			b.Reset()
+		}
+		if b.Len() == 0 {
+			b.WriteString(header)
+		}
+		b.WriteString(line)
+	}
+	for _, line := range lines {
+		doc, rest, _ := strings.Cut(line[2:], " ")
+		seqText, _, _ := strings.Cut(rest, " ")
+		if seq, err := strconv.ParseInt(seqText, 10, 64); err == nil && seq > seqs[doc] {
+			seqs[doc] = seq
+		}
+		add(line)
+	}
+	for doc, seq := range refs {
+		if seq > seqs[doc] {
+			seqs[doc] = seq
+		}
+		add(fmt.Sprintf("%c %s %d\n", fanRef, doc, seq))
+	}
+	for _, line := range aware {
+		add(line)
+	}
+	if b.Len() > 0 {
+		payloads = append(payloads, b.String())
+	}
+	return payloads, seqs
+}
+
+// requeue keeps what a failed flush did not send, as references.
+func (f *pgFanout) requeue(seqs map[string]int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for doc, seq := range seqs {
+		if seq > f.refs[doc] {
+			f.refs[doc] = seq
+		}
+	}
+}
+
+// fanoutNotifySQL sends one payload; fanoutSyncOffSQL makes the commit not
+// wait for the WAL flush, as the notification is no data of record.
+const (
+	fanoutSyncOffSQL = "SET LOCAL synchronous_commit = off"
+	fanoutNotifySQL  = "SELECT pg_notify($1, $2)"
+)
+
+// notify sends payloads in one transaction of its own, in one round trip.
+// The connection is released in a transaction only after an error, and the
+// pool then closes it.
+func (f *pgFanout) notify(ctx context.Context, payloads []string) error {
+	b := &pgx.Batch{}
+	b.Queue("BEGIN")
+	b.Queue(fanoutSyncOffSQL)
+	for _, p := range payloads {
+		b.Queue(fanoutNotifySQL, f.channel, p)
+	}
+	b.Queue("COMMIT")
+	return f.pool.SendBatch(ctx, b).Close()
+}
+
+func (f *pgFanout) publishLoop(ctx context.Context) {
+	t := time.NewTicker(f.flush)
+	defer t.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		payloads, seqs := f.take()
+		if len(payloads) == 0 {
+			continue
+		}
+		start := time.Now()
+		nctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
+		err := f.notify(nctx, payloads)
+		cancel()
+		if err != nil {
+			f.requeue(seqs)
+			f.stats.flushErrors.Add(1)
+			if !failing && ctx.Err() == nil {
+				f.log.Warn("sync fanout: notify failed, retrying", slog.String("error", migrateErrorSummary(err)))
+			}
+			failing = true
+			sleepCtx(ctx, time.Second)
+			continue
+		}
+		failing = false
+		f.stats.notifies.Add(uint64(len(payloads)))
+		took := time.Since(start).Microseconds()
+		for {
+			old := f.stats.flushMaxMicros.Load()
+			if took <= old || f.stats.flushMaxMicros.CompareAndSwap(old, took) {
+				break
+			}
+		}
+	}
+}
+
+func (f *pgFanout) listenLoop(ctx context.Context) {
+	backoff := fanoutRetryMin
+	for ctx.Err() == nil {
+		heard, err := f.listenOnce(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		f.listenPID.Store(0)
+		f.stats.reconnects.Add(1)
+		f.log.Warn("sync fanout: listener connection lost, reconnecting", slog.String("error", migrateErrorSummary(err)))
+		if heard {
+			backoff = fanoutRetryMin
+		}
+		sleepCtx(ctx, backoff/2+rand.N(backoff/2+1)) //nolint:gosec // jitter, not a secret
+		backoff = min(2*backoff, fanoutRetryMax)
+	}
+}
+
+// listenOnce connects, listens and receives until the connection fails;
+// heard tells whether LISTEN succeeded.
+func (f *pgFanout) listenOnce(ctx context.Context) (heard bool, err error) {
+	cfg, err := pgx.ParseConfig(f.listenURL)
+	if err != nil {
+		return false, err
+	}
+	cfg.RuntimeParams["application_name"] = "collab-sync-listen"
+	cctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
+	conn, err := pgx.ConnectConfig(cctx, cfg)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close(context.Background()) //nolint:errcheck // the connection is dropped anyway
+	lctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
+	_, err = conn.Exec(lctx, "LISTEN "+pgx.Identifier{f.channel}.Sanitize()) // nosemgrep: go-session-state-through-pool
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	f.listenPID.Store(conn.PgConn().PID())
+	f.markStale() // anything sent while not listening was missed
+	for {
+		wctx, cancel := context.WithTimeout(ctx, f.idlePing)
+		n, err := conn.WaitForNotification(wctx)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return true, nil
+		case err != nil && pgconn.Timeout(err) && !conn.IsClosed():
+			pctx, cancel := context.WithTimeout(ctx, syncDBTimeout)
+			err = conn.Ping(pctx)
+			cancel()
+			if err != nil {
+				return true, err
+			}
+		case err != nil:
+			return true, err
+		default:
+			f.receive(n.Payload)
+		}
+	}
+}
+
+// receive decodes a payload of another pod into the inbox, or marks every
+// room stale when the inbox is full. Listener goroutine only.
+func (f *pgFanout) receive(payload string) {
+	header, body, _ := strings.Cut(payload, "\n")
+	if header == "1 "+f.origin {
+		return
+	}
+	if f.onReceive != nil && !f.onReceive(payload) {
+		return
+	}
+	items := decodeFanout(body)
+	if len(items) == 0 {
+		return
+	}
+	f.stats.received.Add(uint64(len(items)))
+	select {
+	case f.inbox <- items:
+	default:
+		f.stats.dropped.Add(uint64(len(items)))
+		f.markStale()
+	}
+}
+
+// decodeFanout parses the lines after the header; malformed lines (another
+// version) are skipped.
+func decodeFanout(body string) []fanoutItem {
+	var items []fanoutItem
+	for line := range strings.SplitSeq(body, "\n") {
+		fields := strings.Split(line, " ")
+		if len(fields) < 3 || len(fields[0]) != 1 {
+			continue
+		}
+		it := fanoutItem{kind: fanoutKind(fields[0][0]), doc: fields[1]}
+		var err error
+		switch {
+		case it.kind == fanUpdate && len(fields) == 4:
+			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
+			if err == nil {
+				it.data, err = base64.StdEncoding.DecodeString(fields[3])
+			}
+		case it.kind == fanRef && len(fields) == 3:
+			it.seq, err = strconv.ParseInt(fields[2], 10, 64)
+		case it.kind == fanAwareness && len(fields) == 3:
+			it.data, err = base64.StdEncoding.DecodeString(fields[2])
+			if err == nil && (len(it.data) < 2 || it.data[0] != msgAwareness) {
+				err = errors.New("not an awareness frame")
+			}
+		default:
+			continue
+		}
+		if err == nil {
+			items = append(items, it)
+		}
+	}
+	return items
+}
+
+func (f *pgFanout) markStale() {
+	f.stale.Store(true)
+	select {
+	case f.poke <- struct{}{}:
+	default:
+	}
+}
+
+func (f *pgFanout) dispatchLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case items := <-f.inbox:
+			f.sink.deliver(items)
+		case <-f.poke:
+		}
+		if f.stale.Swap(false) {
+			f.sink.catchUpAll()
+		}
+	}
+}
+
+// sleepCtx sleeps for d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// deliver posts each item to its document's room on this pod; items of a
+// document with no room here are dropped.
+func (h *hub) deliver(items []fanoutItem) {
+	for _, it := range items {
+		rm := h.acquire(it.doc, false)
+		if rm == nil {
+			continue
+		}
+		rm.post(func() { rm.remote(it) })
+		h.release(rm)
+	}
+}
+
+// catchUpAll makes every room read the rows it may have missed.
+func (h *hub) catchUpAll() {
+	for _, id := range h.roomIDs() {
+		rm := h.acquire(id, false)
+		if rm == nil {
+			continue
+		}
+		rm.post(func() {
+			if len(rm.conns) > 0 && !rm.gone {
+				rm.catchUpOrResync(0)
+			}
+		})
+		h.release(rm)
+	}
+}
+
+// remote applies an item of another pod. Room goroutine only.
+func (rm *room) remote(it fanoutItem) {
+	if len(rm.conns) == 0 || rm.gone {
+		return // a join reads the current state itself
+	}
+	switch it.kind {
+	case fanAwareness:
+		rm.broadcast(nil, it.data)
+	case fanUpdate:
+		switch {
+		case it.seq <= rm.seq:
+		case it.seq == rm.seq+1:
+			rm.seq = it.seq
+			rm.hub.stats.remoteRows.Add(1)
+			rm.broadcast(nil, seqFrame(msgUpdate, uint64(it.seq), it.data))
+		default:
+			rm.catchUpOrResync(0)
+		}
+	case fanRef:
+		if it.seq > rm.seq {
+			rm.catchUpOrResync(0)
+		}
+	}
+}
+
+// catchUpOrResync catches up (see catchUp) or, when that fails, resyncs.
+// Room goroutine only.
+func (rm *room) catchUpOrResync(before int64) bool {
+	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
+	defer cancel()
+	if err := rm.catchUp(ctx, before); err != nil {
+		rm.hub.log().Info("sync: catch-up failed, resyncing", slog.String("doc_id", rm.id), slog.String("reason", err.Error()))
+		rm.resync()
+		return false
+	}
+	return true
+}
+
+// errCatchUp: the rows a room lacks cannot all be sent in order (compacted
+// into a newer snapshot, too many, or the document is gone).
+var errCatchUp = errors.New("rows missing")
+
+// catchUpSQL reads the log rows of document $1 after seq $2 up to $3, at
+// most 64 at once.
+const catchUpSQL = `SELECT seq, data FROM doc_updates WHERE doc_id = $1::uuid AND seq > $2 AND seq <= $3 ORDER BY seq LIMIT 64`
+
+// catchUp broadcasts, in order, the committed rows after rm.seq: those
+// before seq before, or, with before 0, up to the document's last seq. Each
+// row must follow the previous one; a gap (rows compacted meanwhile) fails
+// and the caller resyncs. Room goroutine only.
+func (rm *room) catchUp(ctx context.Context, before int64) error {
+	rm.hub.stats.catchUps.Add(1)
+	target := before - 1
+	if before == 0 {
+		err := rm.hub.db.QueryRow(ctx, "SELECT last_seq FROM documents WHERE id = $1::uuid AND trashed_at IS NULL", rm.id).Scan(&target)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errCatchUp, err)
+		}
+	}
+	if target-rm.seq > fanoutCatchUpMax {
+		return fmt.Errorf("%w: %d rows behind", errCatchUp, target-rm.seq)
+	}
+	for rm.seq < target {
+		rows, err := rm.hub.db.Query(ctx, catchUpSQL, rm.id, rm.seq, target)
+		if err != nil {
+			return err
+		}
+		var seq int64
+		var data []byte
+		n := 0
+		_, err = pgx.ForEachRow(rows, []any{&seq, &data}, func() error {
+			if seq != rm.seq+1 {
+				return fmt.Errorf("%w: seq %d after %d", errCatchUp, seq, rm.seq)
+			}
+			rm.seq = seq
+			n++
+			rm.hub.stats.remoteRows.Add(1)
+			rm.broadcast(nil, seqFrame(msgUpdate, uint64(seq), data))
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: seq %d to %d", errCatchUp, rm.seq+1, target)
+		}
+	}
+	return nil
+}

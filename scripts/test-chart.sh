@@ -318,3 +318,15 @@ for ns in collab-dev collab-prod; do
 	done
 done
 echo "ok 12 - every container has CPU and memory requests and limits, in prod and dev"
+
+# 13. Cross-pod sync fan-out (#184) stays off with one replica, in prod and
+# dev, until #189 turns it on together with the replicas; the LISTEN
+# connection reads DATABASE_LISTEN_URL from the runtime Secret (envFrom).
+for ns in collab-dev collab-prod; do
+	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
+	[[ "$(grep -A1 'name: SYNC_FANOUT$' <<<"$out" | awk '$1 == "value:" { print $2 }')" == '"off"' ]] || fail "$ns: SYNC_FANOUT is not \"off\""
+	[[ "$(awk '$1 == "replicas:" { print $2 }' <<<"$out")" == 1 ]] || fail "$ns: more than one replica"
+done
+out="$(render --set sync.fanout=postgres)" || fail "sync.fanout=postgres does not render: $out"
+[[ "$(grep -A1 'name: SYNC_FANOUT$' <<<"$out" | awk '$1 == "value:" { print $2 }')" == '"postgres"' ]] || fail "sync.fanout=postgres does not set SYNC_FANOUT"
+echo "ok 13 - sync fan-out is off by default with one replica, and sync.fanout=postgres turns it on"
