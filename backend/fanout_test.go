@@ -131,6 +131,8 @@ type peer struct {
 	acks      map[uint32]uint64
 	awareness [][]byte
 	onCompact func(seq uint64)
+	// forbid: an UPDATE with these bytes fails the test.
+	forbid string
 }
 
 func joinPeer(env *testEnv, c *client, docID string) *peer {
@@ -147,6 +149,9 @@ func (p *peer) next() {
 	f := p.w.read()
 	switch f[0] {
 	case msgUpdate:
+		if p.forbid != "" && string(f[9:]) == p.forbid {
+			p.w.t.Fatalf("a client received the update %q, which is not in doc_updates", p.forbid)
+		}
 		if seq := binary.BigEndian.Uint64(f[1:9]); seq != uint64(len(p.rows))+1 {
 			p.w.t.Fatalf("UPDATE seq %d after %d", seq, len(p.rows))
 		}
@@ -867,5 +872,62 @@ func TestFanoutPeriodicCheckHealsLostNotification(t *testing.T) {
 	attrs := fmt.Sprint(fanoutStatsAttrs(b.srv.hub, fb))
 	if u := math.Float64frombits(fb.stats.queueUsage.Load()); u < 0 || u > 1 || !strings.Contains(attrs, "fanout_queue_usage=") {
 		t.Fatalf("queue usage %v; sync_stats %s", u, attrs)
+	}
+}
+
+// A notification on the channel that no pod sent (any session of the
+// database may NOTIFY) neither reaches clients nor hides the real row, and
+// later joins do not resync (#356).
+func TestFanoutForgedNotificationIsIgnored(t *testing.T) {
+	t.Parallel()
+	var heardA, heardB atomic.Int32
+	hear := func(n *atomic.Int32) func(string) bool {
+		return func(p string) bool {
+			if strings.Contains(p, "attacker") {
+				n.Add(1)
+			}
+			return true
+		}
+	}
+	a, b, fa, _ := fanoutPair(t, fanoutOpts{onReceive: hear(&heardA)}, fanoutOpts{onReceive: hear(&heardB)})
+	s := a.sharedDoc()
+	owner := joinPeer(a, s.owner, s.id)
+	editor := joinPeer(b, s.editor, s.id)
+	owner.write(1, "real1")
+	editor.upTo(1)
+	owner.forbid, editor.forbid = "EVIL", "EVIL"
+
+	evil := fmt.Sprintf("u %s 2 RVZJTA==", s.id) // base64 of EVIL
+	now := time.Now().UnixMilli()
+	forgeries := []string{
+		"1 attacker\n" + evil,
+		fmt.Sprintf("2 attacker %d %s\n", now, strings.Repeat("0", 64)) + evil,
+		fmt.Sprintf("2 attacker %d\n", now) + evil,
+		"9 attacker\n" + evil,
+	}
+	for _, p := range forgeries {
+		if _, err := testDB(t).Exec(context.Background(), "SELECT pg_notify($1, $2)", fa.channel, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, "both pods to hear the forgeries", func() bool {
+		return heardA.Load() == int32(len(forgeries)) && heardB.Load() == int32(len(forgeries))
+	})
+	time.Sleep(100 * time.Millisecond) // for the rooms to apply what they heard
+
+	if seq := owner.write(2, "real2"); seq != 2 {
+		t.Fatalf("owner's write got seq %d", seq)
+	}
+	editor.upTo(2)
+	// A join on B finds B's room at the database's seq: no resync.
+	_, states, last := b.join(s.viewer, s.id)
+	if last != 2 || len(states) != 2 {
+		t.Fatalf("joiner got %v, %d", states, last)
+	}
+	owner.write(3, "real3")
+	editor.upTo(3)
+	stored := storedRows(t, s.id)
+	if !slices.Equal(owner.rows, stored) || !slices.Equal(editor.rows, stored) {
+		t.Fatalf("stored %v\nowner %v\neditor %v", stored, owner.rows, editor.rows)
 	}
 }
