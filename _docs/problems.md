@@ -15,7 +15,7 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 |---|---|---|---|---|---|
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 | P-29 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
-| P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in progress | `issue-363-trash-rerender` |
+| P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in review | PR #372, `issue-363-trash-rerender` |
 
 ## Details
 
