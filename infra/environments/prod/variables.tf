@@ -100,12 +100,13 @@ variable "db_log_min_duration_ms" {
   }
 }
 
-# true only for an apply that must change the database now instead of in its
-# maintenance window (for example the parameter group of #190 before a load
-# test). Some changes restart the instance; read the plan first.
-variable "db_apply_immediately" {
+# false is the fallback if RDS refuses log_parameter_max_length (#350): the
+# slow-statement log is switched off (log_min_duration_statement = -1) rather
+# than logging statements with their bound values; pg_stat_statements
+# (normalized statements, no values) still answers the load-test questions.
+variable "db_slow_query_log" {
   type    = bool
-  default = false
+  default = true
 }
 
 # GitHub OIDC subject prefix. The repo uses immutable subjects

@@ -111,27 +111,60 @@ run "micro_instance_with_slow_query_log_and_pg_stat_statements" {
 
   assert {
     condition     = aws_db_instance.main.apply_immediately == false
-    error_message = "By default database changes wait for the maintenance window."
+    error_message = "apply_immediately stays false: RDS attaches the group at once anyway, and true would also apply every other pending modification of the shared instance (#350)."
   }
 }
 
-run "apply_immediately_only_when_asked" {
+# The fallback if RDS refuses log_parameter_max_length (#350): the slow log is
+# off, never on without the parameter (bound values would reach the logs).
+run "slow_query_log_off_is_the_fallback" {
   command = plan
 
   variables {
-    db_apply_immediately   = true
+    db_slow_query_log      = false
     db_log_min_duration_ms = 500
   }
 
   assert {
-    condition     = aws_db_instance.main.apply_immediately == true
-    error_message = "db_apply_immediately = true applies the database change now."
+    condition = anytrue([for p in aws_db_parameter_group.main.parameter :
+    p.name == "log_min_duration_statement" && p.value == "-1"])
+    error_message = "Without log_parameter_max_length the slow-statement log is off (-1)."
+  }
+
+  assert {
+    condition     = length([for p in aws_db_parameter_group.main.parameter : p if p.name == "log_parameter_max_length"]) == 0
+    error_message = "The fallback drops log_parameter_max_length (the parameter RDS refused)."
+  }
+
+  assert {
+    condition = anytrue([for p in aws_db_parameter_group.main.parameter :
+    p.name == "shared_preload_libraries" && contains(split(",", p.value), "pg_stat_statements")])
+    error_message = "pg_stat_statements stays preloaded in the fallback."
+  }
+
+  assert {
+    condition     = aws_db_instance.main.apply_immediately == false
+    error_message = "apply_immediately stays false in the fallback too."
+  }
+}
+
+run "log_threshold_is_a_variable" {
+  command = plan
+
+  variables {
+    db_log_min_duration_ms = 500
   }
 
   assert {
     condition = anytrue([for p in aws_db_parameter_group.main.parameter :
     p.name == "log_min_duration_statement" && p.value == "500"])
     error_message = "db_log_min_duration_ms sets log_min_duration_statement."
+  }
+
+  assert {
+    condition = anytrue([for p in aws_db_parameter_group.main.parameter :
+    p.name == "log_parameter_max_length" && p.value == "0"])
+    error_message = "With the slow log on, its lines still carry no parameter values."
   }
 }
 

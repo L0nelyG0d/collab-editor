@@ -262,6 +262,9 @@ resource "aws_cloudwatch_log_group" "rds_postgresql" {
 # db_log_min_duration_ms (to the CloudWatch log group above) without its
 # parameter values, which can hold document content or password hashes, and
 # loads pg_stat_statements (run CREATE EXTENSION once, _docs/deploy.md).
+# The slow-statement log exists only together with log_parameter_max_length =
+# 0: db_slow_query_log = false (the fallback if RDS refuses that parameter)
+# turns the log off (-1) instead of logging bound values (#350).
 # max_connections keeps the class default (about 80-110 on 1 GiB), which
 # covers PgBouncer's 40 + 10 server connections, one LISTEN connection per
 # pod and admin headroom (#176, #186). The family follows engine_version.
@@ -272,14 +275,17 @@ resource "aws_db_parameter_group" "main" {
 
   parameter {
     name         = "log_min_duration_statement"
-    value        = tostring(var.db_log_min_duration_ms)
+    value        = var.db_slow_query_log ? tostring(var.db_log_min_duration_ms) : "-1"
     apply_method = "immediate"
   }
 
-  parameter {
-    name         = "log_parameter_max_length"
-    value        = "0"
-    apply_method = "immediate"
+  dynamic "parameter" {
+    for_each = var.db_slow_query_log ? [1] : []
+    content {
+      name         = "log_parameter_max_length"
+      value        = "0"
+      apply_method = "immediate"
+    }
   }
 
   # Static: takes effect after a reboot. pg_stat_statements is the RDS
@@ -313,9 +319,11 @@ resource "aws_db_instance" "main" {
   multi_az               = false
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [aws_security_group.database.id]
-  # A new group reaches the instance at the next maintenance window, or at
-  # once with db_apply_immediately; its parameters take effect only after a
-  # reboot of the instance (_docs/deploy.md, "Database parameters").
+  # RDS attaches a new group at once, whatever apply_immediately says; its
+  # parameters take effect only at a manual reboot (never in the maintenance
+  # window). So apply_immediately stays false: true would also apply every
+  # other pending modification of the instance prod and dev share (#350,
+  # _docs/deploy.md "Database parameters").
   parameter_group_name = aws_db_parameter_group.main.name
 
   enabled_cloudwatch_logs_exports = ["postgresql"]
@@ -329,7 +337,7 @@ resource "aws_db_instance" "main" {
   deletion_protection        = true
   skip_final_snapshot        = false
   final_snapshot_identifier  = "${local.name}-final-${random_id.final_snapshot.hex}"
-  apply_immediately          = var.db_apply_immediately
+  apply_immediately          = false
 
   depends_on = [aws_cloudwatch_log_group.rds_postgresql]
 }

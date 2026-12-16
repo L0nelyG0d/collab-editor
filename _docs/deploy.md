@@ -390,7 +390,7 @@ kubectl -n $ns exec deploy/pgbouncer -- sh -c \
 The owner chose option A of #190: the load tiers run on `db.t4g.micro` ($0 extra) and `docs/load-testing/REPORT.md` reports the tier where it breaks and why. No larger class and no resize window. To show why, the instance gets its own parameter group (`aws_db_parameter_group.main` in `infra/environments/prod/main.tf`):
 
 - `log_min_duration_statement = 250` (variable `db_log_min_duration_ms`, at least 100): statements slower than 250 ms go to the PostgreSQL log, exported to `/aws/rds/instance/collab-editor-prod/postgresql` (7 days).
-- `log_parameter_max_length = 0`: those lines carry the SQL text but no parameter values (document updates, password hashes).
+- `log_parameter_max_length = 0`: those lines carry the SQL text but no parameter values (document updates, password hashes). The slow log is never on without it: `db_slow_query_log = false` (the fallback below) turns the slow log off (`-1`) and drops this parameter together (#350).
 - `shared_preload_libraries = pg_stat_statements` (already the RDS default for postgres16; static, so pending-reboot).
 - `max_connections` stays the class default (about 80-110; PgBouncer 40 + 10, one `LISTEN` per pod, admin headroom fit, see PgBouncer below).
 - Performance Insights is not switched on: whether the Free Plan allows it on this class was not checked; the parameters above give the same answers for the report.
@@ -399,36 +399,58 @@ Cost: the group is free. CloudWatch Logs ingestion is free up to 5 GB a month, t
 
 ### Apply (owner step)
 
-A new parameter group reaches the instance only at its maintenance window (`sun:16:30-17:30` UTC) unless the apply asks for it now, and its parameters take effect only after a reboot of the instance (prod and dev share it): about 1-3 minutes in which both apps answer 503 on `/healthz` and their sockets reconnect. Do it outside a load test and tell the team.
+When it takes effect (RDS `ModifyDBInstance`, `DBParameterGroupName`): the apply attaches the new group to the instance at once, whatever `apply_immediately` says; its parameters (dynamic and static) take effect only at a manual reboot, and the maintenance window never applies them. So the apply keeps `apply_immediately = false` (there is no variable for it any more): `true` would add nothing here and would also apply **every other pending modification** of the instance, which the plan cannot show (#350). The reboot restarts the instance prod and dev share: about 1-3 minutes in which both apps answer 503 on `/healthz` and their sockets reconnect. Do it outside a load test and tell the team.
 
-```sh
-cd infra/environments/prod
-terraform plan -var db_apply_immediately=true -out rds-190.plan
-```
+1. Check that the instance has no pending modification. The output must be `{}` (or empty). Otherwise stop and post it on #190: that change belongs to another issue and is decided on its own, not mixed into this apply and reboot:
 
-Expected plan: `aws_db_parameter_group.main` is created (3 parameters); `aws_db_instance.main` is updated in place (`parameter_group_name` from `default.postgres16` to the new group, `apply_immediately` to true); nothing is destroyed. Anything else in the plan belongs to other issues not applied yet: stop and compare with them. Post the plan summary on #190, then:
+   ```sh
+   aws rds describe-db-instances --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2 \
+     --query 'DBInstances[0].PendingModifiedValues'
+   ```
 
-```sh
-terraform apply rds-190.plan
-aws rds describe-db-instances --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2 \
-  --query 'DBInstances[0].DBParameterGroups'          # ParameterApplyStatus: pending-reboot
-aws rds reboot-db-instance --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2
-aws rds wait db-instance-available --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2
-```
+2. Plan:
+
+   ```sh
+   cd infra/environments/prod
+   terraform plan -out rds-190.plan
+   ```
+
+   Expected plan: `aws_db_parameter_group.main` is created (3 parameters); `aws_db_instance.main` is updated in place, only `parameter_group_name` from `default.postgres16` to the new group (no `apply_immediately` change); nothing is destroyed. Anything else in the plan belongs to other issues not applied yet: stop and compare with them. Post the plan summary on #190.
+
+3. Apply, check, reboot:
+
+   ```sh
+   terraform apply rds-190.plan
+   aws rds describe-db-instances --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2 \
+     --query 'DBInstances[0].[DBParameterGroups,PendingModifiedValues]'   # the new group, pending-reboot; PendingModifiedValues still {}
+   aws rds reboot-db-instance --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2
+   aws rds wait db-instance-available --db-instance-identifier collab-editor-prod --profile collab --region ap-southeast-2
+   ```
+
+   `DBParameterGroups` then shows `in-sync`.
+
+4. If the apply fails because RDS refuses `log_parameter_max_length` (the group is created before the instance is touched, so nothing changed on the instance): never remove that parameter alone, since the slow log would then carry every bound value. Plan and apply again with the slow log off instead, and reboot as above:
+
+   ```sh
+   terraform plan -var db_slow_query_log=false -out rds-190.plan
+   ```
+
+   Expected plan as in step 2, except that the group has 2 parameters and the group left tainted by the failed apply is replaced (it was never attached). Check step 1 again before this apply. The group then has `log_min_duration_statement = -1` and no `log_parameter_max_length`; `pg_stat_statements` (normalized statements, no values) still gives the slowest statements for the report. Record on #190 that the fallback was used, and keep `-var db_slow_query_log=false` in later plans until the group is changed again.
 
 Then, as the master user `collab` in the `collab` database (for example from a pod: `kubectl -n collab-prod exec deploy/collab-editor -- ...` with `psql`, or any host in the VPC):
 
 ```sql
-SHOW log_min_duration_statement;        -- 250ms
+SHOW log_min_duration_statement;        -- 250ms (-1 with the fallback)
+SHOW log_parameter_max_length;          -- 0 (not checked with the fallback)
 SHOW shared_preload_libraries;          -- contains pg_stat_statements
 SHOW max_connections;                   -- the class default; record it on #190
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 SELECT calls, round(mean_exec_time::numeric, 2) AS mean_ms, left(query, 80) FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;
 ```
 
-`/healthz` of prod and dev must be 200 again without any manual step (the pools reconnect). The next plain `terraform plan` (without the variable) shows only `apply_immediately` going back to false, which changes nothing in AWS.
+`/healthz` of prod and dev must be 200 again without any manual step (the pools reconnect). The next `terraform plan` (with `-var db_slow_query_log=false` after the fallback) shows no change.
 
-Revert: remove `parameter_group_name` from `aws_db_instance.main` (it goes back to `default.postgres16`), apply the same way and reboot.
+Revert: remove `parameter_group_name` from `aws_db_instance.main` (it goes back to `default.postgres16`), then steps 1-3 the same way (pending check, plan, apply, reboot).
 
 ## Troubleshooting
 
