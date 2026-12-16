@@ -206,10 +206,10 @@ func heapGrowth(f func()) int64 {
 // #226: the join budget bounds the memory of the opening state, also for a
 // document larger than the whole budget (a 100 MiB log) and for snapshots
 // of several MiB, where loading copies the state more than once. The heap
-// grows by at most the join limit plus 20%.
+// grows by at most syncHeapBound.
 func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 	limit := defaultSyncLimits.MaxJoinBytes
-	bound := limit + limit/5
+	bound := syncHeapBound()
 	t.Run("log over the budget", func(t *testing.T) {
 		// Loopback buffers are fine here: a join that loads the whole log
 		// holds it in the heap whatever the socket.
@@ -232,7 +232,7 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 		}
 		t.Logf("one join of a 100 MiB log: heap grew %d KiB; join limit %d MiB", grew>>10, limit>>20)
 		if grew > bound {
-			t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
+			t.Errorf("heap grew %d MiB, want at most %d MiB", grew>>20, bound>>20)
 		}
 	})
 	t.Run("8 MiB snapshots", func(t *testing.T) {
@@ -271,7 +271,7 @@ func TestSyncLargeJoinMemoryBounded(t *testing.T) {
 			t.Errorf("%d of %d sockets did not reach SYNC_DONE", n, sockets)
 		}
 		if grew > bound {
-			t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
+			t.Errorf("heap grew %d MiB, want at most %d MiB", grew>>20, bound>>20)
 		}
 	})
 }
