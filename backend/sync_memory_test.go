@@ -8,9 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -431,14 +428,46 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // A reconnect wave: 200 sockets open at once to documents with a 1 MiB
-// state. The heap stays under the join byte limit plus 20% above where it
-// started, and every socket reaches SYNC_DONE. The clients are slow, as on
-// real networks: nothing is read for the first second, and both ends have
-// small socket buffers, so the state waits in the server's heap, where the
-// limit applies, instead of in loopback buffers of megabytes. Not parallel: it measures the heap of the whole test process.
-// The GC runs at 10% growth so the samples show live memory, as GOMEMLIMIT
-// makes it in the pod, not garbage waiting for a lazy collection.
+// state. The heap stays within syncHeapBound above where it started, and
+// every socket reaches SYNC_DONE. The clients are slow, as on real
+// networks: nothing is read for the first second, and both ends have small
+// socket buffers, so the state waits in the server's heap, where the limit
+// applies, instead of in loopback buffers of megabytes. Not parallel: it
+// measures the heap of the whole test process. The GC runs at 10% growth so
+// the samples show live memory, as GOMEMLIMIT makes it in the pod, not
+// garbage waiting for a lazy collection.
 func TestSyncJoinWaveMemoryBounded(t *testing.T) {
+	bound := syncHeapBound()
+	t.Run("wave", func(t *testing.T) {
+		grew := joinWave(t, 0)
+		if grew > bound {
+			t.Errorf("heap grew %d MiB, want at most %d MiB", grew>>20, bound>>20)
+		}
+	})
+	// #258: the bound must catch a regression. Here every join in progress
+	// holds 1.5 MiB more until its SYNC_DONE, three times its share: about
+	// 48 MiB more at the peak with the 32 join slots, which a bound at the
+	// join budget plus 20% (76.8 MiB) let through.
+	t.Run("bloated joins are caught", func(t *testing.T) {
+		grew := joinWave(t, 3*joinShare)
+		if grew <= bound {
+			t.Errorf("joins holding 1.5 MiB more each grew the heap by %d MiB, within the bound of %d MiB: "+
+				"the bound misses this regression", grew>>20, bound>>20)
+		}
+	})
+}
+
+// syncHeapBound is how much the sync memory tests let the heap grow.
+func syncHeapBound() int64 {
+	limit := defaultSyncLimits.MaxJoinBytes
+	return limit + limit/5
+}
+
+// joinWave runs the reconnect wave on a new server and returns the peak
+// heap growth. With bloat, every join holds that many bytes more from its
+// opening state until its SYNC_DONE (a regression to test the bound with).
+func joinWave(t *testing.T, bloat int) int64 {
+	t.Helper()
 	env := newTestEnv(t)
 	limit := defaultSyncLimits.MaxJoinBytes
 	c, _ := env.registered()
@@ -457,75 +486,59 @@ func TestSyncJoinWaveMemoryBounded(t *testing.T) {
 		WHERE id = ANY($1::uuid[])`, ids, size); err != nil {
 		t.Fatal(err)
 	}
-
-	// The same server behind a listener with small send buffers.
-	ts := httptest.NewUnstartedServer(env.srv.Handler())
-	ts.Config.ConnState = func(conn net.Conn, state http.ConnState) {
-		if state == http.StateNew {
-			conn.(*net.TCPConn).SetWriteBuffer(16 << 10) //nolint:errcheck // best effort
+	if bloat > 0 {
+		// Each document's state is one STATE message: one per join.
+		var mu sync.Mutex
+		var held [][]byte
+		env.srv.hub.onWrite = func(f []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch f[0] {
+			case msgState:
+				held = append(held, make([]byte, bloat))
+			case msgSyncDone:
+				if n := len(held); n > 0 {
+					held[n-1] = nil
+					held = held[:n-1]
+				}
+			}
 		}
 	}
-	ts.Start()
-	t.Cleanup(ts.Close)
-	t.Cleanup(env.srv.Shutdown) // runs first: closes the WebSocket connections
 
-	defer debug.SetGCPercent(debug.SetGCPercent(10))
-	runtime.GC()
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	base := ms.HeapAlloc
-	var peak atomic.Uint64
-	stop := make(chan struct{})
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		var ms runtime.MemStats
-		for {
-			runtime.ReadMemStats(&ms)
-			if ms.HeapAlloc > peak.Load() {
-				peak.Store(ms.HeapAlloc)
-			}
-			select {
-			case <-stop:
-				return
-			case <-time.After(2 * time.Millisecond):
-			}
-		}
-	}()
+	// The same server behind a listener with small send buffers.
+	ts := slowServer(env)
 
 	var done atomic.Int32
 	errs := make(chan error, sockets)
-	var wg sync.WaitGroup
-	for i := range sockets {
-		wg.Go(func() {
-			conn, err := dialSlow(env, ts.URL, readers[i%users], ids[i%docs])
-			if err != nil {
-				errs <- err
-				return
-			}
-			time.Sleep(time.Second)
-			if err := discardUntilSyncDone(conn); err != nil {
-				errs <- err
-				return
-			}
-			done.Add(1)
-		})
-	}
-	wg.Wait()
-	close(stop)
-	<-sampled
+	grew := heapGrowth(func() {
+		var wg sync.WaitGroup
+		for i := range sockets {
+			wg.Go(func() {
+				conn, err := dialSlow(env, ts.URL, readers[i%users], ids[i%docs])
+				if err != nil {
+					errs <- err
+					return
+				}
+				time.Sleep(time.Second)
+				if err := discardUntilSyncDone(conn); err != nil {
+					errs <- err
+					return
+				}
+				done.Add(1)
+			})
+		}
+		wg.Wait()
+	})
 	close(errs)
 	for err := range errs {
 		t.Error(err)
 	}
-	grew := int64(peak.Load()) - int64(base)
-	t.Logf("heap grew %d MiB over %d MiB at the start; join limit %d MiB", grew>>20, base>>20, limit>>20)
+	t.Logf("heap grew %d MiB; join limit %d MiB, %d MiB with the default join slots", grew>>20, limit>>20,
+		int64(defaultSyncLimits.MaxJoins)*joinShare>>20)
 	if n := done.Load(); n != sockets {
 		t.Errorf("%d of %d sockets reached SYNC_DONE", n, sockets)
 	}
-	if bound := limit + limit/5; grew > bound {
-		t.Errorf("heap grew %d MiB, want at most %d MiB (join limit + 20%%)", grew>>20, bound>>20)
-	}
+	return grew
 }
 
 // dialSlow opens the sync socket of docID on the server at base as c, with
