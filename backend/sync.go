@@ -536,17 +536,20 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 		return
 	}
 	c.compactSeq = 0
-	if rm.asked == c {
-		rm.asked = nil
-	}
 	ctx, cancel := context.WithTimeout(rm.hub.ctx, syncDBTimeout)
 	defer cancel()
 	// A full state is normally smaller than the snapshot and rows up to seq
 	// that it replaces; what it adds counts like an update. Refused, the log
-	// simply stays.
+	// simply stays. Deferred for a join that streams a value it would
+	// remove (#247), the request stays outstanding, so the next writer is
+	// asked only compactAfter rows later (maybeAskCompact).
+	deferred := false
 	err := pgx.BeginFunc(ctx, rm.hub.db, func(tx pgx.Tx) error {
 		owner, used, err := lockDocumentOwner(ctx, tx, rm.id)
 		if err != nil {
+			return err
+		}
+		if deferred, err = compactionDeferred(ctx, tx, rm.id, seq, rm.hub.compactAfter); err != nil || deferred {
 			return err
 		}
 		var replaced int64
@@ -565,6 +568,9 @@ func (rm *room) compact(c *syncConn, seq int64, state []byte) {
 		_, err = tx.Exec(ctx, "DELETE FROM doc_updates WHERE doc_id = $1::uuid AND seq <= $2", rm.id, seq)
 		return err
 	})
+	if rm.asked == c && !deferred {
+		rm.asked = nil
+	}
 	if err != nil {
 		// The log is intact; a later update asks again.
 		c.log.Error("sync: compact", slog.String("doc_id", rm.id), slog.Int64("seq", seq), slog.Any("error", err))
