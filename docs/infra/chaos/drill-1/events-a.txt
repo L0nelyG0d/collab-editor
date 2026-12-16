@@ -1,0 +1,7 @@
+LAST SEEN   TYPE     REASON             OBJECT                                MESSAGE
+2m25s       Normal   Scheduled          pod/collab-editor-67b447465f-7nbdv    Successfully assigned collab-prod/collab-editor-67b447465f-7nbdv to <node>
+2m25s       Normal   Pulled             pod/collab-editor-67b447465f-7nbdv    Container image "<account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/collab-editor:c88244c5b247fc750d1a2fb05e8a51dffd375260" already present on machine and can be accessed by the pod
+2m25s       Normal   Created            pod/collab-editor-67b447465f-7nbdv    Container created
+2m25s       Normal   Started            pod/collab-editor-67b447465f-7nbdv    Container started
+2m25s       Normal   Killing            pod/collab-editor-67b447465f-c57j6    Stopping container app
+2m25s       Normal   SuccessfulCreate   replicaset/collab-editor-67b447465f   Created pod: collab-editor-67b447465f-7nbdv

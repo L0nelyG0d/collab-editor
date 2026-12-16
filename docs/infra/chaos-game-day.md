@@ -1,6 +1,6 @@
-# Chaos Game Day: drill plan (NOT RUN YET)
+# Chaos Game Day: drill plan and results
 
-> **Status: not run.** Nothing in this file has been executed against AWS. It was written on 2026-12-16 for #344 without cloud access. The results table at the end is empty on purpose: fill it only with what you observe. Never copy expected values into it.
+> **Status: run on 2026-12-16** in `collab-prod` in an owner-approved window (drill 1A at 15:13 UTC, 1B at 15:59, drill 2 at 16:09 and a four-worker traffic burst at 16:20). Evidence is in `docs/infra/chaos/drill-1/` and `docs/infra/chaos/drill-2/`; the results are in the table below. Two findings are open: #369 (alert latency) and #370 (the responder has no app log evidence).
 
 Course §3.6 asks for at least two controlled failures, each showing graceful degradation or self-healing, a phone (Telegram) alert in under 2 minutes, and an AI On-Call Responder summary (#344, `_docs/rules.md` §6). This plan has two drills:
 
@@ -18,7 +18,7 @@ Course §3.6 asks for at least two controlled failures, each showing graceful de
    aws cloudwatch describe-alarms --profile collab --region ap-southeast-2 \
      --alarm-name-prefix collab-editor-prod- --query 'MetricAlarms[].[AlarmName,StateValue]' --output table
    ```
-4. **No deploy during the drill.** `gh run list --workflow deploy.yml --status waiting` and `--status in_progress` are empty; do not merge to `main` until the drill ends (a deploy would mix its own signal into the alarms and the responder's "recent deploy" finding).
+4. **No deploy during the drill.** `gh run list --workflow deploy.yml --status waiting` and `--status in_progress` are empty; do not merge to `main` until the drill ends (a deploy would mix its own signal into the alarms and the responder's "recent deploy" finding). The responder looks 30 minutes back, so a deploy just before T0 is named too: either wait 30 minutes after the last prod deploy or ignore that line (drill 2 on 2026-12-16 named `7bbeb6c`, deployed 82 s before T0).
 5. **Evidence folder.** Create `docs/infra/chaos/drill-1/` and `docs/infra/chaos/drill-2/` on a branch `issue-344-chaos-evidence`. Save there: terminal logs (`tee`), `kubectl` output, alarm history JSON, and screenshots of the Telegram alert, the 🩺 diagnosis and the ✅ recovery. The repository is public, so before committing, crop, blur or cut anything that is not public: bot token, chat id, user names other than the drill accounts, AWS account id, internal pod IPs and node names (`-o wide`, events), and the `user_id` and `request_id` of any real user in app log lines (keep only the drill accounts' lines). Never commit a cookie jar or a password.
 6. **Where to run.** Run every command from the repository root on that branch, so the relative `docs/infra/chaos/...` paths land in the evidence folder.
 7. **Clock.** Write every time in UTC (`date -u +%H:%M:%S`). T0 is the moment the failure command returns.
@@ -171,12 +171,20 @@ Helm does not remove an `env` entry it did not create, so check that it is gone.
 
 **Pass:** the editor kept working; AI calls failed fast with 503 (case A: the breaker opened); 🔴 arrived within 2 minutes of the alarm condition; the 🩺 reply described target 5xx; ✅ after the restore.
 
-## Results (fill in after the drills)
+## Results
 
 | Drill | Date (UTC) | Run by | T0 | User-visible gap or failing calls | Self-healing / degradation seen | 🔴 at (T0 + s) | 🩺 correct? | ✅ at | Evidence |
 |---|---|---|---|---|---|---|---|---|---|
-| 1A | not run | | | | | | | | |
-| 1B | not run | | | | | | | | |
-| 2 | not run | | | | | | | | |
+| 1A | 2026-12-16 | agent, owner-approved | 15:13:32 | `/healthz` 503 at 15:13:32 and 15:13:34, 200 at 15:13:36 (about 4 s) | pod replaced with no command; Running 15:13:33, 1/1 Ready 15:13:35 | none, expected: the gap is shorter than the health-check threshold | n/a | n/a | `drill-1/healthz-a.log`, `pods-a.log`, `events-a.txt` |
+| 1B | 2026-12-16 | agent, owner-approved | 15:59:36 | 503 from 15:59:36 to 16:03:42 (4m06s); 200 at 16:03:44 | manual restore; pod Ready 16:03:43 | down 16:03:22 (226 s); the 5xx alarm also paged at 16:04:39 (303 s) | down yes (no healthy target; `Logs unavailable: not configured`); 5xx reply sent at 16:04:41 | 16:07:17 (down), 16:08:47 (5xx) | `drill-1/healthz-b.log`, `alarm-history.json`, `lambda-timeline.txt`, `telegram-1-*.png` |
+| 2 | 2026-12-16 | agent, owner-approved | 16:09:18 (first server-logged AI 503; first client row 16:09:32); burst 16:20:25 | 77 server-logged AI calls answered 503 `AI actions are not configured` (case B: no Gemini key; client logged 80: 23 first run, 57 burst) | editor create/edit/reload persisted while AI failed (`editor-works.png`); server logs show no other 5xx route, the local probe logged three `000` timeouts | 16:14:45 (327 s after the first 503 at 16:09:18); the 16:21:45 page came from 16:17–16:18 datapoints of the earlier traffic, so the burst gave no separate latency measure | partly: 5xx correct, but no app log evidence (#370) | 16:15:39 (first), 16:26:39 (after traffic stopped at 16:22:15) | `drill-2/ai-calls.log`, `ai-calls-burst.log`, `app-log.txt`, `healthz-2.log`, `editor-works.png`, `alarm-history-5xx.json`, `lambda-timeline.txt`, `telegram-2-*.png` |
 
-Findings and follow-up issues: none yet. After the drills, add one line per finding and link the issue that tracks it; a drill that missed its target is a finding, not a reason to change the numbers.
+Client-side note: in drill 2 some `curl` calls from the workstation stalled for 36–76 s while the server logged the 503 in 0.65–1.47 ms (`app-log.txt`); the AI-call rate therefore dipped in the first run. The `/healthz` probe from the same workstation logged `000` at 16:14:22, 16:17:18 and 16:43:02 (the last one well after the traffic stopped); the server logged no non-AI 5xx in 16:09–16:23. The burst used four parallel callers. The alarm history shows why the 16:21:38 ALARM is not a clean burst measurement: it cites the 16:17:00 and 16:18:00 datapoints, which came from the first run's tail, before the burst started at 16:20:25. The burst itself produced 53 server-logged 503s at 16:20–16:21, then the alarm went OK at 16:26:38 on the 16:22–16:23 zero datapoints.
+
+Cleanup: both drill documents were deleted (`DELETE /api/documents/{id}?permanent=1` returned 204) and the temporary folder with the cookie jars was removed. The two `chaos-drill-1` and `chaos-drill-2` accounts stay in production because the API has no account deletion.
+
+Findings and follow-up issues:
+- **#369** — the prod-down page reached Telegram 3m46s after T0, and the 5xx page took 5m27s after the first server-logged 503 in drill 2. Both miss the <2 min target; the ALB one-minute metric is evaluated by CloudWatch minutes after the minute it describes. A drill that misses its target is a finding; the numbers are recorded as measured.
+- **#370** — both diagnoses say `Logs unavailable: not configured`, so the packet has no app error routes. `oncall_loki_url`/`oncall_loki_user` are empty and the Loki read token is not set.
+- Observation, not a defect: an outage pages twice (down, then 5xx), because every request during the gap is a 5xx. The 5xx page was kept in the evidence as the real behaviour.
+- Observation, not a defect: the diagnosis named deploy `7bbeb6c`, which started 82 s before T0. The responder looks 30 minutes back by design; drill 2's plan should wait 30 minutes after a deploy, or the operator should ignore that line.

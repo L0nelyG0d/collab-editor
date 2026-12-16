@@ -1,0 +1,15 @@
+15:13:14 NAME                             READY   STATUS    RESTARTS   AGE
+15:13:14 collab-editor-67b447465f-c57j6   1/1     Running   0          70m
+15:13:32 collab-editor-67b447465f-c57j6   1/1     Terminating   0          70m
+15:13:32 collab-editor-67b447465f-c57j6   1/1     Terminating   0          70m
+15:13:32 collab-editor-67b447465f-7nbdv   0/1     Pending       0          0s
+15:13:32 collab-editor-67b447465f-7nbdv   0/1     Pending       0          0s
+15:13:32 collab-editor-67b447465f-7nbdv   0/1     ContainerCreating   0          0s
+15:13:32 collab-editor-67b447465f-c57j6   0/1     Completed           0          70m
+15:13:33 collab-editor-67b447465f-7nbdv   0/1     ContainerCreating   0          0s
+15:13:33 collab-editor-67b447465f-7nbdv   0/1     Running             0          0s
+15:13:33 collab-editor-67b447465f-c57j6   0/1     Completed           0          70m
+15:13:33 collab-editor-67b447465f-c57j6   0/1     Completed           0          70m
+15:13:34 collab-editor-67b447465f-7nbdv   0/1     Running             0          2s
+15:13:34 collab-editor-67b447465f-7nbdv   0/1     Running             0          2s
+15:13:35 collab-editor-67b447465f-7nbdv   1/1     Running             0          2s

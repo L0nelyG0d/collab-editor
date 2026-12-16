@@ -1,0 +1,57 @@
+16:20:24 w1 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.127236s
+16:20:24 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.141414s
+16:20:24 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.139596s
+16:20:24 w4 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.210718s
+16:20:27 w1 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.179451s
+16:20:27 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.172570s
+16:20:27 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.172893s
+16:20:27 w4 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.151238s
+16:20:30 w1 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.169817s
+16:20:30 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.167338s
+16:20:30 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.170383s
+16:20:30 w4 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.142209s
+16:20:32 w1 chaos-drill-1 {"error":"AI actions are not configured"}  503 76.150556s
+16:20:32 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.172191s
+16:20:32 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.159609s
+16:20:32 w4 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.150654s
+16:20:35 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.182106s
+16:20:35 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.202464s
+16:20:35 w4 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.145573s
+16:20:38 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 33.853729s
+16:20:38 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 33.821139s
+16:20:38 w4 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.138301s
+16:20:41 w4 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.164763s
+16:20:43 w4 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.107881s
+16:20:46 w4 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.166861s
+16:20:49 w4 chaos-drill-2 {"error":"AI actions are not configured"}  503 33.843003s
+16:21:13 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.156717s
+16:21:13 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.154046s
+16:21:16 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.141928s
+16:21:16 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.135685s
+16:21:19 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.138845s
+16:21:19 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.195491s
+16:21:22 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.100092s
+16:21:22 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.170525s
+16:21:24 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.127439s
+16:21:24 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.155031s
+16:21:24 w4 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.129847s
+16:21:27 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.127938s
+16:21:27 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.114607s
+16:21:27 w4 chaos-drill-2 
+16:21:30 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.148053s
+16:21:30 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.125353s
+16:21:32 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.105350s
+16:21:32 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.125612s
+16:21:35 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.181401s
+16:21:35 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.138421s
+16:21:38 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.127632s
+16:21:38 w3 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.107608s
+16:21:40 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.120406s
+16:21:40 w3 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.169145s
+16:21:43 w2 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.142642s
+16:21:43 w3 chaos-drill-1 
+16:21:46 w2 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.111777s
+16:21:48 w2 chaos-drill-2 
+16:21:50 w1 chaos-drill-2 {"error":"AI actions are not configured"}  503 1.106434s
+16:21:53 w1 chaos-drill-1 {"error":"AI actions are not configured"}  503 1.144408s
+16:21:56 w1 chaos-drill-2 
