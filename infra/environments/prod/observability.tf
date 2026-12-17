@@ -23,6 +23,11 @@
 # the data source's region list.
 resource "aws_iam_user" "grafana_metrics" {
   name = "${local.name}-grafana-metrics"
+
+  # The console stores an access key's description as a tag of the user.
+  lifecycle {
+    ignore_changes = [tags, tags_all]
+  }
 }
 
 resource "aws_iam_user_policy" "grafana_metrics" {
