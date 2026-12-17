@@ -7,8 +7,8 @@
 # the CloudWatch data source's Settings tab (_docs/alerts.md, step 8) and
 # commit them. While both are null the role is not created.
 
-grafana_cloud_aws_account_id = null
-grafana_cloud_external_id    = null
+grafana_cloud_aws_account_id = "008923505280"
+grafana_cloud_external_id    = "1968542"
 
 # On-call log evidence (#370, #381): where the responder reads app error logs.
 # Not secrets; the logs:read token is only in SSM. Tracked so that a later
