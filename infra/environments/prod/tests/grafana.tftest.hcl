@@ -58,11 +58,28 @@ run "metrics_user_can_only_read_metrics" {
   command = plan
 
   assert {
-    condition = jsondecode(aws_iam_user_policy.grafana_metrics.policy).Statement == [{
-      Effect   = "Allow"
-      Action   = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics", "ec2:DescribeRegions"]
-      Resource = "*"
-    }]
-    error_message = "The Grafana user has a long-lived key: it may only read metrics."
+    condition = jsondecode(aws_iam_user_policy.grafana_metrics.policy).Statement[0] == {
+      Sid       = "ReadMetrics"
+      Effect    = "Allow"
+      Action    = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics", "ec2:DescribeRegions"]
+      Resource  = "*"
+      Condition = { StringEquals = { "aws:RequestedRegion" = "ap-southeast-2" } }
+    }
+    error_message = "The Grafana user has a long-lived key: it may only read metrics, in one region."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_user_policy.grafana_metrics.policy).Statement[1] == {
+      Sid       = "DenyEverythingElse"
+      Effect    = "Deny"
+      NotAction = ["cloudwatch:GetMetricData", "cloudwatch:ListMetrics", "ec2:DescribeRegions"]
+      Resource  = "*"
+    }
+    error_message = "Without the Deny, resource policies of this account (SNS) give the Grafana key more rights."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_user_policy.grafana_metrics.policy).Statement) == 2
+    error_message = "The Grafana user's policy has an unexpected statement."
   }
 }
