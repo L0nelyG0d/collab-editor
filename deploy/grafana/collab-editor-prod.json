@@ -599,9 +599,7 @@
           "namespace": "AWS/RDS",
           "metricName": "CPUUtilization",
           "dimensions": {
-            "DBInstanceIdentifier": [
-              "$db_instance"
-            ]
+            "DBInstanceIdentifier": "$db_instance"
           },
           "statistic": "Average",
           "period": "300",
@@ -656,9 +654,7 @@
           "namespace": "AWS/RDS",
           "metricName": "DatabaseConnections",
           "dimensions": {
-            "DBInstanceIdentifier": [
-              "$db_instance"
-            ]
+            "DBInstanceIdentifier": "$db_instance"
           },
           "statistic": "Average",
           "period": "300",
@@ -713,9 +709,7 @@
           "namespace": "AWS/RDS",
           "metricName": "FreeableMemory",
           "dimensions": {
-            "DBInstanceIdentifier": [
-              "$db_instance"
-            ]
+            "DBInstanceIdentifier": "$db_instance"
           },
           "statistic": "Average",
           "period": "300",
