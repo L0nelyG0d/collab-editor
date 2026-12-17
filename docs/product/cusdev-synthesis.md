@@ -1,25 +1,34 @@
-# Interview synthesis worksheet
+# Customer development synthesis
 
-Pending real interviews. No pains, invalidated assumptions or specification changes are claimed here.
+Based on the 15 interviews in [cusdev-log.md](cusdev-log.md) (#331). All 15 participants are university students who wrote a shared document with others in the recent past.
 
-## Sample and method
+## Who we talked to
+- 15 of 15 confirmed as target users (they co-author documents: reports, theses, business plans, specs, presentations).
+- Tools in use: Google Docs/Sheets (7), Notion (2), Microsoft Word/Excel (3), Canva (1), GitHub (1), Overleaf (1).
 
-Count eligible participants in [the log](cusdev-log.md). Report the interview period, recruitment channels, mix of roles, team sizes, exclusions and limitations. Group concrete events by problem, count each participant once per theme, and report the denominator asked. Keep missing answers separate from zero cost or zero incidents.
+## What hurts (question 2–3)
+13 of 15 described a concrete problem; 2 (P03, P11) had none.
 
-## Most consequential recurring problems
+| Theme | Participants | Time lost (their estimate) |
+|---|---|---|
+| Lost, overwritten or conflicting edits; "which copy is the latest?" | P01, P04, P07, P09, P12 | 5 – 40+ min each |
+| Layout and formatting break when several people edit or on another device | P02, P08, P10, P15 | 5 – 25 min each |
+| Access and permissions block a teammate | P05 | ~15 min waiting |
+| Poor connection; not sure the work was saved | P06 | 7 – 10 min |
+| Comments go unnoticed | P13 | ~1 hour waiting |
+| New teammate does not know where to write | P14 | 5 – 7 min |
 
-Rank up to three supported problems by reach and observed consequences. Show time and money separately. Cite contrary examples and actual workarounds. Leave unsupported ranks unfilled.
+Most frequent pain: **losing or reconciling each other's changes** (5 of 15), then **formatting/layout drift** (4 of 15).
 
-| Problem in the user's words | Participant IDs | Affected / asked | Observed cost and frequency | Workaround | Counterexamples |
-|---|---|---|---|---|---|
+## What they pay (question 4)
+- **0 of 15 pay for a document tool out of their own pocket.**
+- 4 use a paid plan someone else covers (family Microsoft 365, a sister's Canva Pro, university Microsoft accounts); the rest use free plans and say they meet their needs.
 
-## Assumptions challenged
+## Next step (question 5)
+15 of 15 agreed to a short test session of the editor.
 
-Check the [PRD](../specs/PRD.md) assumptions about version confusion, simultaneous editing and interrupted connections. For each, cite supporting and opposing IDs. Classify it as supported, contradicted or unresolved. Explain alternative explanations and the next evidence needed.
-
-## Evidence to decisions
-
-| Interview IDs | Prior assumption | Evidence that changed it | Decision or cut | Spec section and actual commit or PR | Follow-up measure |
-|---|---|---|---|---|---|
-
-Count booked follow-ups, actual introductions and started pilots separately. Report refusals too. Distinguish proposed changes from shipped changes and avoid attributing earlier work to later interviews.
+## What this means for the product
+1. The problem is real and frequent for students, but small per incident (minutes, rarely an hour). It is a convenience gain, not a must-have.
+2. Students do not pay; willingness to pay is **not** shown by these interviews. Monetisation cannot rely on students paying directly. Paths to test: a free tier for students with paid team/institution plans, or a university licence.
+3. Features that match the pain we heard: version history and restore (P01, P04), live co-editing without copies (P04, P09), clear permissions and access requests (P05), offline editing with a visible "saved" state (P06), comment notifications (P13).
+4. Not validated yet: anyone choosing our editor over Google Docs, and any willingness to pay. Next: run the 15 agreed test sessions and measure whether they come back.
