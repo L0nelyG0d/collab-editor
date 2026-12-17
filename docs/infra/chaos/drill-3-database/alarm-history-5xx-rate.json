@@ -1,0 +1,20 @@
+{
+  "AlarmHistoryItems": [
+    {
+      "AlarmName": "collab-editor-prod-5xx-rate",
+      "AlarmType": "MetricAlarm",
+      "Timestamp": "2026-12-17T17:53:38.653000+05:00",
+      "HistoryItemType": "StateUpdate",
+      "HistorySummary": "Alarm updated from ALARM to OK",
+      "HistoryData": "{\"version\":\"1.0\",\"oldState\":{\"stateValue\":\"ALARM\",\"stateReason\":\"Threshold Crossed: 2 out of the last 3 datapoints [86.11111111111111 (17/12/26 12:48:00), 97.14285714285714 (17/12/26 12:47:00)] were greater than the threshold (5.0) (minimum 2 datapoints for OK -> ALARM transition).\",\"stateReasonData\":{\"version\":\"1.0\",\"queryDate\":\"2026-12-17T12:51:38.649+0000\",\"startDate\":\"2026-12-17T12:46:00.000+0000\",\"period\":60,\"recentDatapoints\":[0.0,97.14285714285714,86.11111111111111],\"threshold\":5.0,\"evaluatedDatapoints\":[{\"timestamp\":\"2026-12-17T12:48:00.000+0000\",\"value\":86.11111111111111},{\"timestamp\":\"2026-12-17T12:47:00.000+0000\",\"value\":97.14285714285714}]}},\"newState\":{\"stateValue\":\"OK\",\"stateReason\":\"Threshold Crossed: 2 out of the last 3 datapoints [0.0 (17/12/26 12:50:00), 0.0 (17/12/26 12:49:00)] were not greater than the threshold (5.0) (minimum 2 datapoints for ALARM -> OK transition).\",\"stateReasonData\":{\"version\":\"1.0\",\"queryDate\":\"2026-12-17T12:53:38.650+0000\",\"startDate\":\"2026-12-17T12:48:00.000+0000\",\"period\":60,\"recentDatapoints\":[86.11111111111111,0.0,0.0],\"threshold\":5.0,\"evaluatedDatapoints\":[{\"timestamp\":\"2026-12-17T12:50:00.000+0000\",\"value\":0.0},{\"timestamp\":\"2026-12-17T12:49:00.000+0000\",\"value\":0.0}]}}}"
+    },
+    {
+      "AlarmName": "collab-editor-prod-5xx-rate",
+      "AlarmType": "MetricAlarm",
+      "Timestamp": "2026-12-17T17:51:38.653000+05:00",
+      "HistoryItemType": "StateUpdate",
+      "HistorySummary": "Alarm updated from OK to ALARM",
+      "HistoryData": "{\"version\":\"1.0\",\"oldState\":{\"stateValue\":\"OK\",\"stateReason\":\"Threshold Crossed: 2 out of the last 3 datapoints [0.0 (17/12/26 12:17:00), 0.0 (17/12/26 12:16:00)] were not greater than the threshold (5.0) (minimum 2 datapoints for ALARM -> OK transition).\",\"stateReasonData\":{\"version\":\"1.0\",\"queryDate\":\"2026-12-17T12:20:38.652+0000\",\"startDate\":\"2026-12-17T12:15:00.000+0000\",\"period\":60,\"recentDatapoints\":[40.625,0.0,0.0],\"threshold\":5.0,\"evaluatedDatapoints\":[{\"timestamp\":\"2026-12-17T12:17:00.000+0000\",\"value\":0.0},{\"timestamp\":\"2026-12-17T12:16:00.000+0000\",\"value\":0.0}]}},\"newState\":{\"stateValue\":\"ALARM\",\"stateReason\":\"Threshold Crossed: 2 out of the last 3 datapoints [86.11111111111111 (17/12/26 12:48:00), 97.14285714285714 (17/12/26 12:47:00)] were greater than the threshold (5.0) (minimum 2 datapoints for OK -> ALARM transition).\",\"stateReasonData\":{\"version\":\"1.0\",\"queryDate\":\"2026-12-17T12:51:38.649+0000\",\"startDate\":\"2026-12-17T12:46:00.000+0000\",\"period\":60,\"recentDatapoints\":[0.0,97.14285714285714,86.11111111111111],\"threshold\":5.0,\"evaluatedDatapoints\":[{\"timestamp\":\"2026-12-17T12:48:00.000+0000\",\"value\":86.11111111111111},{\"timestamp\":\"2026-12-17T12:47:00.000+0000\",\"value\":97.14285714285714}]}}}"
+    }
+  ]
+}

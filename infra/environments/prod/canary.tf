@@ -145,7 +145,8 @@ resource "aws_cloudwatch_metric_alarm" "prod_canary_down" {
 }
 
 # The canary itself stopped: throttled, failing, or its rule disabled. Read from
-# its own metric, so it covers every cause. 10 minutes without one result.
+# its own metric, so it covers every cause. Two 5-minute periods without a result;
+# CloudWatch may reuse older results first, so the page can take 15-20 minutes.
 resource "aws_cloudwatch_metric_alarm" "prod_canary_silent" {
   count               = local.canary_count
   alarm_name          = "${local.name}-canary-silent"

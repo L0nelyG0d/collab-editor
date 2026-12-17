@@ -51,7 +51,7 @@ other values are gauges or cumulative pool statistics.
 | Alarm | Condition | Why this threshold |
 |---|---|---|
 | `collab-editor-prod-canary-down` | a failed probe of the public `/healthz` in each of two 30 s periods in a row; missing data keeps the state | The fast outage signal (#369). It sees what users see: DNS, TLS, ALB, Traefik, app and database. A gap under about 15 s, such as a pod replaced in 4 s, pages nobody; from 16 s it may page, and an outage of a minute or more always does. Two unrelated failed probes in adjacent periods also page: watch `ProbeSuccess` in the first week, and ask for 3 periods if that happens. |
-| `collab-editor-prod-canary-silent` | no probe results for 10 minutes | The canary itself stopped, so an outage would page only through `down`. Not an outage. |
+| `collab-editor-prod-canary-silent` | no probe results for two 5-minute periods; the page may take 15–20 minutes, because CloudWatch first reuses older results | The canary itself stopped, so an outage would page only through `down`. Not an outage. |
 | `collab-editor-prod-down` | target group `HealthyHostCount` < 1 for 1 minute; missing data counts as down | The ALB checks `/healthz` every 15 s through Traefik to the prod pods and marks a target unhealthy after 3 failures. No healthy target means every user gets 502/503. |
 | `collab-editor-prod-5xx-rate` | (target 5xx + ALB 5xx) / requests > 5 % in 2 of 3 minutes, only minutes with ≥ 20 requests count | ALB 5xx (502/503/504) covers crashed or unreachable pods, target 5xx covers app errors. The request floor stops one failed request on a quiet night from paging. |
 | `collab-editor-prod-latency-p95` | `TargetResponseTime` p95 > 1 s in 3 of 5 minutes | Latency SLO for API and page requests. For WebSockets the metric is the time to the `101` upgrade, so open editor sessions do not inflate it. |
@@ -60,11 +60,11 @@ Thresholds are Terraform variables (`alert_5xx_percent`, `alert_min_requests_per
 
 **Time to the phone (target < 2 minutes).**
 
-| Alarm | Measured on 2026-12-16 (#344) | Expected |
+| Alarm | Measured | Expected |
 |---|---|---|
-| `canary-down` | not yet: needs the owner's apply and a repeat of drill 1B | about 1–1.5 minutes: up to 15 s to the next probe, the rest of two 30 s periods, then seconds for the evaluation, SNS, Lambda and Telegram; about 100 s at worst |
-| `down` | 3 m 46 s | 3–4 minutes: CloudWatch evaluated the ALB's one-minute metric about 3 minutes late. It is the second, independent outage path |
-| `5xx-rate` | 5 m 27 s | 4–6 minutes: two bad minutes plus the same delay. The canary does not shorten this: errors of single routes leave `/healthz` at 200 |
+| `canary-down` | **70 s** on 2026-12-17 (no pod, [drill 1B repeat](../docs/infra/chaos/drill-1b-repeat/README.md)) and **89 s** (database unreachable, [drill 3](../docs/infra/chaos/drill-3-database/README.md)) | about 1–1.5 minutes: up to 15 s to the next probe, the rest of two 30 s periods, then seconds for the evaluation, SNS, Lambda and Telegram; about 100 s at worst |
+| `down` | 3 m 46 s on 2026-12-16, 3 m 32 s on 2026-12-17 | 3–4 minutes: CloudWatch evaluated the ALB's one-minute metric about 3 minutes late. It is the second, independent outage path |
+| `5xx-rate` | 5 m 27 s on 2026-12-16 (AI errors), 3 m 54 s on 2026-12-17 (full outage) | 4–6 minutes: two bad minutes plus the same delay. The canary does not shorten this: errors of single routes leave `/healthz` at 200 |
 
 Latency is a slower SLO signal by design (3 of 5 minutes). A full outage therefore pages twice: first `canary-down`, then `down`.
 
@@ -147,7 +147,7 @@ Slow-query logging (#190): once the owner has applied the parameter group (`_doc
 There is no separate alarm: a job that fails logs `job failed; retrying` at warn level, and one that used up its attempts logs `job dead` at error level with its kind, id and last error, so it counts in the responder's app error logs (below). Grafana Explore → Loki: `{namespace="collab-prod", container="app"} |= "job "`. In the database: `SELECT id, kind, attempts, last_error, finished_at FROM jobs WHERE state = 'dead' ORDER BY id DESC LIMIT 20;`. Fix the cause, then queue it again: `UPDATE jobs SET state = 'queued', attempts = 0, run_at = now(), finished_at = NULL WHERE id = ...;`. A purge job that is dead is harmless for an hour: the next hour enqueues its own (README, "Background jobs").
 
 **Canary (#369)**
-`canary-down` alone, with `down` still OK several minutes later, points in front of the pods: DNS, the certificate, the HTTPS listener or routing. Its probes: `aws logs tail /aws/lambda/collab-editor-prod-canary --profile collab --region ap-southeast-2 --since 10m` (a line per failed probe, with the HTTP status or error type). To stop it: `aws events disable-rule --name collab-editor-prod-canary --profile collab --region ap-southeast-2`; `canary-down` then keeps its last state, and `canary-silent` pages after about 10 minutes.
+`canary-down` alone, with `down` still OK several minutes later, points in front of the pods: DNS, the certificate, the HTTPS listener or routing. Its probes: `aws logs tail /aws/lambda/collab-editor-prod-canary --profile collab --region ap-southeast-2 --since 10m` (a line per failed probe, with the HTTP status or error type). To stop it: `aws events disable-rule --name collab-editor-prod-canary --profile collab --region ap-southeast-2`; `canary-down` then keeps its last state, and `canary-silent` pages after about 10 to 20 minutes.
 
 On the first apply `canary-silent` may page 🔴 once, because there are no results yet; ✅ follows when the first ones arrive. To remove the canary: `terraform destroy` with `-target` on the resources of `canary.tf` only, with the owner's approval.
 

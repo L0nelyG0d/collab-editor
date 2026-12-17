@@ -1,0 +1,9 @@
+[INFO]	2026-12-17T12:48:25.255Z	1087861e-a1b9-492f-b7fa-94847b178ecf	{"msg": "alert sent", "alarm": "collab-editor-prod-canary-down", "state": "ALARM"}
+[INFO]	2026-12-17T12:48:29.769Z	1087861e-a1b9-492f-b7fa-94847b178ecf	{"msg": "diagnosis sent", "alarm": "collab-editor-prod-canary-down"}
+[INFO]	2026-12-17T12:49:49.404Z	22d29cfc-ad45-4cbc-b0ea-c91217b9525d	{"msg": "alert sent", "alarm": "collab-editor-prod-canary-down", "state": "OK"}
+[INFO]	2026-12-17T12:50:17.087Z	dc3d9e62-f16c-4413-9715-360756473629	{"msg": "alert sent", "alarm": "collab-editor-prod-down", "state": "ALARM"}
+[INFO]	2026-12-17T12:50:19.104Z	dc3d9e62-f16c-4413-9715-360756473629	{"msg": "diagnosis sent", "alarm": "collab-editor-prod-down"}
+[INFO]	2026-12-17T12:51:40.971Z	d8451a80-d059-48d7-917c-fcf8d54c9bf1	{"msg": "alert sent", "alarm": "collab-editor-prod-5xx-rate", "state": "ALARM"}
+[INFO]	2026-12-17T12:51:42.882Z	d8451a80-d059-48d7-917c-fcf8d54c9bf1	{"msg": "diagnosis sent", "alarm": "collab-editor-prod-5xx-rate"}
+[INFO]	2026-12-17T12:52:17.211Z	689d9f37-68c1-49c0-95a0-7ae313e093e6	{"msg": "alert sent", "alarm": "collab-editor-prod-down", "state": "OK"}
+[INFO]	2026-12-17T12:53:40.149Z	d11bd49a-103f-45dd-a928-2d372c6701ea	{"msg": "alert sent", "alarm": "collab-editor-prod-5xx-rate", "state": "OK"}
