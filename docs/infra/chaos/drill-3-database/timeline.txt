@@ -1,0 +1,8 @@
+12:46:40 preflight: alarms not OK=0, healthz=200, deploys running=0, owner and open=t; collab-editor-795cbf4d4d-cmrzb restarts=0 ready=true
+12:46:56 T0: database closed to new connections; sessions ended: 2
+12:48:35 canary-down page and diagnosis are out (T0+104s)
+12:48:38 pods during the outage: collab-editor-795cbf4d4d-cmrzb restarts=0 ready=false
+12:48:42 database reopened (T0+114s)
+12:48:52 healthz 200
+12:49:58 pods after: collab-editor-795cbf4d4d-cmrzb restarts=0 ready=true; open: t
+12:53:22 end of observation

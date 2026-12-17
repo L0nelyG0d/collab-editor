@@ -1,0 +1,4 @@
+32 http request
+31 healthz: database ping
+21 job queue
+1 internal error

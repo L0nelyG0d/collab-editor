@@ -269,6 +269,6 @@ kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spe
 | Loki read token in SSM + `oncall_loki_url/user` + apply (#132, P-37) | app error counts in Telegram diagnoses | section 4 |
 | Tracing Secret + values flag (#117) | traces in Tempo | section 12 |
 | #190 RDS parameter group apply | slow-query log | `_docs/deploy.md` "Database parameters" |
-| Decide on alert latency (P-36, #369) | pages arrive in 4-5 min, target was 2 | `_docs/problems.md` |
+| Decide on the 5xx alert latency (P-36, #369) | outages page in 70-89 s; errors of single routes still take 4-5 min, target was 2 | `_docs/problems.md` |
 
 **Not confirmed from the repository:** whether the RED dashboard Terraform (`aws_cloudwatch_dashboard.red`) and the Grafana steps were applied. The repo describes them but does not record the live state.

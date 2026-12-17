@@ -62,7 +62,7 @@ Thresholds are Terraform variables (`alert_5xx_percent`, `alert_min_requests_per
 
 | Alarm | Measured | Expected |
 |---|---|---|
-| `canary-down` | **70 s** on 2026-12-17 ([drill 1B repeat](../docs/infra/chaos/drill-1b-repeat/README.md)) | about 1–1.5 minutes: up to 15 s to the next probe, the rest of two 30 s periods, then seconds for the evaluation, SNS, Lambda and Telegram; about 100 s at worst |
+| `canary-down` | **70 s** on 2026-12-17 (no pod, [drill 1B repeat](../docs/infra/chaos/drill-1b-repeat/README.md)) and **89 s** (database unreachable, [drill 3](../docs/infra/chaos/drill-3-database/README.md)) | about 1–1.5 minutes: up to 15 s to the next probe, the rest of two 30 s periods, then seconds for the evaluation, SNS, Lambda and Telegram; about 100 s at worst |
 | `down` | 3 m 46 s on 2026-12-16, 3 m 32 s on 2026-12-17 | 3–4 minutes: CloudWatch evaluated the ALB's one-minute metric about 3 minutes late. It is the second, independent outage path |
 | `5xx-rate` | 5 m 27 s on 2026-12-16 (AI errors), 3 m 54 s on 2026-12-17 (full outage) | 4–6 minutes: two bad minutes plus the same delay. The canary does not shorten this: errors of single routes leave `/healthz` at 200 |
 
