@@ -15,7 +15,7 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 |---|---|---|---|---|---|
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 | P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in review | PR #372, `issue-363-trash-rerender` |
-| P-36 | P2 | Telegram alerts miss the 2-minute target: 3m46s (down), 5m27s (5xx) | #369 | canary live, outage page measured at 70 s and 89 s; evidence in review, 5xx path open | `issue-369-drill-evidence` |
+| P-36 | P2 | Telegram alerts miss the 2-minute target: 3m46s (down), 5m27s (5xx) | #369 | canary live, outage page measured at 70 s and 89 s (PR #380); 5xx path open, needs a decision | - |
 
 ## Details
 

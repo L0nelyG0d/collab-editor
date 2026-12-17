@@ -367,6 +367,7 @@ out="$(render --set tracing.enabled=false)" || fail "tracing.enabled=false does 
 ! grep -qE 'OTEL_|OTLP_|TRACE_SAMPLE_RATIO' <<<"$out" || fail "prod renders tracing variables while tracing.enabled is false"
 out="$(render_ns collab-prod)" || fail "collab-prod does not render: $out"
 grep -q -- '- name: OTEL_EXPORTER_OTLP_ENDPOINT$' <<<"$out" || fail "collab-prod does not render tracing (#381)"
+grep -A1 -- '- name: TRACE_SAMPLE_RATIO$' <<<"$out" | grep -q 'value: "1"' || fail "collab-prod does not keep every trace (#381)"
 out="$(render --set tracing.enabled=true --set tracing.sampleRatio=0.2)" || fail "tracing.enabled=true does not render: $out"
 dep="$(template deployment.yaml <<<"$out")"
 for var in OTEL_EXPORTER_OTLP_ENDPOINT OTLP_AUTHORIZATION; do

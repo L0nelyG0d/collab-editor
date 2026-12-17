@@ -3,8 +3,9 @@ appEnv: production
 
 # Traces to Grafana Cloud Tempo (#381). The endpoint and token are only in the
 # Secret otel-traces. Every request is kept while traffic is a few users, so
-# any trace_id in a log opens in Tempo; go back to the default "0.05" before a
-# load test or real traffic (_docs/alerts.md, "Traces").
+# the trace_id of a log line that has a span_id opens in Tempo (/healthz gets
+# no span); go back to the default "0.05" before a load test or real traffic
+# (_docs/alerts.md, "Traces").
 tracing:
   enabled: true
   sampleRatio: "1"

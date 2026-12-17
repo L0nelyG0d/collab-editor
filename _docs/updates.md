@@ -8,7 +8,7 @@ Section A checked against `625f873` on 2026-12-16. Section B contains earlier pr
 
 | Area | Evidence on main | Remaining work |
 |---|---|---|
-| Observability §3.5 | [Metrics, logs, alarms and tracing](alerts.md). #348 added opt-in Go tracing. | Keep proxy tracing off pending #358. Live OTLP setup and verification require the owner. |
+| Observability §3.5 | [Metrics, logs, alarms and tracing](alerts.md). #348 added opt-in Go tracing. | Keep proxy tracing off pending #358. Production tracing is switched on by #381; the check in Tempo follows its deploy. |
 | Load tests §2.6 | [Suite and local results](../docs/load-testing/REPORT.md) distinguish measured and extrapolated tiers. | #346 needs seven real AWS tiers. ADR 0001 limits testing to free runs. Record the RDS limit (#190). |
 | Replicas §3.4 | #335 added optional PostgreSQL fan-out for updates and cursors. [ADR 0001](decisions/0001-capacity-100k.md) records alternatives. | Access revocation crosses pods (#185); keep one replica until the rollout checks (#189) are complete. |
 | Background jobs | #329 added a [PostgreSQL queue](../backend/jobs.go) and periodic purge. | RDS parameter rollout and verification are separate (#190). |
