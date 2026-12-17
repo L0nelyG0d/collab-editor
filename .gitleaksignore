@@ -3,3 +3,12 @@
 # Made-up LOADTEST_PASSWORD of the load-test suite's run.sh test (#210),
 # moved into a constant in the next commits.
 6e131cf6ea8598dc84a5fbf09054c08a31863dcb:docs/load-testing/test/run.test.mjs:generic-api-key:62
+# The same fake secret32 of TestConfigFromEnv in later commits (#393).
+46f365295eb66b99dd0dcf9cffb0411a7439ce4e:backend/server_test.go:generic-api-key:65
+e6bf37890cb5f0fa3f503f8eb70e9b3dc628de80:backend/server_test.go:generic-api-key:65
+43d12086654f0ef56a10902022a03e5cb2bd2815:backend/server_test.go:generic-api-key:64
+cd74b65f106873663ae272569f5e93419610c5a2:backend/server_test.go:generic-api-key:64
+24dd1f9ad18709777776cf5be75f3529f3315d2e:backend/server_test.go:generic-api-key:64
+edb4dc735ddc45379be39ef7c26735c7445968dc:backend/server_test.go:generic-api-key:64
+6c0fdcd9be07794d99a210d5560692967242bf74:backend/server_test.go:generic-api-key:64
+69c0fcdf2e6d5a6309bdc9210f606d7111b70701:backend/server_test.go:generic-api-key:64

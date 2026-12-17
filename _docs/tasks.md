@@ -61,3 +61,4 @@ Issue numbers match task numbers. Worked in order, no dates.
 | 344 | Chaos Game Day: 2 failure drills, postmortem-01 and RUNBOOKS for the top 5 failures (course §3.6) | 70, 71 | feature, infra, observability |
 | 347 | Reconcile the problem register, README and course progress with main | — | documentation, infra |
 | 391 | README: system-context diagram from ARCHITECTURE.md | - | documentation, infra |
+| 393 | gitleaks: allowlist of the fake secret32 in server_test.go | - | bug, security, chore |
