@@ -143,9 +143,10 @@
     <table>
       <tr><th>Step</th><th>Status</th><th>Evidence / gap</th></tr>
       <tr><td>Problem, users, roles, scope · Mom Test script</td><td><span class="chip ok">done</span></td><td>docs/specs/PRD.md (#268) · cusdev-script.md (PR #367)</td></tr>
-      <tr><td>15 interviews with students who co-wrote a document</td><td><span class="chip ok">done</span></td><td>cusdev-log.md, cusdev-synthesis.md (PR #387, #331)</td></tr>
-      <tr><td>gstack validation trail</td><td><span class="chip mid">started</span></td><td>office-hours run without founders, memo is a draft (#330)</td></tr>
-      <tr><td>Demand / willingness-to-pay proofs · teardown · 20 external users</td><td><span class="chip no">not done</span></td><td>#332 · #333 (unit economics drafted on assumptions) · #334</td></tr>
+      <tr><td>15 interviews with student co-writers</td><td><span class="chip ok">done</span></td><td>cusdev-log.md, cusdev-synthesis.md (PR #387, #331)</td></tr>
+      <tr><td>gstack validation trail</td><td><span class="chip ok">done</span></td><td>4 agent-run reviews, no founder answers (#330)</td></tr>
+      <tr><td>Teardown, kill criteria, unit economics</td><td><span class="chip ok">done</span></td><td>competitors.md; prices are assumptions (#333)</td></tr>
+      <tr><td>Willingness-to-pay proofs · 20 external users</td><td><span class="chip no">not done</span></td><td>#332 · #334</td></tr>
     </table>
     <p class="note" style="margin-top:10px">Each incident costs minutes, rarely an hour. 4 of 15 use a paid plan someone else covers. Next test: a free student tier with paid team or university plans.</p>
     <div class="foot"><span>Source: docs/product/cusdev-synthesis.md (15 interviews), GitHub issues #330–#334</span><span>3</span></div>
@@ -374,15 +375,14 @@
           <li><span class="no">✗</span> Real AWS load runs 25K–100K (#346)</li>
           <li><span class="no">✗</span> Third external API: Resend (#340)</li>
           <li><span class="mid">~</span> HPA with 2+ replicas in prod (#189)</li>
-          <li><span class="no">✗</span> Restore drill (#343), plan previews (#342)</li>
+          <li><span class="no">✗</span> Terraform plan previews on pull requests (#342)</li>
         </ul>
       </div>
       <div class="col">
         <h2>Product</h2>
         <ul>
-          <li><span class="mid">~</span> gstack trail: office-hours drafted, reviews not run (#330)</li>
           <li><span class="no">✗</span> Demand and willingness-to-pay proofs (#332)</li>
-          <li><span class="mid">~</span> Teardown, kill criteria; unit economics on assumptions (#333)</li>
+          <li><span class="mid">~</span> Unit economics: real costs, but prices are assumptions (#333)</li>
           <li><span class="no">✗</span> 20 external users and iteration log (#334)</li>
         </ul>
         <p class="note" style="margin-top:8px">Next: run the 15 agreed test sessions and measure whether people come back (cusdev-synthesis.md).</p>
@@ -401,7 +401,7 @@
     <table style="font-size:20px">
       <tr><td style="width:190px"><b style="color:#C2255C">Product</b></td><td>Live in production; 15 interviews confirm the pain, willingness to pay is not shown</td><td><span class="chip no">weakest</span></td></tr>
       <tr><td><b style="color:#6D3BD1">Development</b></td><td>Spec-first, OpenAPI contract, QA and red-team agents, 2 of 3 resilient APIs, load tested locally to 10K</td><td><span class="chip mid">partial</span></td></tr>
-      <tr><td><b style="color:#0B6E99">Infrastructure</b></td><td>EKS + RDS in Terraform, TLS A+, traces, logs, dashboards, phone alerts with AI diagnosis, chaos drills, AWS WAF</td><td><span class="chip ok">strongest</span></td></tr>
+      <tr><td><b style="color:#0B6E99">Infrastructure</b></td><td>EKS + RDS in Terraform, TLS A+, traces, logs, dashboards, phone alerts with AI diagnosis, chaos and restore drills, AWS WAF</td><td><span class="chip ok">strongest</span></td></tr>
     </table>
     <p style="font-weight:700;font-size:34px;margin-top:34px">Thank you. Questions?</p>
     <p class="note">Details: presentation/product-info.md · dev-info.md · infra-info.md</p>

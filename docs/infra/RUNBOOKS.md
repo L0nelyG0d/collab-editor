@@ -73,7 +73,7 @@ If an alarm did not reach Telegram at all, start with "Alert did not arrive" in 
 - RDS not `available`: wait for the operation the console shows; the pods become ready by themselves once `/healthz` passes (no restart needed, liveness does not depend on the database).
 - Out of connections: find who holds them (`SELECT usename, datname, state, count(*) FROM pg_stat_activity GROUP BY 1,2,3 ORDER BY 4 DESC;`). A load test or dev rollout on the shared instance is the usual cause: stop it. Do not raise `db.maxConns` above what `replicas × maxConns + LISTEN + dev` fits in `max_connections`.
 - Never drain two nodes at once while PgBouncer runs with two replicas (connection peak above `max_connections`, `_docs/deploy.md`).
-- Restore from backup only for data loss, never for an outage, and only with the owner (backups and the restore drill are #343).
+- Restore from backup only for data loss, never for an outage, and only with the owner (steps and measured times: [backup-restore-drill.md](backup-restore-drill.md)).
 
 **Recovered when** `/healthz` returns 200, the RDS error log is quiet, and `DatabaseConnections` is back under the limit with room.
 

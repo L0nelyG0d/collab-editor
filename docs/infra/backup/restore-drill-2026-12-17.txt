@@ -1,0 +1,42 @@
+Restore drill, 2026-12-17, UTC. Columns: kind|name|value
+
+== times
+restore point 2026-12-17T17:17:59+00:00
+requested 2026-12-17T17:26:04Z
+creating 2026-12-17T17:27:15Z
+configuring-enhanced-monitoring 2026-12-17T17:31:48Z
+backing-up 2026-12-17T17:32:59Z
+available 2026-12-17T17:37:43Z
+first query 2026-12-17T17:37:51Z
+verified 2026-12-17T17:38:05Z
+delete requested 2026-12-17T17:38:30Z
+deleted 2026-12-17T17:40:12Z
+
+== production (read-only)
+server|16.13|false|on
+table|doc_members|6
+table|documents|24
+table|documents total|24
+table|documents unchanged since|24
+table|doc_updates (documents unchanged since)|464
+table|doc_versions|0
+table|users|37
+table|users total|37
+schema|6
+newest_write|2026-12-17 16:56:15.003647+00
+
+== restored copy
+server|16.13|false|on
+table|doc_members|6
+table|documents|24
+table|documents total|24
+table|documents unchanged since|24
+table|doc_updates (documents unchanged since)|464
+table|doc_versions|0
+table|users|37
+table|users total|37
+schema|6
+newest_write|2026-12-17 16:56:15.003647+00
+
+== document fingerprints
+production rows: 24, restored rows: 24, differences: 0
