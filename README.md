@@ -143,6 +143,39 @@ Look at the queue with `SELECT kind, state, count(*) FROM jobs GROUP BY 1, 2;` a
 
 ## Architecture
 
+System context, from [`docs/specs/ARCHITECTURE.md`](docs/specs/ARCHITECTURE.md) §1:
+
+```mermaid
+flowchart LR
+  user([Browser: React + TipTap + Yjs<br/>IndexedDB offline copy])
+  subgraph AWS["AWS ap-southeast-2"]
+    alb[ALB]
+    subgraph EKS["EKS cluster"]
+      traefik[Traefik ingress<br/>edge rate limit]
+      app[Go server<br/>REST + sync WebSocket + SPA]
+      pgb[(PgBouncer<br/>optional, #186)]
+    end
+    rds[(RDS PostgreSQL)]
+    sm[Secrets Manager]
+    cw[CloudWatch alarms]
+    lambda[Lambda on-call responder]
+  end
+  gemini[Gemini API]
+  tg[Telegram]
+  graf[Grafana Cloud<br/>logs + metrics]
+
+  user -- HTTPS/HTTP + WSS/WS --> alb --> traefik --> app
+  app --> pgb --> rds
+  app -. direct when PgBouncer is off .-> rds
+  app -- AI actions --> gemini
+  sm -. runtime Secret at deploy .-> app
+  alb -- metrics --> cw -- SNS --> lambda --> tg
+  app -- logs via Alloy --> graf
+  lambda -- reads logs --> graf
+```
+
+Request and sync flow inside the app:
+
 ```mermaid
 flowchart LR
     B["Browser · React and TipTap"] <-->|Yjs| I[(IndexedDB)]
