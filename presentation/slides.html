@@ -88,14 +88,22 @@
     <tr><th>Step</th><th>Status</th><th>Evidence / gap</th></tr>
     <tr><td>Problem, users, roles, scope written</td><td class="ok">✅ done</td><td>docs/specs/PRD.md (#268)</td></tr>
     <tr><td>Mom Test interview script</td><td class="ok">✅ done</td><td>docs/product/cusdev-script.md (PR #367)</td></tr>
-    <tr><td>15 interviews, log and synthesis</td><td class="no">❌ 0 interviews</td><td>Log and synthesis are empty templates (#331)</td></tr>
+    <tr><td>15 interviews, log and synthesis</td><td class="ok">✅ 15 done</td><td>docs/product/cusdev-log.md, cusdev-synthesis.md (#331)</td></tr>
     <tr><td>gstack validation trail</td><td class="no">❌ not run</td><td>#330</td></tr>
     <tr><td>3+ demand / willingness-to-pay proofs</td><td class="no">❌ not done</td><td>#332</td></tr>
     <tr><td>Teardown, kill criteria, unit economics</td><td class="no">❌ not done</td><td>#333</td></tr>
     <tr><td>20 external users, funnel, iteration log</td><td class="no">❌ not done</td><td>#334</td></tr>
   </table>
-  <p style="margin-top:16px">We invested in a production-grade product and platform first. Customer validation is the main gap: no traction numbers to report.</p>
-  <div class="foot"><span>Source: GitHub issues #330–#334, docs/product/</span><span>3</span></div>
+  <div class="row" style="margin-top:14px">
+    <div class="box" style="flex:1;font-size:16px"><b style="font-size:24px">15 / 15</b>target users</div>
+    <div class="box" style="flex:1;font-size:16px"><b style="font-size:24px">13 / 15</b>had a concrete problem</div>
+    <div class="box" style="flex:1;font-size:16px"><b style="font-size:24px">5 / 15</b>lost or merged edits, <span style="white-space:nowrap">5–40+ min</span></div>
+    <div class="box" style="flex:1;font-size:16px"><b style="font-size:24px">4 / 15</b>formatting broke, <span style="white-space:nowrap">5–25 min</span></div>
+    <div class="box" style="flex:1;font-size:16px"><b style="font-size:24px">0 / 15</b>pay themselves (4 on plans others pay)</div>
+    <div class="box" style="flex:1;font-size:16px"><b style="font-size:24px">15 / 15</b>agreed to a test session</div>
+  </div>
+  <p class="note" style="margin-top:10px">The pain is real but small per incident (minutes, rarely an hour). Willingness to pay is not shown. To test: a free student tier with paid team or university plans.</p>
+  <div class="foot"><span>Source: docs/product/cusdev-synthesis.md (15 interviews), GitHub issues #330–#334</span><span>3</span></div>
 </section>
 
 <!-- 4. Architecture -->
@@ -280,7 +288,6 @@
     <div class="col">
       <h2>Product</h2>
       <ul>
-        <li><span class="no">❌</span> 15 Mom Test interviews: script ready, 0 done (#331)</li>
         <li><span class="no">❌</span> gstack validation trail (#330)</li>
         <li><span class="no">❌</span> Demand and willingness-to-pay proofs (#332)</li>
         <li><span class="no">❌</span> Teardown, kill criteria, unit economics (#333)</li>
@@ -296,7 +303,7 @@
   <div class="part">Summary</div>
   <h1>Where we stand</h1>
   <table style="font-size:19px">
-    <tr><td><b>Product</b></td><td>Working product live in production; customer validation not started</td><td class="no">weakest</td></tr>
+    <tr><td><b>Product</b></td><td>Working product live in production; 15 interviews done, willingness to pay not shown</td><td class="no">weakest</td></tr>
     <tr><td><b>Development</b></td><td>Spec-first, OpenAPI contract, QA and red-team agents, 2 of 3 resilient APIs, load tested locally to 10K</td><td class="part-ok">partial</td></tr>
     <tr><td><b>Infrastructure</b></td><td>EKS + RDS in Terraform, TLS A+, traces, logs, dashboards, phone alerts with AI diagnosis, chaos drills</td><td class="ok">strongest</td></tr>
   </table>

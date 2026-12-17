@@ -34,7 +34,7 @@ From the repository's numbers, infrastructure at 100K target users comes to abou
 
 ## 3. Revenue side: all assumptions
 
-None of these numbers is validated. They are placeholders to be replaced after the interviews (#331) and the willingness-to-pay tests (#332).
+None of these numbers is validated. They are placeholders. The 15 interviews (#331) did not show willingness to pay: 0 of 15 pay for a document tool themselves ([synthesis](cusdev-synthesis.md)). They are to be replaced after the willingness-to-pay tests (#332).
 
 | Input | Value | Label |
 |---|---|---|

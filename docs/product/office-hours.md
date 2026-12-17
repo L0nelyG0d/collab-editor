@@ -24,6 +24,8 @@ The run is real but **incomplete**. Treat the memo below as DRAFT until a founde
 
 **From the repository:** no. There are no external users (#334), no interviews (`docs/product/cusdev-log.md` is an empty template, #331) and no payments. The follow-up, "How many target customers have you talked to in the last two weeks?", is answered by the repository with **0 recorded**.
 
+**Update (#331):** 15 Mom Test interviews are now recorded in [`cusdev-log.md`](cusdev-log.md), with the synthesis in [`cusdev-synthesis.md`](cusdev-synthesis.md). The answer above describes the repository on the day of this run.
+
 The skill's rule here: **no real outcome → memo session** (Q2, Q3, then a decision memo).
 
 ## Q2: status quo
@@ -52,7 +54,7 @@ The skill's rule here: **no real outcome → memo session** (Q2, Q3, then a deci
 
 | | Action | Number and date |
 |---|---|---|
-| A | Run the Mom Test interviews with the existing script (`docs/product/cusdev-script.md`) | 15 interviews by 2026-12-24 |
+| A | Run the Mom Test interviews with the existing script (`docs/product/cusdev-script.md`) | Done: 15 interviews in [`cusdev-log.md`](cusdev-log.md) (#331) |
 | B | Put collabeditor.com in front of one real team (a study group or a club) and watch them use it, without demoing it | 1 team, 1 real document, by 2026-12-21 |
 | C | Offer a pre-sale or a payment link to the people interviewed in A | 3 priced yeses, after A |
 
@@ -69,7 +71,7 @@ Status: DRAFT (founders have not answered Q2 and Q3 or approved the action)
 Mode: Discovery
 
 ## What we learned
-- The product is built and live, but has **no recorded user, interview or payment**.
+- The product is built and live, but has **no recorded user or payment**. Interviews: 15 recorded since this run, see [`cusdev-log.md`](cusdev-log.md) (#331).
 - The problem statement comes from the team (PRD §1), not from users.
 - The status quo (free shared editors) is strong. Nothing in the repository says why a team would switch.
 
@@ -77,7 +79,7 @@ Mode: Discovery
 Continue, but stop adding features until demand is checked. The next unit of work is talking to users, not code.
 
 ## The one action
-Run 15 Mom Test interviews with the existing script by **2026-12-24** and record each in `docs/product/cusdev-log.md`.
+Run 15 Mom Test interviews with the existing script and record each in [`cusdev-log.md`](cusdev-log.md). Done: 15 interviews logged (#331), synthesis in [`cusdev-synthesis.md`](cusdev-synthesis.md).
 
 ## KILL/CONTINUE
 By 2026-12-31, if fewer than 3 of the 15 people describe losing work or overwriting changes in the last month **and** agree to use collab-editor on a real document, change the segment or the problem.
