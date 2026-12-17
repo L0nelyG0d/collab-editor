@@ -16,16 +16,16 @@
 # (pg_advisory_xact_lock, pg_try_advisory_xact_lock), so they work here.
 enabled: false
 
-# edoburu/pgbouncer on Docker Hub (Alpine, PgBouncer 1.26.1; about 50M
+# edoburu/pgbouncer on Docker Hub (Alpine, PgBouncer 1.26.2; about 50M
 # pulls, rebuilt for every PgBouncer release), pinned to the multi-arch index
-# digest of tag v1.26.1-p0. The chart does not use the image's entrypoint:
+# digest of tag v1.26.2-p0. The chart does not use the image's entrypoint:
 # files/start.sh writes the config. Scanned with Trivy by
 # .github/workflows/pgbouncer.yml; the accepted findings, with reasons and an
 # expiry, are in .github/quality/pgbouncer-trivy.rego.
 image:
   repository: docker.io/edoburu/pgbouncer
-  tag: v1.26.1-p0  # for people; the digest is what is pulled
-  digest: sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
+  tag: v1.26.2-p0  # for people; the digest is what is pulled
+  digest: sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
   pullPolicy: IfNotPresent
 
 # The image's "postgres" user.

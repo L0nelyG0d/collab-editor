@@ -150,7 +150,8 @@ type geminiRequest struct {
 
 type geminiResponse struct {
 	Candidates []struct {
-		Content geminiContent `json:"content"`
+		FinishReason string        `json:"finishReason"`
+		Content      geminiContent `json:"content"`
 	} `json:"candidates"`
 }
 
@@ -203,6 +204,9 @@ func geminiText(data []byte) (string, error) {
 	}
 	if len(r.Candidates) == 0 {
 		return "", errAIEmpty
+	}
+	if r.Candidates[0].FinishReason == "MAX_TOKENS" {
+		return "", errors.New("ai: truncated answer")
 	}
 	var b strings.Builder
 	for _, p := range r.Candidates[0].Content.Parts {

@@ -3,4 +3,4 @@ name: pgbouncer
 description: In-cluster PgBouncer (transaction pooling) between collab-editor and RDS (#186)
 type: application
 version: 0.1.0
-appVersion: "1.26.1"
+appVersion: "1.26.2"
