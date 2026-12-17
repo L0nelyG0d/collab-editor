@@ -36,7 +36,7 @@ One region, one EKS cluster with dev and prod, one `t3.small` node, one `db.t4g.
 
 Check: $4.78 a day × 30.4 days = $145. Both ways of counting agree.
 
-Outside AWS: Grafana Cloud runs on a free trial until 31 December 2026, and the Gemini API has no bill here.
+Outside AWS: Grafana Cloud costs $0 (free trial, no card; the stack page shows it ending on 31 December 2026), and the Gemini API has no bill here.
 
 ## Idle against peak load test
 
@@ -55,7 +55,7 @@ Outside AWS: Grafana Cloud runs on a free trial until 31 December 2026, and the 
 
 A month with every tier run once is about **$176** ($146 + $30). Peak hours are expensive, but short: the idle baseline is still over 80 % of that month.
 
-These are upper estimates. The owner decided to keep the small database for all tiers (#190), so its larger class would not be bought.
+The owner decided to keep the small database for all tiers (#190), so the larger class in this estimate would not be bought. Reruns, or a long run that keeps the database CPU busy, would cost extra.
 
 Scaling in normal use is capped at 2 nodes. A second node costs about $0.034 an hour, $25 if it ran all month.
 
@@ -84,7 +84,7 @@ The budget `collab-editor-credit-guard` is in `infra/bootstrap/main.tf` and live
 
 | Alert | State on 2026-12-17 |
 |---|---|
-| 25 % actual | **Triggered** at $35.99 |
+| 25 % actual | **Triggered** (spend was $35.99) |
 | 50 %, 75 %, 90 % actual | OK |
 | 100 % forecast | OK, AWS has no forecast yet |
 
@@ -102,7 +102,7 @@ Cost in Sydney if it were on:
 | Web ACL | $5.00 |
 | Rate-based rule | $1.00 |
 | AWS managed common rule set | $1.00 |
-| Requests, $0.60 per million; about 70,000 a month now | $0.04 |
+| Requests, $0.60 per million; about 70,000 a month on average | $0.04 |
 | **Total** | **≈ $7** (about 5 % more) |
 
 The price is not the main reason. The common rule set blocks request bodies over 8 KB by default, which can hit large documents. It has to run in count-only mode on real traffic first, and there was no time for that before the defence.
@@ -110,9 +110,9 @@ The price is not the main reason. The common rule set blocks request bodies over
 What protects the site today:
 
 - **AWS Shield Standard**: network-level DDoS protection, on by default and free.
-- **Traefik**: 50 requests a second per client address, burst 100 (`ingress.rateLimit` in the Helm chart).
+- **Traefik**: 50 requests a second, burst 100, per client address on each of its 2 replicas, so up to 100 / 200 in total (`ingress.rateLimit` in the Helm chart).
 - **The app**: separate login and sign-up limits per address and per user (`backend/ratelimit.go`).
-- **Cost limit**: at most 2 nodes, so a flood cannot scale the bill without end.
+- **Cost limit**: at most 2 nodes, so a flood cannot add more servers. Load balancer and outbound traffic charges can still grow.
 
 **Remaining risk:** a flood from many addresses, each under the limit, can still overload the single app replica. Common attack patterns are not filtered before they reach the app.
 

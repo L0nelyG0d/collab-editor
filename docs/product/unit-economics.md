@@ -20,7 +20,7 @@ The setup is one region (ap-southeast-2), one EKS cluster with prod and dev name
 | Gemini API | $0 (Google AI Studio free tier) | `_docs/alerts.md` |
 | **Total, estimate** | **≈ $135 / month** | Paid from AWS Free Plan credits (`_docs/rules.md`) |
 
-A budget alert is set at **$100 / month** gross spend (`infra/bootstrap/variables.tf`, `budget_limit_usd`). The estimate above is higher than that. The real figure, read from AWS on 2026-12-17, is **≈ $146 a month** at idle: see [finops.md](../infra/finops.md) (#345). The model below still uses $135.
+A budget alert is set at **$100 / month** gross spend (`infra/bootstrap/variables.tf`, `budget_limit_usd`). The estimate above is higher than that. Calculated from the rates AWS billed (read on 2026-12-17), an idle month costs **≈ $146**: see [finops.md](../infra/finops.md) (#345). The model below still uses $135.
 
 ## 2. Cost as usage grows
 
@@ -56,7 +56,7 @@ The result depends entirely on the two assumptions. With $8 per seat and 5 % pay
 
 ## 4. What would make this real
 
-1. Replace section 1 with the real monthly cost, ≈ $146, from [finops.md](../infra/finops.md) (#345).
+1. Replace section 1 with the ≈ $146 a month calculated from billed rates in [finops.md](../infra/finops.md) (#345).
 2. Test willingness to pay in interviews and a pricing page or pre-sale, then replace section 3 (#331, #332).
 3. Run the 25K–100K tiers on AWS to measure nodes and database class per user, then replace section 2 (#346).
 4. Measure acquisition cost from the first 20 external users (#334).
