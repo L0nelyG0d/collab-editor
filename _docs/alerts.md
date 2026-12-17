@@ -1,6 +1,6 @@
 # Production alerts to Telegram and the AI On-Call Responder
 
-Course §2.4 (outage and SLO phone alerts, AI On-Call Responder) and §3.5 (SLO alert rules wired to the phone channel). Issues #70 (alerts) and #71 (responder). Terraform: `infra/environments/prod/alerts.tf`. Lambda: `infra/lambda/oncall/`. CI: `.github/workflows/oncall.yml`.
+Course §2.4 (outage and SLO phone alerts, AI On-Call Responder) and §3.5 (SLO alert rules wired to the phone channel). Issues #70 (alerts) and #71 (responder). Terraform: `infra/environments/prod/alerts.tf` and `canary.tf` (#369). Lambdas: `infra/lambda/oncall/`, `infra/lambda/canary/`. CI: `.github/workflows/oncall.yml`.
 
 ## How it works
 
@@ -41,7 +41,7 @@ Replace `joined_sockets` with `open_sockets`, `rooms`, `joins_in_progress`,
 nanoseconds spent waiting for a connection when the pool was empty. Frame counts are deltas since the previous record;
 other values are gauges or cumulative pool statistics.
 
-- The alarms use the ALB's own metrics, so no application code or agent is needed.
+- The alarms use the ALB's own metrics, so no application code or agent is needed. The exception is the canary (#369): EventBridge starts the Lambda `collab-editor-prod-canary` every minute; it probes `https://collabeditor.com/healthz` at 0, 15, 30 and 45 s and publishes each result at once as the high-resolution metric `CollabEditor/Canary` `ProbeSuccess` (1 = HTTP 200 with `{"status":"ok"}` within 7 s, 0 = anything else). Its alarms use the same SNS topic and on-call Lambda.
 - Dev has no public Ingress (`values-dev.yaml`), so everything on the ALB is production traffic.
 - Every alarm sends both **ALARM** (🔴) and **OK** (✅ recovered) messages. Right after the first `terraform apply` each alarm goes from "insufficient data" to OK once; that sends one ℹ️ "MONITORING OK" message per alarm, which is expected.
 - The message is plain text: state change, reason with the datapoints, time (UTC), region and a link to the alarm in the AWS console.
@@ -50,19 +50,32 @@ other values are gauges or cumulative pool statistics.
 
 | Alarm | Condition | Why this threshold |
 |---|---|---|
+| `collab-editor-prod-canary-down` | a failed probe of the public `/healthz` in each of two 30 s periods in a row; missing data keeps the state | The fast outage signal (#369). It sees what users see: DNS, TLS, ALB, Traefik, app and database. A gap under about 15 s, such as a pod replaced in 4 s, pages nobody; from 16 s it may page, and an outage of a minute or more always does. Two unrelated failed probes in adjacent periods also page: watch `ProbeSuccess` in the first week, and ask for 3 periods if that happens. |
+| `collab-editor-prod-canary-silent` | no probe results for 10 minutes | The canary itself stopped, so an outage would page only through `down`. Not an outage. |
 | `collab-editor-prod-down` | target group `HealthyHostCount` < 1 for 1 minute; missing data counts as down | The ALB checks `/healthz` every 15 s through Traefik to the prod pods and marks a target unhealthy after 3 failures. No healthy target means every user gets 502/503. |
 | `collab-editor-prod-5xx-rate` | (target 5xx + ALB 5xx) / requests > 5 % in 2 of 3 minutes, only minutes with ≥ 20 requests count | ALB 5xx (502/503/504) covers crashed or unreachable pods, target 5xx covers app errors. The request floor stops one failed request on a quiet night from paging. |
 | `collab-editor-prod-latency-p95` | `TargetResponseTime` p95 > 1 s in 3 of 5 minutes | Latency SLO for API and page requests. For WebSockets the metric is the time to the `101` upgrade, so open editor sessions do not inflate it. |
 
 Thresholds are Terraform variables (`alert_5xx_percent`, `alert_min_requests_per_minute`, `alert_latency_p95_seconds`).
 
-**Time to the phone (target < 2 minutes).** Prod down: up to 45 s until the health check marks the target unhealthy, then the next 1-minute datapoint, then a few seconds through SNS, Lambda and Telegram: about 1.5–2 minutes. 5xx: the second bad minute, about 2 minutes. Latency is a slower SLO signal by design (3 of 5 minutes).
+**Time to the phone (target < 2 minutes).**
+
+| Alarm | Measured on 2026-12-16 (#344) | Expected |
+|---|---|---|
+| `canary-down` | not yet: needs the owner's apply and a repeat of drill 1B | about 1–1.5 minutes: up to 15 s to the next probe, the rest of two 30 s periods, then seconds for the evaluation, SNS, Lambda and Telegram; about 100 s at worst |
+| `down` | 3 m 46 s | 3–4 minutes: CloudWatch evaluated the ALB's one-minute metric about 3 minutes late. It is the second, independent outage path |
+| `5xx-rate` | 5 m 27 s | 4–6 minutes: two bad minutes plus the same delay. The canary does not shorten this: errors of single routes leave `/healthz` at 200 |
+
+Latency is a slower SLO signal by design (3 of 5 minutes). A full outage therefore pages twice: first `canary-down`, then `down`.
 
 ## Cost (AWS Free Plan)
 
 | Item | Usage | Cost |
 |---|---|---|
 | CloudWatch alarms | 5 alarm metrics (the 5xx alarm's expression counts its 3 metrics) | free tier: 10 |
+| Canary alarms (#369) | 1 high-resolution alarm and 1 standard alarm | about $0.30 a month for the first, paid from the Free Plan credits (the free tier covers standard alarms only); the second is in the free tier |
+| Canary metric | 1 custom metric, about 173,000 `PutMetricData` calls a month | free tier: 10 metrics, 1 M requests |
+| Canary Lambda | 43,200 runs a month of about 46 s at 128 MB, about 250,000 GB-s | free tier: 400,000 GB-s; shared with every other Lambda in the account |
 | SNS | a few messages a day; Lambda deliveries | free tier: 1 M publishes |
 | Lambda | a few invocations a day, 128 MB | free tier: 1 M requests |
 | CloudWatch Logs | Lambda logs, 14-day retention | free tier: 5 GB |
@@ -101,7 +114,7 @@ Nothing in AWS changes until these are done. Profile `collab`, region `ap-southe
 
 The short first steps per alarm. The full runbooks for the top 5 failure modes, the real postmortem and the Chaos Game Day drill plan are in `docs/infra/` (#344): [RUNBOOKS.md](../docs/infra/RUNBOOKS.md), [postmortem-01.md](../docs/infra/postmortem-01.md), [chaos-game-day.md](../docs/infra/chaos-game-day.md).
 
-**🔴 prod down**
+**🔴 prod down (`canary-down` or `down`)**
 1. Open the app URL and `/healthz`. 503 from `/healthz` means the app cannot reach the database; 502/504 means no pod answers.
 2. `kubectl -n collab-prod get pods` and `kubectl -n collab-prod describe pod …`: CrashLoopBackOff, OOMKilled, image pull errors.
 3. Recent deploy? Check the last Deploy run in GitHub Actions. If it started the problem, roll back: `helm -n collab-prod rollback collab-editor`.
@@ -133,6 +146,11 @@ Slow-query logging (#190): once the owner has applied the parameter group (`_doc
 
 There is no separate alarm: a job that fails logs `job failed; retrying` at warn level, and one that used up its attempts logs `job dead` at error level with its kind, id and last error, so it counts in the responder's app error logs (below). Grafana Explore → Loki: `{namespace="collab-prod", container="app"} |= "job "`. In the database: `SELECT id, kind, attempts, last_error, finished_at FROM jobs WHERE state = 'dead' ORDER BY id DESC LIMIT 20;`. Fix the cause, then queue it again: `UPDATE jobs SET state = 'queued', attempts = 0, run_at = now(), finished_at = NULL WHERE id = ...;`. A purge job that is dead is harmless for an hour: the next hour enqueues its own (README, "Background jobs").
 
+**Canary (#369)**
+`canary-down` alone, with `down` still OK several minutes later, points in front of the pods: DNS, the certificate, the HTTPS listener or routing. Its probes: `aws logs tail /aws/lambda/collab-editor-prod-canary --profile collab --region ap-southeast-2 --since 10m` (a line per failed probe, with the HTTP status or error type). To stop it: `aws events disable-rule --name collab-editor-prod-canary --profile collab --region ap-southeast-2`; `canary-down` then keeps its last state, and `canary-silent` pages after about 10 minutes.
+
+On the first apply `canary-silent` may page 🔴 once, because there are no results yet; ✅ follows when the first ones arrive. To remove the canary: `terraform destroy` with `-target` on the resources of `canary.tf` only, with the owner's approval.
+
 **Alert did not arrive**
 Lambda logs (command above). `cannot read secret …` means step 4 was not done; `does not look like a bot token` means a typo or a space in the pasted token; `Telegram HTTP 400: chat not found` means a wrong chat id or the bot is not in the group; `Telegram HTTP 401` means a wrong token.
 
@@ -146,7 +164,8 @@ Lambda logs (command above). `cannot read secret …` means step 4 was not done;
 
 - The GitHub API is read without a token (60 requests an hour per address, shared with other Lambda users). When it refuses, the packet says "Unavailable: deploys: GitHub HTTP 403" and the metrics part still works.
 - A page that still fails after Lambda's 2 automatic retries (secret not set, Telegram down) is only visible in the Lambda logs. A dead-letter queue with an e-mail subscription would make it visible; not added to stay small.
-- The 5xx alarm needs the second bad minute plus the ALB metric delay, so about 2 minutes; the failure drill (§3.6) measures the real time.
+- The 5xx alarm needs the second bad minute plus the ALB metric delay: 5 m 27 s in the drill of 2026-12-16, over the 2-minute target (#369).
+- The canary reports the site as up when any one load balancer address answers, so a failure of a single address is not seen.
 
 ## AI On-Call Responder
 

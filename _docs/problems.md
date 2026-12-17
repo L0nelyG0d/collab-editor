@@ -16,6 +16,7 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
 | P-29 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
 | P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in review | PR #372, `issue-363-trash-rerender` |
+| P-36 | P2 | Telegram alerts miss the 2-minute target: 3m46s (down), 5m27s (5xx) | #369 | in review (canary for outages); apply and repeat drill open | `issue-369-canary` |
 
 ## Details
 
@@ -27,7 +28,8 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 ### P-36 Alert latency misses the 2-minute target
 - **Where:** `infra/environments/prod/alerts.tf` (`prod_down`, `prod_5xx_rate`), `_docs/alerts.md` timing section
 - **Cause:** ALB one-minute metrics are evaluated by CloudWatch minutes after the minute they describe; drill 1B paged at T0 + 3m46s and drill 2 at first server-logged 503 + 5m27s (16:09:18 → 16:14:45).
-- **Left:** decide between rewriting the promise or adding a faster canary metric; evidence in `docs/infra/chaos/`.
+- **Done:** owner chose the faster signal (2026-12-17). `infra/environments/prod/canary.tf` and `infra/lambda/canary/`: the public `/healthz` is probed every 15 s and a high-resolution alarm pages through the same topic.
+- **Left:** owner applies it; repeat drill 1B and measure; decide what to do about the 5xx path, which the canary does not shorten. Evidence of the first drills: `docs/infra/chaos/`.
 
 ### P-37 On-call diagnosis has no app log evidence
 - **Where:** `infra/environments/prod/alerts.tf` (`oncall_loki_url`, `oncall_loki_user`) and the Loki read token in SSM

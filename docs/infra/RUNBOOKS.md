@@ -12,7 +12,7 @@ Course §3.6, issue #344. One page per failure mode: how it shows, what to check
 
 | # | Failure mode | Usual signal | Severity |
 |---|---|---|---|
-| 1 | [App unavailable: no ready pod](#1-app-unavailable-no-ready-pod) | 🔴 `collab-editor-prod-down` | every user |
+| 1 | [App unavailable: no ready pod](#1-app-unavailable-no-ready-pod) | 🔴 `collab-editor-prod-canary-down`, then `collab-editor-prod-down` | every user |
 | 2 | [A bad or stale version is in production](#2-a-bad-or-stale-version-is-in-production) | a deploy, then 5xx or a wrong SHA; no alarm for an old but working version | every user |
 | 3 | [Database unreachable or out of connections](#3-database-unreachable-or-out-of-connections) | `/healthz` 503, pods not ready, `too many clients already` | every user |
 | 4 | [Elevated 5xx or slow responses](#4-elevated-5xx-or-slow-responses) | 🔴 `collab-editor-prod-5xx-rate` or `-latency-p95` | some or all users |
@@ -22,7 +22,7 @@ If an alarm did not reach Telegram at all, start with "Alert did not arrive" in 
 
 ## 1. App unavailable: no ready pod
 
-**Signal.** 🔴 `collab-editor-prod-down` (target group `HealthyHostCount` < 1 for 1 minute; expected on the phone in about 1.5 to 2 minutes). Users get 502/503 on every page.
+**Signal.** 🔴 `collab-editor-prod-canary-down` (the public `/healthz` fails; expected on the phone in about 1 to 1.5 minutes once applied, #369), then `collab-editor-prod-down` (target group `HealthyHostCount` < 1 for 1 minute; 3 m 46 s in the drill of 2026-12-16). Users get 502/503 on every page.
 
 **How it heals by itself.** The Deployment replaces a pod that exits or is deleted. A new pod gets traffic once its readiness probe (`GET /healthz`, every 10 s, 3 failures) passes; liveness only checks the TCP port, so a database blip does not restart the pod (`templates/deployment.yaml`). A rollout uses `maxSurge: 1`, `maxUnavailable: 0`, so a normal deploy never removes the only ready pod first. Helm runs with `--rollback-on-failure`, so a release whose pods never become ready is rolled back by the deploy itself.
 
@@ -38,7 +38,7 @@ If an alarm did not reach Telegram at all, start with "Alert did not arrive" in 
 - `OOMKilled` under real load: raise the memory limit through a branch and a deploy, not by `kubectl edit` (Helm would undo it).
 - Node full or lost: check that the node group has a ready node (`kubectl get nodes`); the autoscaler adds one up to `node_max_size`.
 
-**Recovered when** `/healthz` returns 200, the pod is `Ready`, and Telegram shows ✅ for `collab-editor-prod-down`.
+**Recovered when** `/healthz` returns 200, the pod is `Ready`, and Telegram shows ✅ for both alarms.
 
 ## 2. A bad or stale version is in production
 

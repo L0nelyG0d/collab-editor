@@ -14,7 +14,8 @@ def _max(values):
 
 
 def _kind(alarm_name: str) -> str:
-    for suffix, kind in (("-down", "down"), ("-5xx-rate", "5xx"), ("-latency-p95", "latency")):
+    # "-canary-down" also ends with "-down", so it comes first.
+    for suffix, kind in (("-canary-silent", "canary-silent"), ("-canary-down", "canary"), ("-down", "down"), ("-5xx-rate", "5xx"), ("-latency-p95", "latency")):
         if alarm_name.endswith(suffix):
             return kind
     return "other"
@@ -34,7 +35,18 @@ def findings(alarm_name: str, alarm_time: datetime, evidence: Evidence) -> dict:
     kind = _kind(alarm_name)
     actions = []
 
-    if kind == "down" or (kind == "other" and healthy and min(healthy) < 1):
+    if kind == "canary":
+        cause = ("The public /healthz does not answer 200 in time: the prod pods are down, the database is unreachable "
+                 "or slow (503 or no answer from /healthz), or the ingress, DNS or certificate is broken.")
+        endpoint = "all routes (probe of the public /healthz)"
+        actions.append("open /healthz: 503 means the app or its database, 502/504 means no pod answers, no answer at all means DNS, the certificate or the load balancer")
+        actions.append("kubectl -n collab-prod get pods; look for CrashLoopBackOff, OOMKilled, ImagePullBackOff")
+    elif kind == "canary-silent":
+        cause = "The canary published no probe results, so a production outage would page minutes later. This is not an outage by itself."
+        endpoint = "monitoring only (the canary Lambda)"
+        actions.append("open /healthz to make sure that production is up")
+        actions.append("aws logs tail /aws/lambda/collab-editor-prod-canary --since 15m; check that its EventBridge rule is enabled")
+    elif kind == "down" or (kind == "other" and healthy and min(healthy) < 1):
         cause = "No healthy target: the prod pods are down or /healthz fails (503 from /healthz means the database is unreachable)."
         endpoint = "all routes (health check /healthz)"
         actions.append("kubectl -n collab-prod get pods; look for CrashLoopBackOff, OOMKilled, ImagePullBackOff")
@@ -77,7 +89,11 @@ def findings(alarm_name: str, alarm_time: datetime, evidence: Evidence) -> dict:
             f"production deploy {suspect['sha']} started at {suspect['started_at']} and ended in {suspect['state']}; "
             f"helm has probably restored the previous release already. Check `{HISTORY}` before rolling back",
         )
-    return {"cause": cause, "endpoint": endpoint, "actions": actions, "suspect_deploy": suspect}
+    result = {"cause": cause, "endpoint": endpoint, "actions": actions, "suspect_deploy": suspect}
+    if kind == "canary":
+        # #369: this alarm is faster than its evidence. Said in the packet and to the AI summary.
+        result["metrics_note"] = "the ALB numbers lag about 3 minutes and may still look healthy"
+    return result
 
 
 def format_packet(result: dict, evidence: Evidence, ai_summary: str | None) -> str:
@@ -99,6 +115,8 @@ def format_packet(result: dict, evidence: Evidence, ai_summary: str | None) -> s
                 h=int(min(m["healthy"])) if m.get("healthy") else "n/a",
             )
         )
+        if result.get("metrics_note"):
+            lines.append(f"Note: {result['metrics_note']}")
     if evidence.deploys:
         newest = evidence.deploys[0]
         lines.append(f"Last production deploy: {newest['sha']} {newest['state']}, started {newest['started_at']}")
