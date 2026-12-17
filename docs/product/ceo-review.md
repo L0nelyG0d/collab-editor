@@ -92,7 +92,7 @@ The design follows a deliberate system (`_docs/DESIGN.md`, "many inks"). The dee
 | # | Finding | Decision (skill recommendation, HOLD SCOPE) |
 |---|---|---|
 | C1 | Demand is the bottleneck, not features (P2, P3) | No new features until the 15 test sessions run (`kill-pivot-criteria.md`, G1) |
-| C2 | The growth loop has no measurement | Count the loop steps (share, request, approve, new document) before claiming a loop. Candidate issue, **not filed** |
+| C2 | The growth loop has no measurement | Count the loop steps (share, request, approve, new document) before claiming a loop. Filed as **#399**: metric definitions in [growth-loop.md](growth-loop.md), assumption marked "not verified" in `docs/specs/PRD.md` |
 | C3 | Paying segments (teams, universities) need what the infrastructure lacks today: replicas, a restore drill | Treat #189 and #343 as preconditions of any paid pilot |
 | C4 | Scale claims above 5K are extrapolated | Keep presenting them as extrapolations, as `presentation/` already does; real runs stay in #346 |
 
@@ -102,7 +102,7 @@ The design follows a deliberate system (`_docs/DESIGN.md`, "many inks"). The dee
 
 - C1 matches a decision the team had already recorded in `kill-pivot-criteria.md` ("Decisions already forced by the evidence").
 - C3 and C4 point to issues that already exist (#189, #343, #346).
-- C2 is new, but no issue was filed: filing one needs the team's approval.
+- C2 was filed as #399. Its metric definitions are in [growth-loop.md](growth-loop.md); 4 of the 6 metrics need code changes before they can be counted.
 
 ```
 REALITY: premise-table finding unverified=2 (P2, P4) docs/product/cusdev-synthesis.md:34
