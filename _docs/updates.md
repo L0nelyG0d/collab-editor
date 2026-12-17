@@ -14,7 +14,7 @@ Section A checked against `625f873` on 2026-12-16. Section B contains earlier pr
 | Background jobs | #329 added a [PostgreSQL queue](../backend/jobs.go) and periodic purge. | RDS parameter rollout and verification are separate (#190). |
 | Integrations §2.5 | Gemini powers editor AI actions (#264). | Choose and test two additional providers (#339, #340). |
 | Migrations | [Helm migration Job](../deploy/helm/collab-editor/templates/migrate-job.yaml) enabled by default (#295). It connects directly to RDS. | Check the Job before each rollout. |
-| Infrastructure §3.6 | Offline Terraform checks in [Oncall](../.github/workflows/oncall.yml), [TLS evidence](../docs/infra/). | Read-only plan previews #342, restore drill #343. The cost report and WAF decision (#345) are in [finops.md](../docs/infra/finops.md); turning WAF on is still open. |
+| Infrastructure §3.6 | Offline Terraform checks in [Oncall](../.github/workflows/oncall.yml), [TLS evidence](../docs/infra/), and live AWS WAF with cost report (#345) in [finops.md](../docs/infra/finops.md). | Read-only plan previews #342, restore drill #343. Review the WAF common-rule count metrics before changing them to block. |
 | Delivery and agents | [Skills inventory](../docs/agents/SKILLS_INVENTORY.md) and [deployment workflow](../.github/workflows/deploy.yml). | Orchestrator #337 and phone-to-dev #338. |
 | Product and submission | [Specifications](../docs/specs/) and [load suite](../docs/load-testing/) exist. | Validation, interviews, demand evidence, economics and usage #330–#334. Presentation and information sheets #336. |
 

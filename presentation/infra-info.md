@@ -49,8 +49,8 @@ Hosts: `collabeditor.com` and `api.` (prod), `dev.` (dev namespace), `obs.` (red
 | §3.6 | Secrets Manager, GitHub OIDC (no static keys) | ✅ | #44, #296 |
 | §3.6 | Chaos Game Day (2+ drills), postmortem, runbooks | ✅ | #344; `docs/infra/chaos-game-day.md`, `postmortem-01.md`, `RUNBOOKS.md` |
 | §3.6 | Billing budget alert | ✅ | `aws_budgets_budget` in `infra/bootstrap/main.tf` |
-| §3.6 | Monthly cost report | ✅ | #345; `docs/infra/finops.md`: ≈ $146 a month at idle |
-| §3.6 | WAF / DDoS protection | ⚠️ | Shield Standard and rate limits on; AWS WAF off by decision, reasons in `docs/infra/finops.md` |
+| §3.6 | Monthly cost report | ✅ | #345; `docs/infra/finops.md`: ≈ $153 a month at idle with WAF |
+| §3.6 | WAF / DDoS protection | ✅ | AWS WAF live: 10,000 requests / 5 min per address blocks; common rules count only. Shield Standard and Traefik limits remain on (#345) |
 
 ## Chaos Game Day results (from `docs/infra/chaos-game-day.md`)
 
