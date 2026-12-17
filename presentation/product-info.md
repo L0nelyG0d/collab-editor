@@ -69,7 +69,7 @@ What it means: the problem is real and frequent, but small per incident (minutes
 
 ## Not done: next steps
 
-1. Run the 15 test sessions the interviewees agreed to and measure whether they come back (next step from #331).
+1. Run the 15 test sessions the interviewees agreed to and measure whether they come back (next step in `docs/product/cusdev-synthesis.md`).
 2. Finish the gstack trail with the founders: answer office-hours Q2 and Q3, then run the CEO, eng and design reviews (#330).
 3. Collect demand and willingness-to-pay evidence (#332).
 4. Write the competitor teardown and kill/pivot criteria. Replace the unit-economics estimates with the real AWS bill and tested prices (#333).
