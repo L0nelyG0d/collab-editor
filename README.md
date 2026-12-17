@@ -213,6 +213,7 @@ _docs/             plan, API spec, design, backlog, process, questions
 
 ## Documents
 
+- [`_docs/guide/`](_docs/guide/README.md): plain-language guide: how it works, load testing, where every metric is, glossary
 - [`_docs/plan.md`](_docs/plan.md): features, tables, rules, REST API and sync protocol
 - [`_docs/openapi.yaml`](_docs/openapi.yaml): the REST API in OpenAPI form
 - [`_docs/DESIGN.md`](_docs/DESIGN.md): the visual design
