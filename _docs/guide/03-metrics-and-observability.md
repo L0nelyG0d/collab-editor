@@ -212,11 +212,11 @@ up{cluster="collab-editor-prod"}
      --from-file=token=<(printf %s "$GC_TOKEN")
    unset GC_TOKEN
    ```
-4. `terraform -chdir=infra/environments/prod plan` must show no changes while `grafana-cloud.auto.tfvars` still holds `null`s.
+4. The metrics user `collab-editor-prod-grafana-metrics` is in `infra/environments/prod/observability.tf`; on a rebuild plan and apply it.
 5. Install Alloy with the two `helm` commands at the top of `deploy/k8s/alloy-values.yaml`.
 6. Check: `kubectl -n monitoring get pods`; `kubectl -n monitoring logs deploy/alloy | grep -i error` (no 401/403); in Grafana Explore, `up{cluster="collab-editor-prod"}` is 1 and `{cluster="collab-editor-prod", namespace="collab-prod"}` shows logs.
-7. Grafana → Connections → Data sources → Add **CloudWatch** → auth "Grafana Assume Role"; copy Grafana's AWS account ID and External ID from the box.
-8. Put those two values into `infra/environments/prod/grafana-cloud.auto.tfvars` (not secrets), merge via PR, then plan (only the role `collab-editor-prod-grafana-cloudwatch` and its policy are created) and apply; put the role ARN (`terraform output grafana_cloudwatch_role_arn`) in the data source.
+7. AWS console → IAM → that user → Security credentials → create an access key. It goes only into Grafana.
+8. Grafana → Connections → Data sources → Add **CloudWatch** → **Access & secret key**, both values, no role ARN, region `ap-southeast-2` → Save & test (metrics succeed; the logs error is expected).
 9. Dashboards → New → Import → upload `deploy/grafana/collab-editor-prod.json`, pick the Prometheus and CloudWatch data sources.
 
 Free tier limits: 10k metric series (this setup ≈ 150), 50 GB logs/month (estimate ≈ 1 GB), 14 days retention, 3 users.
@@ -264,7 +264,6 @@ kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spe
 
 | What | Why it matters | Where the steps are |
 |---|---|---|
-| CloudWatch role for Grafana (tfvars + apply) | DB panels in Grafana | section 11 steps 7-8 |
 | #190 RDS parameter group apply | slow-query log | `_docs/deploy.md` "Database parameters" |
 | Decide on the 5xx alert latency (P-36, #369) | outages page in 70-89 s; errors of a single route took 5m27s in drill 2, target was 2 | `_docs/problems.md` |
 

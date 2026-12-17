@@ -17,8 +17,8 @@ A plain-language explanation of the whole project for someone new to it: how it 
 - **Where it runs:** AWS `ap-southeast-2`: ALB → Traefik → one app pod on EKS → RDS `db.t4g.micro`. https://collabeditor.com (prod), https://dev.collabeditor.com (dev), https://obs.collabeditor.com (RED dashboard).
 - **Scaling status:** one app pod today. Cross-pod sync over PostgreSQL LISTEN/NOTIFY is built but switched off until #189 turns on replicas.
 - **Load tests:** a k6 suite with tiers smoke → 100k. Local runs on 2026-12-13 passed up to **5k**; 10k failed on one machine (the machine itself saturated, and an owner-lock bottleneck since fixed by #180/#181 but not re-measured). The GitHub Actions load-test workflow has **never been run**; 25k-100k are extrapolated only.
-- **Observability live today:** CloudWatch alarms → Telegram with an AI diagnosis, ALB and RDS metrics, CloudWatch log groups; since 2026-12-17 Grafana Cloud: pod logs (Loki), pod metrics and the dashboard, and app error counts in the diagnosis. Production traces (Tempo) start with the first deploy that includes #381.
-- **Waiting on the owner:** the CloudWatch role for the database panels in Grafana (#381), the RDS slow-query parameters. Steps in [03](03-metrics-and-observability.md#pending-on-your-side-summary).
+- **Observability live today:** CloudWatch alarms → Telegram with an AI diagnosis, ALB and RDS metrics, CloudWatch log groups; since 2026-12-17 Grafana Cloud: pod logs (Loki), the dashboard with pod and database metrics, production traces (Tempo), and app error counts in the diagnosis.
+- **Waiting on the owner:** the RDS slow-query parameters. Steps in [03](03-metrics-and-observability.md#pending-on-your-side-summary).
 
 ## Existing detailed documents this guide builds on
 
