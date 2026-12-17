@@ -1,26 +1,23 @@
-# Customer interview log
+# Customer development log (The Mom Test)
 
-No interview records are included in this template. [Course §1.3](../../_docs/final-project-requirements.md) requires at least 15 real target-user interviews. Count distinct qualifying participants once. Follow-ups stay with the original record.
+15 interviews held by the team for #331. Source: the team's interview sheet (`Collab_Interviews.xlsx`), English paraphrases. Names and contacts are left out on purpose; quotes are paraphrased unless marked.
 
-Copy this block for each completed session. Replace the placeholders. Remove identifying details, including team names, contact details, private links and distinctive project titles. Quote only with permission. Mark paraphrases explicitly.
+Questions: see [cusdev-script.md](cusdev-script.md). Synthesis: [cusdev-synthesis.md](cusdev-synthesis.md).
 
-~~~text
-Participant ID: P__
-Interview date and language:
-Consent for anonymous notes / quotes:
-Persona, team size range and evidence of recent co-authoring:
-Document type, personal role and last concrete event:
-Current tools and actual sequence of steps:
-What worked well:
-Problem, if any, and consequence:
-Exact anonymized quote in original language, if permitted:
-Workaround tried and outcome:
-Frequency and time window / number of documents:
-Time lost, estimate basis and direct cost:
-Current spend, currency, billing period and payer (zero / unknown if applicable):
-Commitment obtained and evidence of action, or none:
-Contradictory evidence and follow-up questions:
-Eligible for quota and reason:
-~~~
-
-[Interview guide](cusdev-script.md) · [Synthesis](cusdev-synthesis.md)
+| ID | Date | Participant | Target user | 1. Last shared document and tools | 2. What went well / what was hard | 3. Workaround and time spent | 4. What they pay | 5. Next step |
+|---|---|---|---|---|---|---|---|---|
+| P01 | TODO date | Third-year Information Systems student | Yes | Four of us wrote project documentation in Google Docs so we could all edit at the same time. | It was easy to use, but a teammate accidentally deleted my text. | I found an earlier version in the version history and copied my text back. It took about 5 minutes. | I pay nothing. The free version meets my needs. | agreed to a test session |
+| P02 | TODO date | Second-year Marketing student | Yes | We made a marketing presentation in Canva because it has lots of ready-made templates. | Designing the slides was easy, but we used different fonts, so the presentation looked inconsistent. | I went through all the slides and made the style consistent. It took about 20–25 minutes. | I use Canva Pro through my sister’s account. I don’t know how much she pays. | agreed to a test session |
+| P03 | TODO date | First-year Computer Science student | Yes | A friend and I wrote an essay for English class in Google Docs. My friend shared the link, and I wrote my part. | Everything was straightforward. I had no problems. | No workaround was needed. | I use the free version. | agreed to a test session |
+| P04 | TODO date | Fourth-year Civil Engineering student | Yes | A classmate and I prepared part of a report for a graduation project in Microsoft Word. We exchanged files via Telegram. | It was hard to tell which file was the latest. At one point, we were editing two different copies. | I opened both files, compared the changes and combined them into one. It took more than 30 minutes. | I use a Microsoft account provided by my university. I pay nothing myself. | agreed to a test session |
+| P05 | TODO date | Third-year Management student | Yes | Five of us prepared a business plan using Google Docs and Google Sheets. I was responsible for the financial section. | Filling in the spreadsheet was easy, but one teammate could only view the document and could not edit it. | We contacted the document creator on WhatsApp. We waited about 15 minutes for a reply, then the creator changed the permissions. | We all use the free versions. We haven’t needed paid features so far. | agreed to a test session |
+| P06 | TODO date | Second-year Software Engineering student, backend team member | Yes | During a hackathon, we used Notion to document our project idea, tasks and plan. I worked on the backend. | I like Notion, but pages loaded slowly on a poor connection. At one point, I couldn’t tell whether my work had been saved. | I used my phone as a hotspot and reopened the page. I lost about 7–10 minutes. | I use the free version of Notion. My team doesn’t pay either. | agreed to a test session |
+| P07 | TODO date | Fourth-year Finance student | Yes | Last week, three of us analysed a company’s finances. We used Excel for formulas and shared the file through OneDrive. | Collaboration went well overall, but a teammate replaced a formula with a number, which made the total incorrect. | At first we thought our calculations were wrong. We checked the formulas one by one and found the error after about 40 minutes. | My family shares the cost of Microsoft 365. I don’t know the price. We mainly use Excel and cloud storage. | agreed to a test session |
+| P08 | TODO date | Second-year Information Systems student | Yes | Last week, three of us wrote a database project report in Google Docs. I explained the SQL queries. | Inserting screenshots shifted the text around, especially when someone else was typing at the same time. | I waited until everyone finished writing, then repositioned the screenshots. It took about 15 minutes. | I use the free version. | agreed to a test session |
+| P09 | TODO date | Third-year Computer Science student | Yes | A friend and I wrote our project README on GitHub. The code was already there, so we used the same platform. | We edited the same section and ran into a merge conflict. | I compared both changes in VS Code and kept the parts we needed. It took about 10 minutes. | I have no active subscriptions. | agreed to a test session |
+| P10 | TODO date | First-year Information Systems student | Yes | We wrote a group report for our History of Kazakhstan class. Our class representative created a Google Doc and shared the link with everyone. | Writing on my phone was awkward. Selecting text and changing the font size were difficult. | I finished the report on my laptop at home. Fixing the formatting took about 5 minutes. | I use it for free. | agreed to a test session |
+| P11 | TODO date | Third-year Information Systems student | Yes | Our team of four collected interview results in Google Sheets for a UX Design class. I entered the responses. | It went smoothly. We had decided in advance who would fill in each section. | Nothing needed correcting. | Neither I nor the team pays for the service. | agreed to a test session |
+| P12 | TODO date | Fourth-year Computer Science student | Yes | My partner and I are writing the theory section of our thesis in Overleaf. We chose it because we use many formulas. | After my partner edited the source code, the document stopped compiling into a PDF. We couldn’t immediately identify the error. | We reviewed the latest changes and found a missing closing bracket. It took about 20 minutes. | The free plan meets our needs for now. | agreed to a test session |
+| P13 | TODO date | Second-year Computer Science student | Yes | Two classmates and I wrote a research paper in Google Docs. I researched the topic and compiled the bibliography. | I left a question in a comment, but nobody noticed it. I was waiting for a reply. | After waiting an hour, I posted in the group chat and got an immediate response. | I don’t spend money on document editors. | agreed to a test session |
+| P14 | TODO date | Third-year Information Systems student | Yes | Our team wrote the requirements for a mobile app in Notion. I described the features users needed. | I liked the experience, but a teammate who was new to Notion didn’t know where to write. | I shared my screen on Discord and showed them where to write. It took about 5–7 minutes at most. | I use the free version. I don’t know whether the others pay. | agreed to a test session |
+| P15 | TODO date | Second-year Information Systems student | Yes | Four of us prepared a project proposal for English class in Word because our teacher provided a template. | One person used a MacBook and the rest used Windows. Some fonts and table positions changed when we opened the file. | We made the final corrections on one laptop and saved the document as a PDF. It took about 25 minutes. | I use my university account and pay nothing out of pocket. | agreed to a test session |
