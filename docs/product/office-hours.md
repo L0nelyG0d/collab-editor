@@ -93,3 +93,12 @@ By 2026-12-31, if fewer than 3 of the 15 people describe losing work or overwrit
 
 ## What I noticed about how you think
 Not available: no founder took part in this run.
+
+## What changed because of the pushback
+
+The memo pushed back on building more before checking demand. What followed in the repository:
+
+- **Action A was carried out:** 15 Mom Test interviews were recorded with the existing script ([`cusdev-log.md`](cusdev-log.md), [`cusdev-synthesis.md`](cusdev-synthesis.md), PR #387, #331).
+- **The KILL/CONTINUE gate was adopted:** [`kill-pivot-criteria.md`](kill-pivot-criteria.md) (PR #390) uses it as its first open gate. Half of it is met (5 of 15 lost work); the other half waits for the test sessions.
+- **Cut:** a paid plan for individual students. 0 of 15 pay out of pocket ([`kill-pivot-criteria.md`](kill-pivot-criteria.md), "Decisions already forced by the evidence").
+- **Not changed:** no feature was added or removed in code because of this memo, and Q2 and Q3 still have no answer from the founders.
