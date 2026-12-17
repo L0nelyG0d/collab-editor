@@ -170,6 +170,10 @@ class GoldenDiagnosisTest(unittest.TestCase):
         ("prod down after a deploy", "collab-editor-prod-down",
          {"healthy": [1, 0, 0], "elb5xx": [0, 40, 50], "requests": [100, 90, 90]},
          [DEPLOY], "No healthy target", "all routes", True),
+        # #369: the canary fires before the ALB metrics show the outage.
+        ("canary down while the late ALB metrics still look healthy", "collab-editor-prod-canary-down",
+         {"healthy": [1, 1, 1], "requests": [100, 90, 90]},
+         [], "public /healthz does not answer 200", "all routes", False),
         ("app errors without a deploy", "collab-editor-prod-5xx-rate",
          {"healthy": [1, 1], "target5xx": [10, 20], "elb5xx": [0, 1], "requests": [200, 200]},
          [], "application returns 5xx (30 of 400", "API routes", False),

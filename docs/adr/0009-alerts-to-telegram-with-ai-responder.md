@@ -11,7 +11,7 @@ The course asks for outage and SLO alerts on a phone and an AI on-call responder
 Three CloudWatch alarms on ALB metrics (down, 5xx share, p95 latency) go through SNS to a Lambda that sends a Telegram page first, then a diagnosis: deterministic rules (`diagnose.py`) over read-only evidence (ALB metrics, recent deploys, error logs from Grafana Cloud Loki), optionally summarised by a model. The responder never changes production; rollback stays a human decision. Deterministic evals pin its answers (#155).
 
 ## Consequences
-- Pages arrive in about two minutes at no cost; the diagnosis cannot make an outage worse.
+- Pages were expected in about two minutes; the drills of 2026-12-16 measured 3 m 46 s (down) and 5 m 27 s (5xx). A canary Lambda with a high-resolution alarm (#369, about $0.30 a month) was added for full outages; the diagnosis cannot make an outage worse.
 - Telegram is a single channel; if it is down, nobody is paged.
 - Thresholds are Terraform variables and need tuning after load tests.
 

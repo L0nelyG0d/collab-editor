@@ -14,7 +14,8 @@ def _max(values):
 
 
 def _kind(alarm_name: str) -> str:
-    for suffix, kind in (("-down", "down"), ("-5xx-rate", "5xx"), ("-latency-p95", "latency")):
+    # "-canary-down" also ends with "-down", so it comes first.
+    for suffix, kind in (("-canary-down", "canary"), ("-down", "down"), ("-5xx-rate", "5xx"), ("-latency-p95", "latency")):
         if alarm_name.endswith(suffix):
             return kind
     return "other"
@@ -34,7 +35,14 @@ def findings(alarm_name: str, alarm_time: datetime, evidence: Evidence) -> dict:
     kind = _kind(alarm_name)
     actions = []
 
-    if kind == "down" or (kind == "other" and healthy and min(healthy) < 1):
+    if kind == "canary":
+        # The ALB metrics lag minutes behind this alarm (#369): a healthy target there proves nothing yet.
+        cause = ("The public /healthz does not answer 200: the prod pods are down, the database is unreachable "
+                 "(503 from /healthz), or the ingress, DNS or certificate is broken.")
+        endpoint = "all routes (probe of the public /healthz)"
+        actions.append("open /healthz: 503 is the app or its database, 502/504 no pod, no answer DNS or the load balancer")
+        actions.append("kubectl -n collab-prod get pods; look for CrashLoopBackOff, OOMKilled, ImagePullBackOff")
+    elif kind == "down" or (kind == "other" and healthy and min(healthy) < 1):
         cause = "No healthy target: the prod pods are down or /healthz fails (503 from /healthz means the database is unreachable)."
         endpoint = "all routes (health check /healthz)"
         actions.append("kubectl -n collab-prod get pods; look for CrashLoopBackOff, OOMKilled, ImagePullBackOff")
