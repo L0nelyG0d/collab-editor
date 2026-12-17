@@ -8,7 +8,7 @@ Requirement 1.5 asks for 3 iteration cycles under 24 hours, each driven by user 
 
 | Kind of cycle | Count | Evidence |
 |---|---:|---|
-| Driven by external users' feedback | **0** | No external users and no interviews yet (#331, #334) |
+| Driven by external users' feedback | **0** | No external users yet (#334). The 15 interviews (#331) are not a product iteration |
 | Internal: issue labelled `bug` (opened by the team) closed within 24 h | 114 of 145 | GitHub issues with label `bug`, `closed_at − created_at` |
 
 The internal cycles show how fast the team turns a finding into a merged fix, but they do not meet the requirement. That needs feedback from real users first (#334).
