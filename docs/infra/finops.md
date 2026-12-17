@@ -12,7 +12,7 @@ Read on 2026-12-17 from AWS Cost Explorer, AWS Budgets, the AWS price list and t
 | Full day at idle | **$4.78** | measured |
 | Full month at idle (730 hours) | **≈ $146** | calculated from billed rates |
 | All seven load-test tiers on AWS, one run each | ≈ $30 on top | estimate, not run |
-| Credits left | $144.01, about 30 days at the idle rate (mid-January 2027) | measured / calculated |
+| Covered by credits | Yes, past the end of the course. The balance is in the AWS console | measured |
 
 Half of the idle bill is the Kubernetes control plane. Traffic hardly changes the bill today.
 
@@ -75,7 +75,7 @@ Moving the only node to spot would save $12 a month, 8 % of the bill, for a real
 ## Other savings
 
 1. **Remove the environment after the course.** This is the only large saving: about $4.78 a day. It needs the owner's approval.
-2. **Keep Kubernetes current.** The cluster (1.37) has the `EXTENDED` upgrade policy. If its version leaves standard support, AWS adds $0.50 an hour, about $365 a month. Upgrade in time, or switch the policy to `STANDARD`.
+2. **Keep Kubernetes current.** The cluster (1.37) has the `EXTENDED` upgrade policy. If its version leaves standard support, AWS adds $0.50 an hour, about $365 a month. Upgrade in time, or switch the policy to `STANDARD`: there is no extra fee, but AWS then upgrades the cluster by itself when standard support ends.
 3. **Already done:** no NAT gateway, dev and prod share one cluster and one database server, small ARM database, node count capped at 2.
 
 ## Budget alerts
@@ -111,8 +111,8 @@ What protects the site today:
 
 - **AWS Shield Standard**: network-level DDoS protection, on by default and free.
 - **Traefik**: 50 requests a second, burst 100, per client address on each of its 2 replicas, so up to 100 / 200 in total (`ingress.rateLimit` in the Helm chart).
-- **The app**: separate login and sign-up limits per address and per user (`backend/ratelimit.go`).
-- **Cost limit**: at most 2 nodes, so a flood cannot add more servers. Load balancer and outbound traffic charges can still grow.
+- **The app**: login limits per address and per user, and a sign-up limit per address (`backend/ratelimit.go`).
+- **Cost limit**: at most 2 nodes, so a flood cannot add more servers. Load balancer, outbound traffic and CPU surplus charges can still grow.
 
 **Remaining risk:** a flood from many addresses, each under the limit, can still overload the single app replica. Common attack patterns are not filtered before they reach the app.
 
@@ -129,5 +129,7 @@ aws ce get-cost-and-usage --region us-east-1 \
   --filter '{"Not":{"Dimensions":{"Key":"RECORD_TYPE","Values":["Credit","Refund"]}}}' \
   --group-by Type=DIMENSION,Key=USAGE_TYPE
 
-aws freetier get-account-plan-state --region us-east-1
+# credit balance; do not publish it
+aws freetier get-account-plan-state --region us-east-1 \
+  --query accountPlanRemainingCredits
 ```
