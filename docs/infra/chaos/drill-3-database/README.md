@@ -17,6 +17,10 @@ Run once on 2026-12-17 in `collab-prod`, in an owner-approved window, with no de
 
 **Self-healing.** The app pod became not ready but was not restarted (`restarts=0` before, during and after). Once the database accepted connections, it was ready and serving within 10 s, with no action on the app.
 
+**Telegram:** [alert](telegram-alert.png), [diagnosis](telegram-diagnosis.png), [recovery](telegram-recovery.png).
+
+**Diagnosis.** Correct but broad: the text is the same as in drill 1B, so it lists the unreachable database as one of several causes and does not single it out. Its first next step does: `/healthz` answered 503, which it explains as "the app or its database". The packet already showed this outage in the ALB numbers ("healthy min 0"). It has no app logs (#370), which would have named the failing database ping.
+
 **Notes**
 - The page times are the on-call Lambda's `alert sent` lines, logged once Telegram accepted the message.
 - The two ALB alarms paged after the outage was over. They read late metrics (#369).

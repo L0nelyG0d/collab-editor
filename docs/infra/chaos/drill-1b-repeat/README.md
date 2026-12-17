@@ -17,6 +17,10 @@ Run once on 2026-12-17 in `collab-prod` after the canary was applied (`ddedd5e`)
 
 The page times are the on-call Lambda's `alert sent` lines, logged once Telegram accepted the message. **Result: the page took 70 s**, against 3 m 46 s in the drill of 2026-12-16.
 
+**Telegram:** [alert](telegram-alert.png), [diagnosis](telegram-diagnosis.png), [recovery](telegram-recovery.png).
+
+**Diagnosis.** Correct but broad: it names "the prod pods are down" first, next to an unreachable database and a broken ingress, DNS or certificate. Its next steps (the `/healthz` status, then `kubectl get pods`) lead to the cause. It blamed no deploy and said that the ALB numbers lag (they still showed a healthy target). It has no app logs (#370).
+
 Notes:
 - The outage was planned for about 4 minutes and lasted 5 m 40 s, inside the 6-minute limit. The drill script's check for the sent pages did not work, so it waited for its own time limit.
 - The four `000` lines after the recovery are 3 s timeouts of the workstation that ran the drill. The canary had no failed probe from 12:16 on.
