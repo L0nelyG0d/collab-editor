@@ -4,7 +4,7 @@ Based on the 15 interviews in [cusdev-log.md](cusdev-log.md) (#331). All 15 part
 
 ## Who we talked to
 - 15 of 15 confirmed as target users (they co-author documents: reports, theses, business plans, specs, presentations).
-- Tools in use: Google Docs/Sheets (6), Notion (2), Microsoft Word/Excel (3), Canva (1), GitHub (1), Overleaf (1), plus one group-report setup (P10).
+- Tools in use: Google Docs/Sheets (7), Notion (2), Microsoft Word/Excel (3), Canva (1), GitHub (1), Overleaf (1).
 
 ## What hurts (question 2–3)
 13 of 15 described a concrete problem; 2 (P03, P11) had none.
