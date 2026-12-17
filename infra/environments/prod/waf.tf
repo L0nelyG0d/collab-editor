@@ -3,7 +3,7 @@
 
 resource "aws_wafv2_web_acl" "main" {
   name        = "${local.name}-edge"
-  description = "Rate limit per client address; managed common rules in count mode"
+  description = "Rate limit per client address, managed common rules in count mode"
   scope       = "REGIONAL"
 
   default_action {
