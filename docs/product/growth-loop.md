@@ -35,13 +35,35 @@ Why this loop: every interviewee works on a shared document with at least one ot
 | Owner approves or denies | Share dialog (`ShareDialog.tsx`, `approve`) → `POST …/access-requests/{username}/approve` or `DELETE …/access-requests/{username}` (`approveAccessRequest`, `denyAccessRequest`) |
 | Co-editing | WebSocket `GET /api/documents/{id}/ws` (`backend/sync.go`) |
 
-## What to measure (not instrumented yet)
+## Unverified assumption (#399)
 
-None of these is counted today. Each could come from the tables the steps already write (members, access requests, documents), without new tracking:
+> **Not verified.** The loop assumes that a shared document turns invited co-authors into **new authors** who start documents of their own (step K above). Nothing in the repository measures this, and there are no external users yet (#334). Source: CEO review finding C2 ([ceo-review.md](ceo-review.md), "Findings and decisions").
 
-1. Shares per active author: invites and link-access changes per week.
-2. Share → open: invited users or link visitors who open the document.
-3. Request → approve: approved access requests out of all requests, and the time to approval.
-4. New author: invited users who create a document of their own.
+**Against the 15 interviews** ([cusdev-synthesis.md](cusdev-synthesis.md), [cusdev-log.md](cusdev-log.md)): the interviews **neither confirm nor contradict** step K. No question asked whether an invited co-author later started a document of their own.
 
-The loop works if step 4 is above zero for users who came through a share. Until the test sessions and external users (#334) exist, it is a design, not a result.
+- They do support the first steps. Every interviewee co-writes with others, and documents spread by a shared link: in P10, the class representative created the Google Doc and shared the link. The access-request step matches P05, a view-only teammate who waited about 15 minutes for the creator.
+- One signal to watch: in P10, one person (the class representative) created the document for everyone. If that pattern is common, invited co-authors may never become authors themselves.
+- The synthesis itself lists "anyone choosing our editor over Google Docs" as **not validated** ([cusdev-synthesis.md](cusdev-synthesis.md), "What this means for the product", point 4).
+
+## Loop metrics: definitions (#399)
+
+No conversion may be claimed until these are counted. Each metric below has a fixed definition, so a number can be compared between weeks.
+
+| # | Metric | Definition (per calendar week, UTC) | Countable from today's tables? |
+|---|---|---|---|
+| M1 | Shares | Members added by someone other than themselves: rows of `doc_members` with `added_at` in the week and `added_by` ≠ `user_id` | **Yes** (`backend/db/schema.sql`: `doc_members.added_by`, `added_at`). It also counts approved access requests, which cannot be told apart from invites (M5). `added_by ≠ user_id` leaves out the former owner's row after a transfer (`backend/access.go`) |
+| M2 | Link-access turned on | Documents whose `link_role` changed from NULL to a role in the week | **No.** `documents.link_role` has no timestamp or history |
+| M3 | Share → open | Invited members or link visitors who open the document (WebSocket join) within 7 days of being added | **No.** Joins are not stored, and link visitors who are not members leave no row |
+| M4 | Access requests | Requests created in the week | **No, not reliably.** `access_requests` keeps only *pending* rows: approve and deny both delete the row (`takeRequest` in `backend/access.go`, the approve path in `backend/access.go` and `backend/members.go`) |
+| M5 | Request → approve | Approved requests ÷ all requests, and the median time to approval | **No.** After approval, the member row cannot be told apart from a direct invite |
+| M6 | New author | Users first added to someone else's document (first `doc_members` row) who own a document with `documents.created_at` later than that | **Yes** (`users`, `doc_members`, `documents.owner_id`, `created_at`) |
+
+**Loop success test (proposal, to be approved by the team):** M6 > 0 among users who arrived through M1 or a link, measured over the 15 test sessions.
+
+### What has to be added before M2–M5 can be counted
+
+This list is not implemented here: it is a code change and needs its own issue.
+
+1. Keep access requests after they are decided: a decision column and a timestamp, instead of deleting the row.
+2. Record when link access changes, and to which role.
+3. Record a member's first join of a document, or a structured log line on join with `doc_id` and `user_id` (JSON logs already carry `user_id`, #114).

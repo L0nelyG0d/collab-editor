@@ -26,6 +26,7 @@ A role comes from ownership, membership or link access; the most permissive one 
 1. Real-time co-editing: an edit appears for the other people in the document without a reload, with each person's cursor and name.
 2. No lost work: an edit shown as saved is stored; offline edits are kept on the device and merged when the connection returns.
 3. Sharing like a shared drive: invite by username with a role, open by link for signed-in users, request access, transfer ownership.
+   *Not verified (#399):* that sharing turns invited co-authors into new authors (the growth loop). The loop is built but not measured, the 15 interviews do not test it, and most of its steps cannot be counted from today's tables. See [growth-loop.md](../product/growth-loop.md), "Unverified assumption" and "Loop metrics", and finding C2 in [ceo-review.md](../product/ceo-review.md).
 4. Safe to run in production: every change goes through CI and review, outages page the team within about two minutes, and a bad deploy rolls back.
 
 ## 4. Scope
