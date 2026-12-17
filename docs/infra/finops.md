@@ -12,7 +12,7 @@ Read on 2026-12-17 from AWS Cost Explorer, AWS Budgets, the AWS price list and t
 | Full day at idle | **$4.78** | measured |
 | Full month at idle (730 hours) | **≈ $146** | calculated from billed rates |
 | All seven load-test tiers on AWS, one run each | ≈ $30 on top | estimate, not run |
-| Covered by credits | Yes, past the end of the course. The balance is in the AWS console | measured |
+| Covered by credits | Yes, past the end of the course. The balance is in the AWS console | measured / calculated |
 
 Half of the idle bill is the Kubernetes control plane. Traffic hardly changes the bill today.
 
