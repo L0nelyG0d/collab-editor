@@ -49,7 +49,8 @@ Hosts: `collabeditor.com` and `api.` (prod), `dev.` (dev namespace), `obs.` (red
 | §3.6 | Secrets Manager, GitHub OIDC (no static keys) | ✅ | #44, #296 |
 | §3.6 | Chaos Game Day (2+ drills), postmortem, runbooks | ✅ | #344; `docs/infra/chaos-game-day.md`, `postmortem-01.md`, `RUNBOOKS.md` |
 | §3.6 | Billing budget alert | ✅ | `aws_budgets_budget` in `infra/bootstrap/main.tf` |
-| §3.6 | WAF and monthly cost report | ❌ | #345 open |
+| §3.6 | Monthly cost report | ✅ | #345; `docs/infra/finops.md`: ≈ $153 a month at idle with WAF |
+| §3.6 | WAF / DDoS protection | ✅ | AWS WAF live: 10,000 requests / 5 min per address blocks; common rules count only. Shield Standard and Traefik limits remain on (#345) |
 
 ## Chaos Game Day results (from `docs/infra/chaos-game-day.md`)
 
@@ -64,5 +65,5 @@ Open findings from the drills: #369 (single-route errors page slowly) and #370 (
 ## Next steps
 
 1. #189: run 2 to 10 replicas with HPA and PDB. Cross-pod sync is ready behind `SYNC_FANOUT=postgres`.
-2. #343: run the RDS restore drill. #342: add Terraform plan previews. #345: decide on WAF and write the cost report.
+2. #343: run the RDS restore drill. #342: add Terraform plan previews.
 3. #370: add app logs to the on-call diagnosis.
