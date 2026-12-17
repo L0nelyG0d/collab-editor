@@ -53,11 +53,11 @@ What it means: the problem is real and frequent, but small per incident (minutes
 | Req. | Item | Status | Evidence / what is missing |
 |---|---|:-:|---|
 | 1.1 | Problem, users, roles, scope written down | ✅ | `docs/specs/PRD.md`, #268 |
-| 1.2 | gstack validation trail (office-hours, CEO, eng, design review) | ❌ | #330 open. The gstack skills are listed in the skills inventory but there is no record of them being run on the product |
+| 1.2 | gstack validation trail (office-hours, CEO, eng, design review) | ⚠️ | #330 open. `docs/product/office-hours.md`: run without founders, memo is a draft. CEO, eng and design reviews not run (PR #386) |
 | 1.3 | Mom Test interview script | ✅ | `docs/product/cusdev-script.md` (PR #367) |
 | 1.3 | 15 interviews: log and synthesis | ✅ | `docs/product/cusdev-log.md`, `cusdev-synthesis.md`: 15 interviews (PR #387, #331) |
 | 1.4 | 3+ demand and willingness-to-pay proofs | ❌ | #332 open |
-| 1.5 | Competitive teardown, kill/pivot criteria, unit economics, growth loop | ❌ | #333 open |
+| 1.5 | Competitive teardown, kill/pivot criteria, unit economics, growth loop | ❌ | #333 open. `docs/product/unit-economics.md` is a draft: costs from the repo, prices as assumptions |
 | 1.5 | 20 external users, acquisition funnel | ❌ | #334 open. No external users recorded |
 | 1.5 | CHANGELOG with 3 iteration cycles under 24 h | ❌ | #334 open. Merged-PR history exists (141 PRs) but no user-driven iteration cycle |
 
@@ -70,7 +70,7 @@ What it means: the problem is real and frequent, but small per incident (minutes
 ## Not done: next steps
 
 1. Run the 15 test sessions the interviewees agreed to and measure whether they come back (next step in `docs/product/cusdev-synthesis.md`).
-2. Run the gstack office-hours and review skills on the product and save their output (#330).
+2. Finish the gstack trail with the founders: answer office-hours Q2 and Q3, then run the CEO, eng and design reviews (#330).
 3. Collect demand and willingness-to-pay evidence (#332).
-4. Write the competitor teardown and kill/pivot criteria. Write unit economics from real AWS costs, with prices marked as assumptions (#333).
+4. Write the competitor teardown and kill/pivot criteria. Replace the unit-economics estimates with the real AWS bill and tested prices (#333).
 5. Bring in 20 external users and keep a CHANGELOG of iterations driven by their feedback (#334).
