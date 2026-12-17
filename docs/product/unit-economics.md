@@ -1,8 +1,21 @@
-# Unit economics (draft, Refs #333)
+# Unit economics (#333)
 
 Status on 2026-12-17: **a model, not results.** There are no paying users, no prices tested and no conversion data (#331, #332, #334). The infrastructure costs are reconciled to the billed rates and Cost Explorer evidence in `docs/infra/finops.md`; revenue and conversion inputs remain assumptions. Every number that does not come from repository or billing evidence is labelled **ASSUMPTION (ДОПУЩЕНИЕ)**.
 
 ## 1. Fixed monthly cost of today's production
+
+### Measured spend (from [finops.md](../infra/finops.md), #345)
+
+| What | Amount | Kind |
+|---|---:|---|
+| Spent 9–17 December 2026 (the whole project so far) | **$35.99**, all paid by AWS credits | measured (Cost Explorer; 17 December is partial) |
+| One full day at idle, before WAF | **$4.78** | measured |
+| One idle month with WAF (730 hours) | **≈ $153** | calculated from billed rates, not yet a full billed month |
+| A month with every load-test tier run once on AWS | ≈ $183 ($153 + ≈ $30) | estimate; no tier has run on AWS (#346) |
+
+The earlier draft estimate (≈ $135 a month from list prices) is replaced by these numbers.
+
+### Breakdown of the idle month
 
 The setup is one region (ap-southeast-2), one EKS cluster with prod and dev namespaces, one `t3.small` node, one shared RDS `db.t4g.micro`, an ALB, and no NAT gateway (`infra/environments/prod/`).
 
@@ -19,9 +32,9 @@ The setup is one region (ap-southeast-2), one EKS cluster with prod and dev name
 | AWS WAF: ACL, rate rule, common rules and today's requests | ≈ $7 | `docs/infra/finops.md` (#345), live from 2026-12-17 |
 | Grafana Cloud | $0 (free) | `_docs/decisions/0001-capacity-100k.md` row 10 |
 | Gemini API | $0 (Google AI Studio free tier) | `_docs/alerts.md` |
-| **Total, billed-rate model** | **≈ $153 / month** | Paid from AWS Free Plan credits (`_docs/rules.md`); details in `docs/infra/finops.md` |
+| **Total, billed-rate model** (calculated) | **≈ $153 / month** | Paid from AWS Free Plan credits (`_docs/rules.md`); details in `docs/infra/finops.md` |
 
-A budget alert is set at **$100 / month** gross spend (`infra/bootstrap/variables.tf`, `budget_limit_usd`). The billed-rate model above is higher than that. With live WAF included, an idle month costs **≈ $153**: see [finops.md](../infra/finops.md) (#345). The model below uses $153.
+Half of the idle month is the EKS control plane ($73), which does not change with traffic ([finops.md](../infra/finops.md)). A budget alert is set at **$100 / month** gross spend (`infra/bootstrap/variables.tf`, `budget_limit_usd`). The billed-rate model above is higher than that. With live WAF included, an idle month costs **≈ $153**: see [finops.md](../infra/finops.md) (#345). The model below uses $153.
 
 ## 2. Cost as usage grows
 
@@ -57,7 +70,7 @@ The result depends entirely on the two assumptions. With $8 per seat and 5 % pay
 
 ## 4. What would make this real
 
-1. Refresh the ≈ $153 monthly model from Cost Explorer after WAF has a full billing day ([finops.md](../infra/finops.md), #345).
+1. Replace the calculated ≈ $153 with a full billed month from Cost Explorer once WAF has been billed for a whole month ([finops.md](../infra/finops.md), #345).
 2. Test willingness to pay in interviews and a pricing page or pre-sale, then replace section 3 (#331, #332).
 3. Run the 25K–100K tiers on AWS to measure nodes and database class per user, then replace section 2 (#346).
 4. Measure acquisition cost from the first 20 external users (#334).
