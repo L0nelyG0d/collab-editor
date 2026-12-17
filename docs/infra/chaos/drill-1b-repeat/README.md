@@ -19,11 +19,13 @@ The page times are the on-call Lambda's `alert sent` lines, logged once Telegram
 
 **Telegram:** [alert](telegram-alert.png), [diagnosis](telegram-diagnosis.png), [recovery](telegram-recovery.png).
 
-**Diagnosis.** Correct but broad: it names "the prod pods are down" first, next to an unreachable database and a broken ingress, DNS or certificate. Its next steps (the `/healthz` status, then `kubectl get pods`) lead to the cause. It blamed no deploy and said that the ALB numbers lag (they still showed a healthy target). It has no app logs (#370).
+**Diagnosis.** Correct but broad: it names "the prod pods are down" first, next to an unreachable database and a broken ingress, DNS or certificate. Its second next step (`kubectl get pods`) leads to the cause; the first one misleads, because it says that no pod means 502/504, while `/healthz` answered 503. It blamed no deploy and said that the ALB numbers lag (they still showed a healthy target). It has no app logs (#370).
 
 Notes:
 - The outage was planned for about 4 minutes and lasted 5 m 40 s, inside the 6-minute limit. The drill script's check for the sent pages did not work, so it waited for its own time limit.
-- The four `000` lines after the recovery are 3 s timeouts of the workstation that ran the drill. The canary had no failed probe from 12:16 on.
+- The four `000` lines after the recovery are 3 s timeouts of the workstation that ran the drill.
 - The 5xx page is still slow: 234 s. The canary does not change that path.
 
-Files: `timeline.txt` (script), `healthz.log` (one request a second), `lambda-timeline.txt`, `alarm-history-*.json`.
+Files: `timeline.txt` (script), `healthz.log` (one request every 2 to 4 s), `lambda-timeline.txt`, `alarm-history-*.json`.
+
+`timeline.txt` counts `T0` from the start of the script, so its `T0+` offsets are 3 to 8 s larger than its clock times; this page uses the clock times. The diagnosis is the responder's rule-based packet: it has no Gemini summary.

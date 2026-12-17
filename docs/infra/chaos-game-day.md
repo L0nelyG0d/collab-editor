@@ -188,6 +188,6 @@ Cleanup: both drill documents were deleted (`DELETE /api/documents/{id}?permanen
 Findings and follow-up issues:
 - **2026-12-17:** with the canary (#369), both outage drills paged in under 2 minutes (70 s and 89 s). Drill 2's 5m27s stands as measured: errors of a single route still page through the slow ALB metric.
 - **#369** — the prod-down page reached Telegram 3m46s after T0, and the 5xx page took 5m27s after the first server-logged 503 in drill 2. Both miss the <2 min target; the ALB one-minute metric is evaluated by CloudWatch minutes after the minute it describes. A drill that misses its target is a finding; the numbers are recorded as measured.
-- **#370** — both diagnoses say `Logs unavailable: not configured`, so the packet has no app error routes. `oncall_loki_url`/`oncall_loki_user` are empty and the Loki read token is not set.
+- **#370** — both diagnoses say `Logs unavailable: not configured`, so the packet has no app error routes. At the time `oncall_loki_url`/`oncall_loki_user` were empty and there was no Loki read token; both were set on 2026-12-17 (#381).
 - Observation, not a defect: an outage pages twice (down, then 5xx), because every request during the gap is a 5xx. The 5xx page was kept in the evidence as the real behaviour.
 - Observation, not a defect: the diagnosis named deploy `7bbeb6c`, which started 82 s before T0. The responder looks 30 minutes back by design; drill 2's plan should wait 30 minutes after a deploy, or the operator should ignore that line.

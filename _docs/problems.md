@@ -14,16 +14,10 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 | ID | Priority | Problem | Issue | Status | Held by / branch |
 |---|---|---|---|---|---|
 | P-28 | P2 | Traefik tracing (once on): a client's `traceparent` forces Traefik's sampling and its `tracestate` reaches the proxy span. No supported Traefik v3.8 option; Traefik's tracing stays off except for the owner's short check (`_docs/alerts.md` "Traces") | #358 | open | - |
-| P-29 | P2 | Chaos Game Day drills (§3.6) not run: runbooks, postmortem-01 and the drill plan are written, the two drills need AWS access and an owner window | #344 | in review (docs); drills open | `issue-344-chaos-runbooks` |
 | P-35 | P3 | Trash paging tests redraw the remaining rows after each restore | #363 | in review | PR #372, `issue-363-trash-rerender` |
-| P-36 | P2 | Telegram alerts miss the 2-minute target: 3m46s (down), 5m27s (5xx) | #369 | canary live, outage page measured at 70 s and 89 s; evidence in review, 5xx path open | `issue-369-drill-evidence` |
+| P-36 | P2 | Telegram alerts miss the 2-minute target: 3m46s (down), 5m27s (5xx) | #369 | canary live, outage page measured at 70 s and 89 s (PR #380); 5xx path open, needs a decision | - |
 
 ## Details
-
-### P-29 Chaos Game Day drills run, evidence in review
-- **Where:** `docs/infra/chaos-game-day.md` (plan + results), `docs/infra/RUNBOOKS.md`, `docs/infra/postmortem-01.md`, `docs/infra/chaos/drill-1/`, `docs/infra/chaos/drill-2/`
-- **Done:** runbooks for 5 failure modes; postmortem-01 on the 2026-12-14 stale deploy rollback (#281); a drill plan. On 2026-12-16 in an owner-approved window: 1A (pod deleted, replaced in 3 s, ~4 s of 503, no page as expected), 1B (scale to 0 for 4 minutes: page, diagnosis, recovery captured, plus the 5xx page), drill 2 (AI off, 503s, editor edits persisted, 5xx page, diagnosis, recovery). Results table filled and evidence committed on `issue-344-chaos-evidence`.
-- **Left:** QA on the evidence and the two findings #369 (alert latency misses the 2-minute target) and #370 (diagnosis has no app log evidence).
 
 ### P-36 Alert latency misses the 2-minute target
 - **Where:** `infra/environments/prod/alerts.tf` (`prod_down`, `prod_5xx_rate`), `_docs/alerts.md` timing section
@@ -34,8 +28,8 @@ Register reconciled with `main` at `a29911e` on 2026-12-16 (#347). Merge referen
 
 ### P-37 On-call diagnosis has no app log evidence
 - **Where:** `infra/environments/prod/alerts.tf` (`oncall_loki_url`, `oncall_loki_user`) and the Loki read token in SSM
-- **Cause:** the variables default to empty, so the Lambda logs `Logs unavailable: not configured` on every page.
-- **Left:** owner sets the Grafana Cloud Loki URL/user and token, applies, and verifies a test page lists app error routes.
+- **Done (2026-12-17):** Alloy ships the pod logs, the token is in SSM, the Lambda has the URL and user (now tracked in `grafana-cloud.auto.tfvars`, #381). A test page showed `App error logs (15 min): 0 error records` instead of `not configured` (`docs/infra/observability/`).
+- **Left:** a page during real errors that lists the failing routes.
 
 ## Solved
 
@@ -43,6 +37,7 @@ Move the row here with the merge commit; delete it after the next full check.
 
 | ID | Problem | Issue | Solved in |
 |---|---|---|---|
+| P-29 | Chaos Game Day drills (§3.6): four runs, postmortem-01 and runbooks; open findings are #369 and #370 | #344 | [`841076f`](https://github.com/L0nelyG0d/collab-editor/commit/841076f) |
 | P-05 | The deploy role and the dev database user can reach production | #44, #11 | PR #45, `3b4a991`: two deploy roles, rights per namespace, dev user `collab_dev`; applied and checked 2026-12-11 |
 | P-08 | Members can forge cursor and comment names, or store broken Yjs data | #46 | #46, decision 2026-12-11 |
 | P-10 | Saved versions cannot be deleted: at 50, saving and restoring stop | #43 | PR #103, `967df52`: owner deletes any version, an editor their own; follow-up flakiness in #111 |

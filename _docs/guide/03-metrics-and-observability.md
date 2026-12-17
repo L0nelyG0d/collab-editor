@@ -14,7 +14,7 @@ Everything the project measures or records, where it lives, and step by step how
 flowchart LR
     subgraph App["App pod (Go)"]
       LOG["JSON logs on stdout<br/>(http request, sync_stats, job ...)"]
-      OTEL["OTLP traces<br/>(off until owner step)"]
+      OTEL["OTLP traces<br/>(prod only)"]
     end
     ALB["ALB"] -- "metrics every minute" --> CW["CloudWatch metrics"]
     RDSI[("RDS")] -- "metrics" --> CW
@@ -41,15 +41,15 @@ flowchart LR
 | 1 | ALB request rate, 5xx, latency p50/p95/p99, healthy hosts | AWS load balancer | CloudWatch metrics (`AWS/ApplicationELB`) | RED dashboard, or CloudWatch → Metrics | live |
 | 2 | **RED dashboard** `collab-editor-prod-red` | `infra/environments/prod/red_dashboard.tf` | CloudWatch Dashboards | https://obs.collabeditor.com (AWS login) | defined in Terraform; applied status **not confirmed** from the repo |
 | 3 | **Alarms**: prod down, 5xx rate, latency p95 | `infra/environments/prod/alerts.tf` | CloudWatch Alarms | CloudWatch → Alarms; pages in Telegram | live (chaos drills of 2026-12-16 paged Telegram, `docs/infra/chaos/`) |
-| 4 | **On-call diagnosis** replies | `infra/lambda/oncall/` | Telegram group + Lambda logs `/aws/lambda/collab-editor-prod-oncall` (14 days) | Telegram; `aws logs tail` | live, but **without app log evidence** (Loki not configured, P-37 / #370) |
+| 4 | **On-call diagnosis** replies | `infra/lambda/oncall/` | Telegram group + Lambda logs `/aws/lambda/collab-editor-prod-oncall` (14 days) | Telegram; `aws logs tail` | live, with app error counts from Loki since 2026-12-17 (#370) |
 | 5 | RDS metrics: CPU, connections, free memory | AWS RDS | CloudWatch metrics (`AWS/RDS`) | RDS console → Monitoring; Grafana DB row | live |
 | 6 | **PostgreSQL log** (errors, slow statements > 250 ms once #190 parameters are applied) | RDS | CloudWatch Logs `/aws/rds/instance/collab-editor-prod/postgresql` (7 days) | CloudWatch → Log groups | log group defined; slow-query part depends on owner apply (`_docs/deploy.md` "Database parameters") |
 | 7 | EKS control-plane log | EKS | CloudWatch Logs `/aws/eks/collab-editor-prod/cluster` (7 days) | CloudWatch → Log groups | defined in `main.tf` |
-| 8 | **App request logs** (`http request`: method, route, status, duration_ms, request_id, trace_id, user_id) | `backend/logging.go` | pod stdout → Loki (if Alloy installed) | `kubectl logs`; Grafana Explore → Loki | stdout: live; Loki: **not confirmed** |
+| 8 | **App request logs** (`http request`: method, route, status, duration_ms, request_id, trace_id, user_id) | `backend/logging.go` | pod stdout → Loki (Alloy) | `kubectl logs`; Grafana Explore → Loki | live since 2026-12-17 (#381) |
 | 9 | **`sync_stats`** every 15 s (sockets, rooms, frames, pool, fan-out counters) | `backend/sync_stats.go` | pod stdout → Loki | `kubectl logs ... | grep sync_stats`; LogQL below | same as 8 |
 | 10 | Job queue logs (`job failed; retrying`, `job dead`) + `jobs` table | `backend/jobs.go` | stdout/Loki + PostgreSQL | LogQL or SQL below | live |
-| 11 | Pod CPU, memory, throttling, OOM, restarts, node % | kubelet cAdvisor, scraped by Alloy | Grafana Cloud Prometheus | Grafana dashboard "collab-editor prod: pods and database" | **owner setup pending/not confirmed** |
-| 12 | Traces (request → SQL spans) | `backend/tracing.go` | Grafana Cloud Tempo | Grafana Explore → Tempo | **off** until the owner steps |
+| 11 | Pod CPU, memory, throttling, OOM, restarts, node % | kubelet cAdvisor, scraped by Alloy | Grafana Cloud Prometheus | Grafana dashboard "collab-editor prod: pods and database" | live since 2026-12-17 (#381) |
+| 12 | Traces (request → SQL spans) | `backend/tracing.go` | Grafana Cloud Tempo | Grafana Explore → Tempo | on in prod from the first deploy with #381; dev off |
 | 13 | `/healthz` | `backend/server.go` | live answer (200 or 503) | `curl https://collabeditor.com/healthz` | live |
 | 14 | Load-test metrics | `docs/load-testing/k6/` | `docs/load-testing/results/`; GitHub Actions artifacts | open the files; Actions run page | local results only |
 | 15 | CI/CD results | `.github/workflows/` | GitHub Actions | Actions tab | live |
@@ -106,10 +106,10 @@ aws logs tail /aws/lambda/collab-editor-prod-oncall --profile collab --region ap
 ```
 or CloudWatch → Log groups → `/aws/lambda/collab-editor-prod-oncall` (kept 14 days).
 
-**Pending on your side (P-37 / #370):** the diagnosis says `Logs unavailable: not configured`. To add app error counts from Loki:
+**App error counts from Loki:** set up on 2026-12-17 (#370, #381); the test diagnosis is `docs/infra/observability/telegram-diagnosis-with-logs.png`. To set it up again:
 1. Grafana Cloud → Administration → Access policies → new policy, scope `logs:read` only, name `collab-editor-oncall-read`, create a token.
 2. Store it: `read -rs LOKI_TOKEN` then `aws ssm put-parameter --profile collab --region ap-southeast-2 --name /collab-editor-prod/oncall/loki-read-token --type SecureString --value "$LOKI_TOKEN"` then `unset LOKI_TOKEN`.
-3. In your local, git-ignored `infra/environments/prod/terraform.tfvars`: `oncall_loki_url = "https://logs-prod-….grafana.net"` and `oncall_loki_user = "<number>"`.
+3. In the tracked `infra/environments/prod/grafana-cloud.auto.tfvars` (not secrets): `oncall_loki_url = "https://logs-prod-….grafana.net"` and `oncall_loki_user = "<number>"`.
 4. `terraform -chdir=infra/environments/prod plan` (only the Lambda and its role policy change), then apply.
 5. Send the test alert above; the reply should show `App error logs (15 min): …`.
 
@@ -197,7 +197,7 @@ increase(container_oom_events_total[1h])
 up{cluster="collab-editor-prod"}
 ```
 
-**State: Not confirmed.** The repository does not record that the stack, Alloy and the dashboard are set up. Earlier work notes from 2026-12-12 list "#126 Grafana setup/helm/dashboard" and "#132 Loki token" as owner steps still open, and P-37 shows the Lambda has no Loki config. Check with `kubectl -n monitoring get pods` (an `alloy-…` pod should be Running).
+**State: live since 2026-12-17 (#381).** The stack is in the Sydney region; one `alloy-…` pod runs in `monitoring`; the dashboard is imported. Evidence: `docs/infra/observability/`.
 
 **Owner steps to set it up** (full version: `_docs/alerts.md` "Grafana Cloud … Owner steps"):
 1. Sign up at grafana.com (Free, no card), create a stack. Note the **Prometheus** remote-write URL + user and the **Loki** URL + user from the Cloud Portal tiles.
@@ -225,7 +225,7 @@ Free tier limits: 10k metric series (this setup ≈ 150), 50 GB logs/month (esti
 
 **What:** the app can send a trace for a sample of requests: one span per request (named after the route) and one child span per SQL query. Log lines carry `trace_id`, so a log in Loki leads to its trace. WebSocket sessions get a span only for the handshake. [`backend/tracing.go`, `_docs/alerts.md` "Traces"]
 
-**State: off.** Nothing is sent until the owner steps are done. Recommended setting: app `TRACE_SAMPLE_RATIO=0.05` (1 in 20 requests), Traefik tracing **off** (#358 open).
+**State: on in production** from the first deploy that includes #381, off in dev. Ratio `1` (every request) while traffic is a few users; go back to the recommended `0.05` (1 in 20) before a load test or real traffic. Traefik tracing stays **off** (#358 open).
 
 **Owner steps** (short; full in `_docs/alerts.md` "Traces"):
 1. Grafana Cloud → OpenTelemetry tile → note the OTLP endpoint (`https://otlp-gateway-prod-<zone>.grafana.net/otlp`) and instance ID; create a token with `traces:write` only.
@@ -264,11 +264,8 @@ kubectl -n collab-prod get deploy collab-editor -o jsonpath='{.spec.template.spe
 
 | What | Why it matters | Where the steps are |
 |---|---|---|
-| Grafana Cloud stack + Alloy + dashboard (#126) | pod CPU/memory, pod logs in Loki, the Grafana dashboard | section 11; `_docs/alerts.md` |
 | CloudWatch role for Grafana (tfvars + apply) | DB panels in Grafana | section 11 steps 7-8 |
-| Loki read token in SSM + `oncall_loki_url/user` + apply (#132, P-37) | app error counts in Telegram diagnoses | section 4 |
-| Tracing Secret + values flag (#117) | traces in Tempo | section 12 |
 | #190 RDS parameter group apply | slow-query log | `_docs/deploy.md` "Database parameters" |
-| Decide on the 5xx alert latency (P-36, #369) | outages page in 70-89 s; errors of single routes still take 4-5 min, target was 2 | `_docs/problems.md` |
+| Decide on the 5xx alert latency (P-36, #369) | outages page in 70-89 s; errors of a single route took 5m27s in drill 2, target was 2 | `_docs/problems.md` |
 
-**Not confirmed from the repository:** whether the RED dashboard Terraform (`aws_cloudwatch_dashboard.red`) and the Grafana steps were applied. The repo describes them but does not record the live state.
+**Not confirmed from the repository:** whether the RED dashboard Terraform (`aws_cloudwatch_dashboard.red`) was applied.
