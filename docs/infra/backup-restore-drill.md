@@ -108,8 +108,8 @@ This is an owner decision: see [RUNBOOKS.md](RUNBOOKS.md). Start within 24 hours
 1. Stop writes and deploys.
 2. Restore to a new instance with steps 1 and 2 above, but with two changes: set `POINT` to a UTC time just **before** the loss (the newest point already contains the damage), and use `--deletion-protection`. Do not run the delete step.
 3. Check the data. Edits made after the chosen time are not in the copy.
-4. Point the runtime secret in Secrets Manager at the new instance. Terraform sets that value (`infra/environments/prod/main.tf`), so change it there too. Every production deploy rebuilds the cluster Secret from it: if only the cluster Secret is changed, the next deploy goes back to the damaged database.
-5. Deploy, then check login and editing.
+4. Point the runtime secret in Secrets Manager at the new instance. Terraform sets that value (`infra/environments/prod/main.tf`), so change the host there too. Dev has its own URL on the same instance and needs the same change. Every production deploy rebuilds the cluster Secret from it: if only the cluster Secret is changed, the next deploy goes back to the damaged database.
+5. Deploy, then run `kubectl -n collab-prod rollout restart deployment/collab-editor`: a changed Secret alone does not restart the pods. Check that the new instance receives the connections, then check login and editing.
 
 Never overwrite or delete the damaged instance first.
 
