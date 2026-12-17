@@ -75,7 +75,8 @@ Note: for WebSocket connections, "response time" is the time to the `101` upgrad
 
 | Alarm | Fires when |
 |---|---|
-| `collab-editor-prod-canary-down` | the public `/healthz` fails in two 30 s periods in a row (probed every 15 s, `canary.tf`, #369); active once the owner applies it |
+| `collab-editor-prod-canary-down` | the public `/healthz` fails in two 30 s periods in a row (probed every 15 s, `canary.tf`, #369) |
+| `collab-editor-prod-canary-silent` | the canary published no results in two 5-minute periods; not an outage |
 | `collab-editor-prod-down` | healthy targets < 1 for 1 minute (missing data counts as down) |
 | `collab-editor-prod-5xx-rate` | 5xx > 5 % in 2 of 3 minutes, only minutes with ≥ 20 requests |
 | `collab-editor-prod-latency-p95` | `TargetResponseTime` p95 > 1 s in 3 of 5 minutes |
@@ -93,7 +94,7 @@ Path: CloudWatch alarm → SNS topic `collab-editor-prod-alerts` → Lambda `col
     --alarm-name collab-editor-prod-5xx-rate --state-value ALARM --state-reason "Test alert"
   ```
 
-**Known issue (P-36 / #369):** in the 2026-12-16 drills the pages took 3 m 46 s and 5 m 27 s, longer than the 2-minute target. The canary alarm is the fix for full outages; it still needs the owner's apply and a repeat drill. The 5xx alarm stays slow.
+**Known issue (P-36 / #369):** in the 2026-12-16 drills the pages took 3 m 46 s and 5 m 27 s, longer than the 2-minute target. The canary alarm fixes this for full outages: 70 s in the repeat of 2026-12-17. The 5xx alarm stays slow.
 
 ## 4. On-call Lambda (AI responder) and its logs
 

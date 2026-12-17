@@ -22,7 +22,7 @@ If an alarm did not reach Telegram at all, start with "Alert did not arrive" in 
 
 ## 1. App unavailable: no ready pod
 
-**Signal.** 🔴 `collab-editor-prod-canary-down` (the public `/healthz` fails; expected on the phone in about 1 to 1.5 minutes once applied, #369), then `collab-editor-prod-down` (target group `HealthyHostCount` < 1 for 1 minute; 3 m 46 s in the drill of 2026-12-16). Users get 502/503 on every page.
+**Signal.** 🔴 `collab-editor-prod-canary-down` (the public `/healthz` fails; 70 s in the drill of 2026-12-17, #369), then `collab-editor-prod-down` (target group `HealthyHostCount` < 1 for 1 minute; 3 m 46 s in the drill of 2026-12-16). Users get 502/503 on every page.
 
 **How it heals by itself.** The Deployment replaces a pod that exits or is deleted. A new pod gets traffic once its readiness probe (`GET /healthz`, every 10 s, 3 failures) passes; liveness only checks the TCP port, so a database blip does not restart the pod (`templates/deployment.yaml`). A rollout uses `maxSurge: 1`, `maxUnavailable: 0`, so a normal deploy never removes the only ready pod first. Helm runs with `--rollback-on-failure`, so a release whose pods never become ready is rolled back by the deploy itself.
 
