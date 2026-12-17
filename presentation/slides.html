@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>collab-editor: final defense</title>
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #DDE3EA; }
+  body { font-family: "Helvetica Neue", Arial, "Liberation Sans", sans-serif; color: #16202E; }
+  .slide { width: 1280px; height: 720px; padding: 44px 60px 36px; background: #fff; position: relative;
+           overflow: hidden; page-break-after: always; break-after: page; display: flex; flex-direction: column; }
+  .slide:last-child { page-break-after: auto; break-after: auto; }
+  .part { font-size: 15px; color: #536072; margin-bottom: 4px; }
+  h1 { font-family: Georgia, "Liberation Serif", serif; font-size: 44px; margin: 0 0 22px; font-weight: 600; }
+  h2 { font-size: 24px; margin: 0 0 8px; }
+  p, li { font-size: 23px; line-height: 1.45; }
+  ul { margin: 6px 0; padding-left: 24px; }
+  .foot { position: absolute; bottom: 14px; left: 60px; right: 60px; font-size: 14px; color: #536072;
+          display: flex; justify-content: space-between; }
+  .cols { display: flex; gap: 32px; flex: 1; min-height: 0; }
+  .col { flex: 1; min-width: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 20px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #C9D1DB; vertical-align: top; }
+  th { color: #536072; font-weight: 600; }
+  td.n { text-align: right; white-space: nowrap; }
+  .ok { color: #08775A; font-weight: 700; }
+  .part-ok { color: #A85400; font-weight: 700; }
+  .no { color: #C2255C; font-weight: 700; }
+  .box { border: 2px solid #2142C4; border-radius: 6px; padding: 10px 14px; font-size: 18px; text-align: center; background: #fff; }
+  .box b { display: block; font-size: 19px; }
+  .box.soft { border-color: #536072; }
+  .box.red { border-color: #C2255C; border-style: dashed; }
+  .arrow { font-size: 22px; color: #536072; align-self: center; }
+  .row { display: flex; gap: 10px; align-items: stretch; justify-content: center; }
+  .big { font-family: Georgia, "Liberation Serif", serif; font-size: 52px; margin: 0; }
+  .note { font-size: 18px; color: #536072; }
+  .tick { display: inline-block; width: 6px; height: 22px; vertical-align: middle; margin-right: 6px; border-radius: 2px; }
+  img.shot { max-width: 100%; max-height: 100%; object-fit: contain; border: 1px solid #C9D1DB; border-radius: 2px; }
+  .stage { flex: 1; border-radius: 6px; padding: 10px; border: 2px solid #C9D1DB; }
+  .stage h2 { font-size: 19px; }
+  .stage p { font-size: 16px; margin: 4px 0; line-height: 1.35; }
+</style>
+</head>
+<body>
+
+<!-- 1. Title -->
+<section class="slide" style="justify-content:center">
+  <div class="part">AI-Native Production Engineering · final project · 2026-12-17</div>
+  <p class="big">collab-editor</p>
+  <p style="font-size:24px;margin:10px 0 26px">A web editor where several people write the same document at the same time, see each other's cursors, keep writing offline and never lose an acknowledged change.</p>
+  <p><span class="tick" style="background:#C2255C"></span>Damir Bakhtiyarov &nbsp; <span class="tick" style="background:#08775A"></span>Ali Beisembek &nbsp; <span class="tick" style="background:#6D3BD1"></span>Yelkhan</p>
+  <p class="note">Live: https://collabeditor.com · Repository: github.com/L0nelyG0d/collab-editor</p>
+  <p class="note">Agenda: 1 product · 2 architecture and AI pipeline · 3 one-feature demo · 4 infrastructure and load tests</p>
+</section>
+
+<!-- 2. Product origin -->
+<section class="slide">
+  <div class="part">1 · Product: origin and approach</div>
+  <h1>The problem we chose</h1>
+  <div class="cols">
+    <div class="col">
+      <h2>Problem (PRD §1)</h2>
+      <p>Small teams write course reports, specs and meeting notes together. Without a shared editor they send files back and forth, overwrite each other's changes and lose work when the connection drops.</p>
+      <h2>Category</h2>
+      <p>Real-time collaborative documents (the requirements' Track B: real-time sync, granular roles). The track choice itself is not recorded in the repository.</p>
+    </div>
+    <div class="col">
+      <h2>Our answer</h2>
+      <ul>
+        <li>Live co-editing with a CRDT (Yjs): no edit is lost in a conflict</li>
+        <li>Offline copy on the device, merged on reconnect</li>
+        <li>Sharing like a shared drive: roles, link access, access requests</li>
+        <li>Named versions, comments, AI summarize / improve</li>
+      </ul>
+      <h2>Validation approach (planned)</h2>
+      <p>gstack office-hours and reviews → 15 Mom Test interviews → demand and willingness-to-pay experiments → external users.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Source: docs/specs/PRD.md</span><span>2</span></div>
+</section>
+
+<!-- 3. Product results -->
+<section class="slide">
+  <div class="part">1 · Product: validation results</div>
+  <h1>Validation results: honest status</h1>
+  <table>
+    <tr><th>Step</th><th>Status</th><th>Evidence / gap</th></tr>
+    <tr><td>Problem, users, roles, scope written</td><td class="ok">✅ done</td><td>docs/specs/PRD.md (#268)</td></tr>
+    <tr><td>Mom Test interview script</td><td class="ok">✅ done</td><td>docs/product/cusdev-script.md (PR #367)</td></tr>
+    <tr><td>15 interviews, log and synthesis</td><td class="no">❌ 0 interviews</td><td>Log and synthesis are empty templates (#331)</td></tr>
+    <tr><td>gstack validation trail</td><td class="no">❌ not run</td><td>#330</td></tr>
+    <tr><td>3+ demand / willingness-to-pay proofs</td><td class="no">❌ not done</td><td>#332</td></tr>
+    <tr><td>Teardown, kill criteria, unit economics</td><td class="no">❌ not done</td><td>#333</td></tr>
+    <tr><td>20 external users, funnel, iteration log</td><td class="no">❌ not done</td><td>#334</td></tr>
+  </table>
+  <p style="margin-top:16px">We invested in a production-grade product and platform first. Customer validation is the main gap: no traction numbers to report.</p>
+  <div class="foot"><span>Source: GitHub issues #330–#334, docs/product/</span><span>3</span></div>
+</section>
+
+<!-- 4. Architecture -->
+<section class="slide">
+  <div class="part">2 · Application architecture</div>
+  <h1>One Go service, one database, a CRDT in the browser</h1>
+  <div class="row" style="margin-top:10px">
+    <div class="box"><b>Browser</b>React + TipTap editor<br>Y.Doc (Yjs CRDT)<br>IndexedDB offline copy</div>
+    <div class="arrow">⇄<br><span class="note">WSS binary</span></div>
+    <div class="box"><b>Go: sync rooms</b>one room per document<br>relays opaque updates<br>re-checks role on write</div>
+    <div class="arrow">→</div>
+    <div class="box"><b>PostgreSQL 16</b>update log + snapshots<br>users, members, versions<br>job queue</div>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <div class="box soft"><b>Go: REST /api</b>OpenAPI 3.1 contract</div>
+    <div class="box soft"><b>LISTEN/NOTIFY</b>fan-out to rooms on other pods (#184)</div>
+    <div class="box soft"><b>Gemini API</b>AI summarize / improve (#264)</div>
+    <div class="box soft"><b>Telegram Bot API</b>access-request alerts (#339)</div>
+  </div>
+  <ul style="margin-top:20px">
+    <li>The server never decodes Yjs: it stores and relays bytes (ADR 0001, 0002)</li>
+    <li>Access changes close live sockets on every pod (#185)</li>
+    <li>11 ADRs in docs/adr; specs: PRD, ARCHITECTURE, DATA_MODEL, openapi.yaml</li>
+  </ul>
+  <div class="foot"><span>Source: docs/specs/ARCHITECTURE.md, docs/adr/</span><span>4</span></div>
+</section>
+
+<!-- 5. AI pipeline -->
+<section class="slide">
+  <div class="part">2 · AI-native development process</div>
+  <h1>Specs → Skills → Orchestrator → QA → Mobile / CI-CD</h1>
+  <div class="row" style="gap:8px">
+    <div class="stage" style="border-color:#08775A"><h2>1 Specs <span class="ok">✅</span></h2><p>PRD, data model, OpenAPI 3.1; CI fails if code and contract drift (#51). AGENTS.md + 11 ADRs as context.</p></div>
+    <div class="arrow">→</div>
+    <div class="stage" style="border-color:#A85400"><h2>2 Skills <span class="part-ok">⚠️</span></h2><p>3 custom: red-team-review, qa-regression-proof, oncall-triage. 14 open-source listed; usage shown for 1.</p></div>
+    <div class="arrow">→</div>
+    <div class="stage" style="border-color:#C2255C"><h2>3 Orchestrator <span class="no">❌</span></h2><p>Roles run as Claude Code subagents by _docs/process.md. No persisted state graph or budgets yet (#337).</p></div>
+    <div class="arrow">→</div>
+    <div class="stage" style="border-color:#08775A"><h2>4 QA <span class="ok">✅</span></h2><p>Engineer → QA → red-team → reviewer. Bugs: failing test first (#52). Evals for AI (#55).</p></div>
+    <div class="arrow">→</div>
+    <div class="stage" style="border-color:#A85400"><h2>5 Mobile / CI-CD <span class="part-ok">⚠️</span></h2><p>CI gates → dev → approval → prod. Phone alerts + AI on-call ✅. Phone → dev deploy ❌ (#338).</p></div>
+  </div>
+  <div class="cols" style="margin-top:22px">
+    <div class="col">
+      <h2>How every change flows</h2>
+      <p>Labelled GitHub issue → branch issue-N → engineer agent → QA agent (FAIL returns the work) → code-reviewer agent merges → CI → deploy.</p>
+    </div>
+    <div class="col">
+      <h2>Scale of the work</h2>
+      <p><b>168</b> issues closed, <b>141</b> PRs merged (2026-12-17).<br>Quality gates: golangci-lint, gocyclo, Semgrep, Gitleaks, AI-agent FinOps dashboard (#50, #54).</p>
+    </div>
+  </div>
+  <div class="foot"><span>Source: _docs/process.md, .agents/skills/, .github/workflows/</span><span>5</span></div>
+</section>
+
+<!-- 6. External APIs and gates -->
+<section class="slide">
+  <div class="part">2 · Resilience and engineering gates</div>
+  <h1>External APIs and quality gates</h1>
+  <div class="cols">
+    <div class="col">
+      <h2>External APIs (§2.5): 2 of 3</h2>
+      <table>
+        <tr><th>API</th><th>Use</th><th>Status</th></tr>
+        <tr><td>Gemini</td><td>AI summarize / improve; timeout, retries, circuit breaker, fake-server tests</td><td class="ok">✅ #264</td></tr>
+        <tr><td>Telegram</td><td>Owner notified of access requests</td><td class="ok">✅ #339</td></tr>
+        <tr><td>Resend</td><td>Email invitations</td><td class="no">❌ #340</td></tr>
+      </table>
+      <p class="note">Shared resilience rules: ADR 0010. Chaos drill 2 broke Gemini: editing kept working.</p>
+    </div>
+    <div class="col">
+      <h2>Advanced practices (§2.7): all done</h2>
+      <table>
+        <tr><td>Anti-slop gates</td><td class="ok">✅ #50</td></tr>
+        <tr><td>Zero-drift API contract</td><td class="ok">✅ #51</td></tr>
+        <tr><td>TDD bug → regression test</td><td class="ok">✅ #52</td></tr>
+        <tr><td>Red-team QA subagent</td><td class="ok">✅ #53</td></tr>
+        <tr><td>AI-agent FinOps dashboard</td><td class="ok">✅ #54</td></tr>
+        <tr><td>Deterministic AI evals in CI</td><td class="ok">✅ #55</td></tr>
+      </table>
+    </div>
+  </div>
+  <div class="foot"><span>Source: GitHub issues, docs/adr/0010, 0011</span><span>6</span></div>
+</section>
+
+<!-- 7. Demo -->
+<section class="slide">
+  <div class="part">3 · Single most important feature</div>
+  <h1>Demo: real-time co-editing that never loses an edit</h1>
+  <div class="cols">
+    <div class="col" style="flex:1.25;display:flex;align-items:flex-start">
+      <img class="shot" src="../docs/infra/chaos/drill-2/editor-works.png" alt="The editor in production during chaos drill 2, showing Saved">
+    </div>
+    <div class="col">
+      <h2>Live demo script (≈ 90 s)</h2>
+      <ol style="padding-left:22px">
+        <li>Two browsers, already signed in, open one document on collabeditor.com</li>
+        <li>Type in both: text and cursors with names appear instantly</li>
+        <li>Turn one browser offline, keep typing</li>
+        <li>Reconnect: both sides merge, nothing is lost, status shows Saved</li>
+      </ol>
+      <p class="note">Screenshot: production during chaos drill 2 (2026-12-16). Editing kept working while the AI provider was failing.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Source: docs/infra/chaos/drill-2/editor-works.png</span><span>7</span></div>
+</section>
+
+<!-- 8. Infra diagram -->
+<section class="slide">
+  <div class="part">4 · Production infrastructure</div>
+  <h1>AWS, all in Terraform and Helm</h1>
+  <div class="row">
+    <div class="box"><b>Browser</b>HTTPS / WSS</div><div class="arrow">→</div>
+    <div class="box"><b>AWS ALB</b>ACM cert, TLS A+</div><div class="arrow">→</div>
+    <div class="box"><b>Traefik ×2</b>rate limit, HSTS<br>gzip / Brotli</div><div class="arrow">→</div>
+    <div class="box"><b>EKS pod</b>Go API + sync<br>+ React app</div><div class="arrow">→</div>
+    <div class="box"><b>RDS PostgreSQL 16</b>db.t4g.micro<br>PgBouncer optional</div>
+  </div>
+  <div class="row" style="margin-top:16px">
+    <div class="box soft"><b>GitHub Actions</b>OIDC, no static keys</div><div class="arrow">→</div>
+    <div class="box soft"><b>ECR</b>distroless image<br>scan blocks CRITICAL</div><div class="arrow">→</div>
+    <div class="box soft"><b>Helm</b>dev → approval → prod<br>rollback on failure</div>
+    <div style="width:30px"></div>
+    <div class="box soft"><b>Grafana Cloud</b>Tempo traces, Loki logs<br>RED dashboards</div>
+  </div>
+  <div class="row" style="margin-top:16px">
+    <div class="box soft"><b>CloudWatch alarms + canary</b></div><div class="arrow">→</div>
+    <div class="box soft"><b>Lambda AI on-call</b>diagnosis</div><div class="arrow">→</div>
+    <div class="box soft"><b>Telegram</b>phone alert</div>
+  </div>
+  <p style="margin-top:18px">Hosts: collabeditor.com, api., dev., obs. (.com approved by the instructor instead of .kz). Chaos Game Day: phone alert after <b>70 s</b> (no pod) and <b>89 s</b> (database closed).</p>
+  <div class="foot"><span>Source: presentation/infra-info.md, docs/infra/chaos-game-day.md</span><span>8</span></div>
+</section>
+
+<!-- 9. Load results -->
+<section class="slide">
+  <div class="part">4 · Load tests: 1K → 100K</div>
+  <h1>Load-test results (k6 protocol + real browsers)</h1>
+  <table>
+    <tr><th>Tier</th><th>Browsers + protocol VUs</th><th class="n">API p95</th><th class="n">ACK p95</th><th class="n">Errors HTTP / WS</th><th>Result</th></tr>
+    <tr><td>smoke 100</td><td>1 + 23</td><td class="n">3.5 ms</td><td class="n">4 ms</td><td class="n">0 / 0 %</td><td class="ok">pass</td></tr>
+    <tr><td>1K</td><td>2 + 175</td><td class="n">2.8 ms</td><td class="n">5 ms</td><td class="n">0 / 0 %</td><td class="ok">pass</td></tr>
+    <tr><td>5K</td><td>5 + 859</td><td class="n">11.4 ms</td><td class="n">18 ms</td><td class="n">0 / 0 %</td><td class="ok">pass</td></tr>
+    <tr><td>10K</td><td>2 + 1,746</td><td class="n">180.7 ms</td><td class="n">306 ms</td><td class="n">0 / 0.02 %</td><td class="no">fail: ACK &gt; 300 ms</td></tr>
+    <tr><td>25K / 50K / 75K / 100K</td><td>4,187 … 16,717 planned</td><td colspan="3" class="note">not run · extrapolated: ≥ 2 / 4 / 6 / 7 pods, ≈ 1.4 / 2.8 / 4.1 / 5.5 DB cores</td><td class="part-ok">#346</td></tr>
+  </table>
+  <p style="margin-top:14px">All measured runs were local, on one 4-core machine, $0. Real AWS runs of 25K–100K cost an estimated $4.10–$10.10 each and are the next step.</p>
+  <div class="foot"><span>Source: docs/load-testing/REPORT.md</span><span>9</span></div>
+</section>
+
+<!-- 10. Bottlenecks -->
+<section class="slide">
+  <div class="part">4 · Breaking points and optimizations</div>
+  <h1>What broke at 10K and what we did</h1>
+  <table>
+    <tr><th>#</th><th>Symptom</th><th>Cause</th><th>Action</th></tr>
+    <tr><td>1</td><td>ACK p95 306 ms, join p95 547 ms</td><td>Every keystroke locked the document owner's row and summed all their storage</td><td>Proven: same rooms over 34 owners → ACK 63 ms. Code fix #180 merged (O(1) check)</td></tr>
+    <tr><td>2</td><td>Bigger DB pool: ACK 306 → 2,212 ms</td><td>More connections only wait on the same lock</td><td>Change rejected; pool sized from #191 stats</td></tr>
+    <tr><td>3</td><td>10 browsers: LCP 3.2 s, INP 381 ms</td><td>Load generator on the same host as the server</td><td>2 browsers: LCP 1,352 ms, INP 80 ms; separate generator</td></tr>
+    <tr><td>4</td><td>180 MiB at 1,750 sessions</td><td>All sockets in one pod (limit 256 MiB)</td><td>Bounded memory #182, cross-pod sync #184; replicas #189</td></tr>
+  </table>
+  <p class="note" style="margin-top:12px">A 10K rerun after the #180 fix is not in the REPORT yet.</p>
+  <div class="foot"><span>Source: docs/load-testing/REPORT.md, bottlenecks table</span><span>10</span></div>
+</section>
+
+<!-- 11. Not done -->
+<section class="slide">
+  <div class="part">Not done / next steps</div>
+  <h1>What is not done, and what comes next</h1>
+  <div class="cols">
+    <div class="col">
+      <h2>Development and infrastructure</h2>
+      <ul>
+        <li><span class="no">❌</span> Managed orchestrator with state graph, budgets, run logs (#337)</li>
+        <li><span class="no">❌</span> Phone text / voice → dev deploy (#338)</li>
+        <li><span class="no">❌</span> Real AWS load runs 25K–100K (#346)</li>
+        <li><span class="no">❌</span> Third external API: Resend (#340)</li>
+        <li><span class="part-ok">⚠️</span> HPA with 2+ replicas in prod (#189)</li>
+        <li><span class="no">❌</span> Backup restore drill (#343), plan previews (#342), WAF and cost report (#345)</li>
+      </ul>
+    </div>
+    <div class="col">
+      <h2>Product</h2>
+      <ul>
+        <li><span class="no">❌</span> 15 Mom Test interviews: script ready, 0 done (#331)</li>
+        <li><span class="no">❌</span> gstack validation trail (#330)</li>
+        <li><span class="no">❌</span> Demand and willingness-to-pay proofs (#332)</li>
+        <li><span class="no">❌</span> Teardown, kill criteria, unit economics (#333)</li>
+        <li><span class="no">❌</span> 20 external users and iteration log (#334)</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>Source: open GitHub issues on 2026-12-17</span><span>11</span></div>
+</section>
+
+<!-- 12. Summary -->
+<section class="slide" style="justify-content:center">
+  <div class="part">Summary</div>
+  <h1>Where we stand</h1>
+  <table style="font-size:19px">
+    <tr><td><b>Product</b></td><td>Working product live in production; customer validation not started</td><td class="no">weakest</td></tr>
+    <tr><td><b>Development</b></td><td>Spec-first, OpenAPI contract, QA and red-team agents, 2 of 3 resilient APIs, load tested locally to 10K</td><td class="part-ok">partial</td></tr>
+    <tr><td><b>Infrastructure</b></td><td>EKS + RDS in Terraform, TLS A+, traces, logs, dashboards, phone alerts with AI diagnosis, chaos drills</td><td class="ok">strongest</td></tr>
+  </table>
+  <p style="margin-top:24px">Thank you. Questions?</p>
+  <p class="note">Details: presentation/product-info.md, dev-info.md, infra-info.md</p>
+</section>
+
+</body>
+</html>
