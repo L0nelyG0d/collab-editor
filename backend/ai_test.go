@@ -75,6 +75,18 @@ func testGemini(ts *httptest.Server, clock *fakeClock) *geminiClient {
 	return c
 }
 
+func TestAIRejectsTruncatedGeminiAnswer(t *testing.T) {
+	t.Parallel()
+	f, ts := newFakeGemini(t, fakeReply{
+		status: http.StatusOK,
+		body:   `{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"Partial answer"}]}}]}`,
+	})
+	got, err := testGemini(ts, newFakeClock()).Generate(context.Background(), "prompt")
+	if err == nil || got != "" || f.calls.Load() != 1 {
+		t.Fatalf("Generate = %q, %v after %d calls, want empty text and error without retry", got, err, f.calls.Load())
+	}
+}
+
 func TestGeminiSuccess(t *testing.T) {
 	t.Parallel()
 	f, ts := newFakeGemini(t, okReply("  A short summary. "))
