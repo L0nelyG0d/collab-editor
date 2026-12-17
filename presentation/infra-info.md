@@ -45,7 +45,7 @@ Hosts: `collabeditor.com` and `api.` (prod), `dev.` (dev namespace), `obs.` (red
 | §3.6 | Connection pooling | ✅ | PgBouncer chart #186 (off by default), pool stats #191 |
 | §3.6 | Async queue | ✅ | PostgreSQL job queue, #193 (PR #329) |
 | §3.6 | Forward-only migrations as a pre-deploy Job | ✅ | #295 |
-| §3.6 | Daily backups and a restore drill | ❌ | #343 open |
+| §3.6 | Daily backups and a restore drill | ✅ | #343; `docs/infra/backup-restore-drill.md`: restored in 11 min 39 s, 24 of 24 documents identical |
 | §3.6 | Secrets Manager, GitHub OIDC (no static keys) | ✅ | #44, #296 |
 | §3.6 | Chaos Game Day (2+ drills), postmortem, runbooks | ✅ | #344; `docs/infra/chaos-game-day.md`, `postmortem-01.md`, `RUNBOOKS.md` |
 | §3.6 | Billing budget alert | ✅ | `aws_budgets_budget` in `infra/bootstrap/main.tf` |
@@ -65,5 +65,5 @@ Open findings from the drills: #369 (single-route errors page slowly) and #370 (
 ## Next steps
 
 1. #189: run 2 to 10 replicas with HPA and PDB. Cross-pod sync is ready behind `SYNC_FANOUT=postgres`.
-2. #343: run the RDS restore drill. #342: add Terraform plan previews.
+2. #342: add Terraform plan previews.
 3. #370: add app logs to the on-call diagnosis.
