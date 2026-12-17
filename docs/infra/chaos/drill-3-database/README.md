@@ -26,4 +26,6 @@ Run once on 2026-12-17 in `collab-prod`, in an owner-approved window, with no de
 - The two ALB alarms paged after the outage was over. They read late metrics (#369).
 - `/healthz` fails within seconds and the only app pod leaves the load balancer, so the whole site answers 503 during such an outage, not only the API.
 
-Files: `timeline.txt` (script), `healthz.log` (one request a second), `app-errors.txt` (counts of app error messages, no raw lines), `lambda-timeline.txt`, `alarm-history-*.json`.
+Files: `timeline.txt` (script), `healthz.log` (one request every 2 to 4 s), `app-errors.txt` (counts of app error messages, no raw lines), `lambda-timeline.txt`, `alarm-history-*.json`.
+
+`timeline.txt` counts `T0` from the start of the script, so its `T0+` offsets are 3 to 8 s larger than its clock times; this page uses the clock times. The diagnosis is the responder's rule-based packet: it has no Gemini summary.

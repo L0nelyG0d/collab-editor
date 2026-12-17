@@ -37,7 +37,7 @@
 #      after HSTS (still first, #284); the obs Ingress keeps its own chain;
 #      ingress.compress.enabled=false removes the Middleware and its
 #      reference, and an empty or unknown encoding is refused
-#  14. tracing (#117) is off by default: no OTEL_* variable in prod or dev;
+#  14. tracing (#117) is on in prod (#381) and off in dev: no OTEL_* variable;
 #      tracing.enabled=true reads the endpoint and the Authorization header
 #      only from the Secret (secretKeyRef), never a literal value
 set -euo pipefail
@@ -359,12 +359,14 @@ done
 if out="$(render_ns collab-prod --set-string ingress.compress.minResponseBodyBytes=1024)"; then fail "a string minResponseBodyBytes rendered"; fi
 out="$(render_ns collab-prod --set 'ingress.compress.encodings={zstd,br,gzip}')" || fail "zstd,br,gzip refused: $out"
 echo "ok 13 - the app Ingress compresses with Brotli and gzip after HSTS and the rate limit, in prod and dev; enabled=false removes it"
-# 14. Tracing (#117): off by default; on, the endpoint and the token come
-# only from the Secret.
-for ns in collab-dev collab-prod; do
-	out="$(render_ns "$ns")" || fail "$ns does not render: $out"
-	! grep -qE 'OTEL_|OTLP_|TRACE_SAMPLE_RATIO' <<<"$out" || fail "$ns renders tracing variables while tracing.enabled is false"
-done
+# 14. Tracing (#117): on in prod (#381), off in dev and with the flag off; on,
+# the endpoint and the token come only from the Secret.
+out="$(render_ns collab-dev)" || fail "collab-dev does not render: $out"
+! grep -qE 'OTEL_|OTLP_|TRACE_SAMPLE_RATIO' <<<"$out" || fail "collab-dev renders tracing variables while tracing.enabled is false"
+out="$(render --set tracing.enabled=false)" || fail "tracing.enabled=false does not render: $out"
+! grep -qE 'OTEL_|OTLP_|TRACE_SAMPLE_RATIO' <<<"$out" || fail "prod renders tracing variables while tracing.enabled is false"
+out="$(render_ns collab-prod)" || fail "collab-prod does not render: $out"
+grep -q -- '- name: OTEL_EXPORTER_OTLP_ENDPOINT$' <<<"$out" || fail "collab-prod does not render tracing (#381)"
 out="$(render --set tracing.enabled=true --set tracing.sampleRatio=0.2)" || fail "tracing.enabled=true does not render: $out"
 dep="$(template deployment.yaml <<<"$out")"
 for var in OTEL_EXPORTER_OTLP_ENDPOINT OTLP_AUTHORIZATION; do
@@ -377,7 +379,7 @@ grep -A1 -- '- name: TRACE_SAMPLE_RATIO$' <<<"$dep" | grep -q 'value: "0.2"' || 
 ! grep -qiE 'grafana\.net|Basic ' <<<"$out" || fail "an endpoint or token is rendered as a literal"
 out="$(render --set tracing.enabled=true --set tracing.secretName= 2>&1)" && fail "tracing.enabled without secretName rendered"
 grep -q 'tracing.enabled needs tracing.secretName' <<<"$out" || fail "missing secretName: unexpected error: $out"
-echo "ok 14 - tracing is off by default; on, the endpoint and the token come only from the Secret"
+echo "ok 14 - tracing is on in prod and off in dev; on, the endpoint and the token come only from the Secret"
 
 # 15. Cross-pod sync fan-out (#184) stays off with one replica, in prod and
 # dev, until #189 turns it on together with the replicas; the LISTEN

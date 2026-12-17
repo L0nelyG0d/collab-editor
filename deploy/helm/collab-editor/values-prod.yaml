@@ -1,6 +1,14 @@
 # Served on https://collabeditor.com (#11): the session cookie is Secure.
 appEnv: production
 
+# Traces to Grafana Cloud Tempo (#381). The endpoint and token are only in the
+# Secret otel-traces. Every request is kept while traffic is a few users, so
+# any trace_id in a log opens in Tempo; go back to the default "0.05" before a
+# load test or real traffic (_docs/alerts.md, "Traces").
+tracing:
+  enabled: true
+  sampleRatio: "1"
+
 ingress:
   # The app and its API on the same release (#289). Outside collab-prod the
   # chart refuses these hosts (#250).

@@ -147,7 +147,7 @@ Slow-query logging (#190): once the owner has applied the parameter group (`_doc
 There is no separate alarm: a job that fails logs `job failed; retrying` at warn level, and one that used up its attempts logs `job dead` at error level with its kind, id and last error, so it counts in the responder's app error logs (below). Grafana Explore → Loki: `{namespace="collab-prod", container="app"} |= "job "`. In the database: `SELECT id, kind, attempts, last_error, finished_at FROM jobs WHERE state = 'dead' ORDER BY id DESC LIMIT 20;`. Fix the cause, then queue it again: `UPDATE jobs SET state = 'queued', attempts = 0, run_at = now(), finished_at = NULL WHERE id = ...;`. A purge job that is dead is harmless for an hour: the next hour enqueues its own (README, "Background jobs").
 
 **Canary (#369)**
-`canary-down` alone, with `down` still OK several minutes later, points in front of the pods: DNS, the certificate, the HTTPS listener or routing. Its probes: `aws logs tail /aws/lambda/collab-editor-prod-canary --profile collab --region ap-southeast-2 --since 10m` (a line per failed probe, with the HTTP status or error type). To stop it: `aws events disable-rule --name collab-editor-prod-canary --profile collab --region ap-southeast-2`; `canary-down` then keeps its last state, and `canary-silent` pages after about 10 to 20 minutes.
+`canary-down` alone, with `down` still OK several minutes later, points in front of the pods: DNS, the certificate, the HTTPS listener or routing. Its probes: `aws logs tail /aws/lambda/collab-editor-prod-canary --profile collab --region ap-southeast-2 --since 10m` (a line per failed probe, with the HTTP status or error type). To stop it: `aws events disable-rule --name collab-editor-prod-canary --profile collab --region ap-southeast-2`; `canary-down` then keeps its last state, and `canary-silent` pages after about 15 to 20 minutes.
 
 On the first apply `canary-silent` may page 🔴 once, because there are no results yet; ✅ follows when the first ones arrive. To remove the canary: `terraform destroy` with `-target` on the resources of `canary.tf` only, with the owner's approval.
 
@@ -235,6 +235,8 @@ Next steps:
 
 **Expected volume.** Metrics: about 9 containers × about 11 kept series each + about 15 node series + `up` ≈ **150 active series**; each rollout adds about 15 new series for the new pod name for a while. Even at 100 rollouts a month this stays far below 10k. Logs: about **1 GB a month** (a guess; nothing in the repo measures it; node and kubelet logs are no longer shipped), against 50 GB. Check the real numbers after a day in the stack's usage/billing page.
 
+**State (2026-12-17, #381):** done: the stack (Sydney region), the Secret, Alloy and the dashboard import. Evidence: `docs/infra/observability/`. The steps stay here for a rebuild or a token rotation.
+
 **Owner steps** — nothing changes in AWS or Grafana until these are done.
 1. Create the stack: sign up at grafana.com (Free, no card) and create a Grafana Cloud stack. In the Cloud Portal, open the stack's **Prometheus** tile and note the remote write URL (ends in `/api/prom/push`) and the username (number); open the **Loki** tile and note its URL (ends in `/loki/api/v1/push`) and username.
 2. Create one token: Cloud Portal → Access Policies → create a policy with scopes `metrics:write` and `logs:write` for this stack only, then add a token to it. Copy it once; do not paste it into a file, chat or issue.
@@ -297,14 +299,14 @@ The responder reads the prod pods' structured JSON logs (#120) that Alloy ships 
    unset LOKI_TOKEN
    ```
    To rotate later, run it again with `--overwrite`.
-3. Set the URL and user in your local `infra/environments/prod/terraform.tfvars` (gitignored; the values are not secrets): the same Loki URL and user as in Grafana Cloud step 1, the URL either as noted there or without its `/loki/api/v1/push` path:
+3. Set the URL and user in the tracked `infra/environments/prod/grafana-cloud.auto.tfvars` (the values are not secrets; done 2026-12-17, #381): the same Loki URL and user as in Grafana Cloud step 1, the URL either as noted there or without its `/loki/api/v1/push` path:
    `oncall_loki_url = "https://logs-prod-….grafana.net"` and `oncall_loki_user = "123456"`.
 4. `terraform -chdir=infra/environments/prod plan`: only the Lambda (3 new environment variables) and the role policy (statement `ReadLokiToken`) change in place. Apply after approval.
 5. Test: send the test alert (Owner steps, step 5). The 🩺 reply shows an `App error logs (15 min)` line, or `Logs unavailable: …` with the reason (`Loki HTTP 401`: wrong user or token; `token unavailable (ParameterNotFound)`: step 2 not done; `not configured`: step 3 not applied).
 
 ## Traces (#117)
 
-**Decision (owner, 2026-12-16):** the request to close every open issue, with Grafana Cloud Free chosen earlier for metrics and logs (#116, #118), is the approval of the Go OpenTelemetry packages and of the trace backend: OTLP/HTTP from the app and from Traefik straight to Grafana Cloud Tempo, with no collector pod (`_docs/questions.md` Q14). Tracing is **off** until the owner steps below are done.
+**Decision (owner, 2026-12-16):** the request to close every open issue, with Grafana Cloud Free chosen earlier for metrics and logs (#116, #118), is the approval of the Go OpenTelemetry packages and of the trace backend: OTLP/HTTP from the app and from Traefik straight to Grafana Cloud Tempo, with no collector pod (`_docs/questions.md` Q14). Tracing is **on in production** from the first deploy that includes #381, with the app at ratio `1` while traffic is a few users; dev and Traefik stay off.
 
 **What a trace holds**
 - Traefik (only while its flag is on, which until #358 is fixed is the owner's short check in step 5): one span per proxied request; it sends a W3C `traceparent` to the app. With Traefik's flag off (the default and the recommended setting) a trace starts at the app's server span.

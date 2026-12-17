@@ -9,3 +9,9 @@
 
 grafana_cloud_aws_account_id = null
 grafana_cloud_external_id    = null
+
+# On-call log evidence (#370, #381): where the responder reads app error logs.
+# Not secrets; the logs:read token is only in SSM. Tracked so that a later
+# apply does not set them back to empty.
+oncall_loki_url  = "https://logs-prod-026.grafana.net"
+oncall_loki_user = "1926315"
