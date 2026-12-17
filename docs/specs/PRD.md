@@ -8,6 +8,8 @@ Small teams write documents together: course reports, specs, meeting notes. When
 
 Who has this problem, how often and what they use today is validated in `docs/product/`, not here.
 
+Validation trail (gstack, #330): [office-hours](../product/office-hours.md), [CEO review](../product/ceo-review.md), [engineering review](../product/eng-review.md), [design review](../product/design-review.md). Customer interviews (#331): [script](../product/cusdev-script.md), [log](../product/cusdev-log.md), [synthesis](../product/cusdev-synthesis.md).
+
 ## 2. Users and roles
 
 | Role | Can |
