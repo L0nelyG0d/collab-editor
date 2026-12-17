@@ -36,11 +36,20 @@
 .auth__submit {
   justify-self: start;
   margin-top: 4px;
+  min-height: 44px; /* touch target, #400 */
 }
 
 .auth__switch {
   margin: 28px 0 0;
   color: var(--ink-soft);
+}
+
+/* A 44 px hit area for the text link (#400): the padding is clickable, the
+   negative margin keeps the line, so the page looks the same. */
+.auth__switch a {
+  display: inline-block;
+  padding-block: 12px;
+  margin-block: -12px;
 }
 
 .auth__sheet-col {
