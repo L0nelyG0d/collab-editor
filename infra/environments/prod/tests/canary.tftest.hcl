@@ -95,6 +95,19 @@ run "canary_pages_through_the_alerts_topic" {
     error_message = "Alarm and recovery both go to the on-call topic."
   }
 
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.prod_canary_silent[0].treat_missing_data == "breaching"
+      && aws_cloudwatch_metric_alarm.prod_canary_silent[0].statistic == "SampleCount"
+      && aws_cloudwatch_metric_alarm.prod_canary_silent[0].metric_name == aws_cloudwatch_metric_alarm.prod_canary_down[0].metric_name
+      && aws_cloudwatch_metric_alarm.prod_canary_silent[0].namespace == aws_cloudwatch_metric_alarm.prod_canary_down[0].namespace
+      && aws_cloudwatch_metric_alarm.prod_canary_silent[0].dimensions == aws_cloudwatch_metric_alarm.prod_canary_down[0].dimensions
+      && aws_cloudwatch_metric_alarm.prod_canary_silent[0].alarm_actions == toset([aws_sns_topic.alerts.arn])
+      && endswith(aws_cloudwatch_metric_alarm.prod_canary_silent[0].alarm_name, "-canary-silent")
+    )
+    error_message = "A canary that publishes nothing pages as -canary-silent."
+  }
+
   # diagnose.py recognises the alarm by this suffix.
   assert {
     condition     = endswith(aws_cloudwatch_metric_alarm.prod_canary_down[0].alarm_name, "-canary-down")
@@ -117,7 +130,7 @@ run "no_canary_without_a_domain" {
   }
 
   assert {
-    condition     = length(aws_lambda_function.canary) == 0 && length(aws_cloudwatch_metric_alarm.prod_canary_down) == 0
+    condition     = length(aws_lambda_function.canary) == 0 && length(aws_cloudwatch_metric_alarm.prod_canary_down) == 0 && length(aws_cloudwatch_metric_alarm.prod_canary_silent) == 0
     error_message = "Without a public domain there is nothing to probe."
   }
 }

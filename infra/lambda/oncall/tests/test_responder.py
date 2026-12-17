@@ -174,6 +174,9 @@ class GoldenDiagnosisTest(unittest.TestCase):
         ("canary down while the late ALB metrics still look healthy", "collab-editor-prod-canary-down",
          {"healthy": [1, 1, 1], "requests": [100, 90, 90]},
          [], "public /healthz does not answer 200", "all routes", False),
+        ("silent canary is not diagnosed as an outage", "collab-editor-prod-canary-silent",
+         {"healthy": [1, 1], "target5xx": [3], "requests": [100, 90]},
+         [], "not an outage by itself", "monitoring only", False),
         ("app errors without a deploy", "collab-editor-prod-5xx-rate",
          {"healthy": [1, 1], "target5xx": [10, 20], "elb5xx": [0, 1], "requests": [200, 200]},
          [], "application returns 5xx (30 of 400", "API routes", False),
@@ -231,6 +234,13 @@ class GoldenDiagnosisTest(unittest.TestCase):
                          "Changed in deploy 0f0f0f0..a1b2c3d: backend/documents.go", "rollback",
                          "Unavailable: deploys: URLError"):
             self.assertIn(expected, text)
+
+    def test_only_the_canary_packet_says_that_the_alb_numbers_lag(self):
+        evidence = make_evidence({"healthy": [1, 1], "requests": [100, 90]}, [])
+        for alarm_name, lags in (("collab-editor-prod-canary-down", True), ("collab-editor-prod-down", False)):
+            with self.subTest(alarm_name):
+                result = diagnose.findings(alarm_name, ALARM_TIME, evidence)
+                self.assertEqual("lag about 3 minutes" in diagnose.format_packet(result, evidence, None), lags)
 
     def test_packet_without_ai_summary(self):
         found = make_evidence({})

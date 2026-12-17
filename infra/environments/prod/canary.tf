@@ -68,7 +68,7 @@ resource "aws_iam_role_policy" "canary" {
   })
 }
 
-# One invocation runs for about 46 s (probes at 0, 15, 30 and 45 s), at most about 54 s.
+# One invocation runs for about 46 s (probes at 0, 15, 30 and 45 s), at most about 56 s.
 resource "aws_lambda_function" "canary" {
   count            = local.canary_count
   function_name    = local.canary_name
@@ -124,8 +124,8 @@ resource "aws_lambda_permission" "canary_from_events" {
 
 # A failed probe in each of two 30 s periods in a row. One short gap (a pod
 # replaced in 4 s, drill 1A) touches one period and pages nobody. Missing data
-# keeps the state: a stopped canary is not an outage, and the ALB alarm
-# (prod_down) still covers one.
+# keeps the state: a stopped canary is not an outage. prod_canary_silent reports
+# it, and the ALB alarm (prod_down) still covers an outage meanwhile.
 resource "aws_cloudwatch_metric_alarm" "prod_canary_down" {
   count               = local.canary_count
   alarm_name          = "${local.name}-canary-down"
@@ -140,6 +140,26 @@ resource "aws_cloudwatch_metric_alarm" "prod_canary_down" {
   comparison_operator = "LessThanThreshold"
   threshold           = 1
   treat_missing_data  = "ignore"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# The canary itself stopped: throttled, failing, or its rule disabled. Read from
+# its own metric, so it covers every cause. 10 minutes without one result.
+resource "aws_cloudwatch_metric_alarm" "prod_canary_silent" {
+  count               = local.canary_count
+  alarm_name          = "${local.name}-canary-silent"
+  alarm_description   = "The production canary publishes no results. Not an outage by itself, but one would page minutes later."
+  namespace           = local.canary_namespace
+  metric_name         = "ProbeSuccess"
+  dimensions          = { Environment = var.environment }
+  statistic           = "SampleCount"
+  period              = 300
+  evaluation_periods  = 2
+  datapoints_to_alarm = 2
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }

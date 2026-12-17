@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,24 +43,38 @@ class FakeTime:
 
 
 class ProbeTest(unittest.TestCase):
-    def serve(self, status, headers=()):
+    def serve(self, status, headers=(), body=b'{"status":"ok"}\n', drip=0.0):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 self.send_response(status if self.path == "/healthz" else 200)
                 for name, value in headers:
                     self.send_header(name, value)
-                self.send_header("Content-Length", "0")
+                body_out = b"" if status in (204, 302) else body
+                self.send_header("Content-Length", str(len(body_out)))
                 self.end_headers()
+                try:
+                    if not drip:
+                        self.wfile.write(body_out)
+                        return
+                    for byte in body_out:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        if stop.wait(drip):
+                            return
+                except OSError:
+                    pass
 
             def log_message(self, *args):
                 pass
 
+        stop = threading.Event()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
+        self.addCleanup(stop.set)
         return f"http://127.0.0.1:{server.server_port}/healthz"
 
     def test_only_200_is_healthy(self):
@@ -69,6 +84,27 @@ class ProbeTest(unittest.TestCase):
 
     def test_a_redirect_is_a_failure_even_when_its_target_answers_200(self):
         self.assertEqual(canary.probe(self.serve(302, [("Location", "/other")])), "HTTP 302")
+
+    def test_200_from_something_else_is_a_failure(self):
+        for body in (b"", b"<html>Welcome to nginx!</html>", b'{"status":"down"}', b'"ok"', b"[]"):
+            with self.subTest(body=body):
+                self.assertEqual(canary.probe(self.serve(200, body=body)), "unexpected body")
+
+    def test_a_response_that_drips_in_is_cut_at_the_deadline(self):
+        # Each byte arrives well within the socket timeout, the whole body would take over 3 s.
+        url = self.serve(200, drip=0.2)
+        started = time.monotonic()
+        self.assertEqual(canary.within_deadline(canary.probe, url, deadline=0.3), "no answer in time")
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_within_the_deadline_the_result_is_kept(self):
+        self.assertIsNone(canary.within_deadline(canary.probe, self.serve(200)))
+        self.assertEqual(canary.within_deadline(canary.probe, self.serve(503)), "HTTP 503")
+
+    def test_an_invocation_of_slow_probes_ends_before_the_lambda_timeout(self):
+        last_probe = (canary.PROBES - 1) * canary.INTERVAL_SECONDS
+        self.assertLess(last_probe + canary.PROBE_DEADLINE + 4, 60)  # 4 s: connect and read of one publish
+        self.assertLess(canary.PROBE_DEADLINE + 4, canary.INTERVAL_SECONDS)
 
     def test_unreachable_and_timeout_are_failures(self):
         for error in (ConnectionRefusedError("x"), TimeoutError("x")):
@@ -88,7 +124,7 @@ class HandlerTest(unittest.TestCase):
         self.time = FakeTime()
 
     def run_handler(self, client, check):
-        return canary.handler({}, client=client, check=check, clock=self.time.clock, sleep=self.time.sleep)
+        return canary.handler({}, client=client, check=check, limit=lambda f, url: f(url), clock=self.time.clock, sleep=self.time.sleep)
 
     def test_four_probes_15_seconds_apart_whatever_a_probe_takes(self):
         starts = []
@@ -124,6 +160,18 @@ class HandlerTest(unittest.TestCase):
             self.assertEqual(datum["StorageResolution"], 1)
             self.assertEqual(datum["Dimensions"], [{"Name": "Environment", "Value": "prod"}])
             self.assertLess(abs((datetime.now(timezone.utc) - datum["Timestamp"]).total_seconds()), 10)
+
+    def test_the_handler_runs_every_probe_under_the_deadline(self):
+        client, limited = FakeCloudWatch(), []
+
+        def limit(check, url):
+            limited.append(url)
+            return "no answer in time"
+
+        with self.assertLogs(level=logging.WARNING):
+            canary.handler({}, client=client, check=self.fail, limit=limit, clock=self.time.clock, sleep=self.time.sleep)
+        self.assertEqual(limited, [ENV["PROBE_URL"]] * 4)
+        self.assertEqual([c["MetricData"][0]["Value"] for c in client.calls], [0.0] * 4)
 
     def test_a_failed_publish_does_not_stop_the_next_probe(self):
         client = FakeCloudWatch(fail_calls={2})
